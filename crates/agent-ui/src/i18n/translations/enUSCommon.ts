@@ -631,7 +631,7 @@ export const EN_US_COMMON_TRANSLATIONS = {
     "Automatically approve file writes and edits; confirm commands and other actions",
   "chat.safety.always": "Always allow",
   "chat.safety.alwaysDesc":
-    "Use K-brain always mode without interactive or AI review; explicit denials and workspace boundaries still apply",
+    "Approve ordinary actions automatically, including pending approvals in this chat when changed mid-run. Mandatory reviews, explicit rules and workspace boundaries still apply",
   "chat.safety.autoReview": "Auto review",
   "chat.safety.autoReviewNeedsModel":
     "No reviewer model selected: every action needs your approval and tool output is withheld from the model.",

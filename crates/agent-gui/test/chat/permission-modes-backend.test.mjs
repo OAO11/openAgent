@@ -77,6 +77,8 @@ test("LiveAgent modes authorize actual K-brain tools and return approval events"
   }
   const loader = createTsModuleLoader();
   const { createKBrainClient } = loader.loadModule("src/lib/kbrain/client");
+  const { createLivePermissionMode, notifyConversationSafetyModeChanged } = loader.loadModule("src/lib/tools/livePermissionMode");
+  const { requestToolApproval } = loader.loadModule("src/lib/tools/toolApproval");
   const { resolveKBrainPermissionMode, resolveKBrainRunSandbox } = loader.loadModule("@liveagent/ui/lib/chat/permissionModes");
   // Sandbox cases need a backend that can enforce one (capabilities.run_sandbox),
   // including read-only protected paths: LiveAgent refuses a sandbox without them.
@@ -88,6 +90,8 @@ test("LiveAgent modes authorize actual K-brain tools and return approval events"
   const cases = [
     { name: "confirm-reject", mode: "ask", permission: true, changed: false },
     { name: "confirm-allow", mode: "ask", decision: "allow_once", permission: true, changed: true },
+    { name: "live-always-write", mode: "ask", live: true, permission: true, changed: true },
+    { name: "live-always-command", mode: "ask", live: true, bash: true, permission: true, changed: true },
     { name: "plan", mode: "always", plan: true, permission: false, changed: false },
     { name: "auto-edit", mode: "autoEdit", permission: false, changed: true },
     { name: "auto-edit-command", mode: "autoEdit", bash: true, permission: true, changed: false },
@@ -122,14 +126,28 @@ test("LiveAgent modes authorize actual K-brain tools and return approval events"
       const timer = setTimeout(() => controller.abort(), 15_000);
       const events = [];
       const answers = [];
+      const live = createLivePermissionMode(session.id, controller.signal);
       try {
         await client.subscribe(session.id, 0, { onEvent(event) {
           events.push(event);
-          if (event.type === "permission.requested") answers.push(client.resolvePermission(session.id, event.payload.permission_id, tc.decision ?? "reject", accepted.run_id));
+          if (event.type === "permission.requested") {
+            assert.equal(event.payload.allow_in_always_mode === true, !tc.reviewed && !sandbox);
+            if (tc.live) {
+              const pending = requestToolApproval({ toolCallId: event.payload.permission_id, toolName: event.payload.tool, conversationId: session.id, summary: "fixture", signal: controller.signal, timeoutMs: null });
+              const untrack = live.track(event.payload.permission_id, event.payload);
+              notifyConversationSafetyModeChanged(session.id, "always");
+              answers.push(pending.finally(untrack).then(settlement => {
+                assert.equal(settlement.decision, "approve");
+                return client.resolvePermission(session.id, event.payload.permission_id, "allow_once", accepted.run_id);
+              }));
+            } else {
+              answers.push(client.resolvePermission(session.id, event.payload.permission_id, tc.decision ?? "reject", accepted.run_id));
+            }
+          }
           if (event.type === "run.completed" || event.type === "run.failed") controller.abort();
         }, onError(error) { throw error; } }, controller.signal).catch(error => { if (!controller.signal.aborted) throw error; });
         await Promise.all(answers);
-      } finally { clearTimeout(timer); }
+      } finally { clearTimeout(timer); live.dispose(); }
       assert.ok(events.some(event => event.type === "run.completed"), JSON.stringify(events));
       assert.equal(events.some(event => event.type === "permission.requested"), tc.permission);
       const content = await readFile(target, "utf8").catch(error => { if (error.code === "ENOENT") return ""; throw error; });

@@ -91,7 +91,7 @@ test("the WebUI decision payload carries scope and reason and still parses old p
   assert.equal(args.parseToolApprovalRequestJson("{oops"), null);
 });
 
-async function runTurn(t, { answer, events }) {
+async function runTurn(t, { answer, events, afterAnswer }) {
   const conversationId = `conv-${Math.random().toString(36).slice(2)}`;
   const posts = [];
   let stream;
@@ -130,7 +130,7 @@ async function runTurn(t, { answer, events }) {
       posts.push(JSON.parse(body).decision);
       json({ ok: true });
       event("permission.resolved", { permission_id: JSON.parse(body).decision.permission_id });
-      finish();
+      if (!afterAnswer?.(event, posts.length)) finish();
       return;
     }
     json({ error: `Unexpected path ${request.url}` }, 404);
@@ -158,6 +158,10 @@ async function runTurn(t, { answer, events }) {
   const dispose = approval.subscribeToolApprovalsForConversation(conversationId, () => queueMicrotask(() => {
     for (const pending of approval.listPendingToolApprovalsForConversation(conversationId)) {
       listed.push(pending);
+      if (typeof answer === "function") {
+        answer(pending, conversationId);
+        continue;
+      }
       const [decision, options] = answer;
       approval.answerToolApproval(pending.toolCallId, decision, { conversationId, ...options });
     }
@@ -253,4 +257,29 @@ test("permission.auto_resolved marks the call before or after it arrives", async
   const last = (id) => gatewayEvents.filter((value) => value.type === "tool_call" && value.id === id).at(-1);
   assert.deepEqual(args.readToolPermissionAutoResolved(last("after").arguments), { source: "read_only" });
   assert.deepEqual(args.readToolPermissionAutoResolved(last("before").arguments), { source: "rule", rule: "Bash(npm test:*)", scope: "project" });
+});
+
+
+test("switching a running conversation to always settles its pending and subsequent eligible approvals", async (t) => {
+  const { notifyConversationSafetyModeChanged } = loader.loadModule("src/lib/tools/livePermissionMode.ts");
+  const emitPermission = (event, id) => {
+    event("tool.call", { tool_call: { id, name: "Bash", arguments: { command: "npm test" } } });
+    event("permission.requested", { permission_id: id, tool_call_id: id, tool: "Bash", allow_in_always_mode: true });
+  };
+  const events = (event) => emitPermission(event, "first");
+  events.waitForAnswer = true;
+  const { posts, listed } = await runTurn(t, {
+    events,
+    answer: (_pending, conversationId) => notifyConversationSafetyModeChanged(conversationId, "always"),
+    afterAnswer: (event, count) => {
+      if (count !== 1) return false;
+      emitPermission(event, "second");
+      return true;
+    },
+  });
+  assert.deepEqual(posts, [
+    { permission_id: "first", decision: "allow_once" },
+    { permission_id: "second", decision: "allow_once" },
+  ]);
+  assert.equal(listed.length, 1, "the second operation never opens a manual approval");
 });

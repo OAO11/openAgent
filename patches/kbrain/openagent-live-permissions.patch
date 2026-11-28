@@ -1,0 +1,145 @@
+diff --git a/internal/backend/openagent_live_permission.go b/internal/backend/openagent_live_permission.go
+new file mode 100644
+index 0000000..7ff5a08
+--- /dev/null
++++ b/internal/backend/openagent_live_permission.go
+@@ -0,0 +1,21 @@
++package backend
++
++import (
++	"github.com/Stack-Cairn/K-brain/internal/permissions"
++	"github.com/Stack-Cairn/K-brain/internal/protocol"
++	"github.com/Stack-Cairn/K-brain/internal/tools"
++)
++
++// The desktop can apply a user's mid-run always choice to ordinary prompts.
++// Certify eligibility using the same gate, preserving all non-mode constraints.
++// No stored rule, agent options, or other conversation's consent is changed.
++func openAgentAllowInAlwaysMode(options protocol.RunOptions, req tools.GateRequest, rules permissions.Decision, manualReview bool) bool {
++	if manualReview || options.Mode == "chat" || options.PlanModeEnabled || options.PermissionMode == permissions.Plan || options.Sandbox != nil || req.Tool == "computer_exec" || req.Tool == "ExitPlanMode" {
++		return false
++	}
++	options.PermissionMode = permissions.Always
++	decision, _ := runToolGate(options, req, rules, func(tools.GateRequest) (tools.GateDecision, string) {
++		return tools.GateReject, "explicit approval remains required"
++	})
++	return decision == tools.GateAllowOnce
++}
+diff --git a/internal/backend/openagent_live_permission_test.go b/internal/backend/openagent_live_permission_test.go
+new file mode 100644
+index 0000000..7aa14f2
+--- /dev/null
++++ b/internal/backend/openagent_live_permission_test.go
+@@ -0,0 +1,56 @@
++package backend
++
++import (
++	"github.com/Stack-Cairn/K-brain/internal/permissions"
++	"github.com/Stack-Cairn/K-brain/internal/protocol"
++	"github.com/Stack-Cairn/K-brain/internal/tools"
++	"testing"
++)
++
++func TestOpenAgentLiveAlwaysEligibility(t *testing.T) {
++	for _, tc := range []struct {
++		name, tool, policy, approval, mode string
++		effect                             permissions.Effect
++		manual, plan, want                 bool
++	}{
++		{name: "command", tool: "Bash", mode: "normal", want: true},
++		{name: "edit", tool: "Write", mode: "auto_edit", want: true},
++		{name: "tool ask", tool: "Bash", policy: "ask", want: true},
++		{name: "tool deny", tool: "Bash", policy: "deny"},
++		{name: "global deny", tool: "Bash", approval: "deny"},
++		{name: "deny rule", tool: "Bash", effect: permissions.Deny},
++		{name: "ask rule", tool: "Bash", effect: permissions.Ask},
++		{name: "manual review", tool: "Bash", manual: true},
++		{name: "plan flag", tool: "Write", plan: true},
++		{name: "plan mode", tool: "Write", mode: "plan"},
++		{name: "computer approval", tool: "computer_exec"},
++		{name: "exit plan", tool: "ExitPlanMode"},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			options := protocol.RunOptions{PermissionMode: tc.mode, PlanModeEnabled: tc.plan, ApprovalPolicy: tc.approval,
++				Tools: &protocol.ToolSelection{Policies: map[string]string{tc.tool: tc.policy}}}
++			got := openAgentAllowInAlwaysMode(options, tools.GateRequest{Tool: tc.tool}, permissions.Decision{Effect: tc.effect}, tc.manual)
++			if got != tc.want {
++				t.Fatalf("eligible = %v, want %v", got, tc.want)
++			}
++			if options.PermissionMode != tc.mode {
++				t.Fatal("run snapshot mutated")
++			}
++		})
++	}
++}
++
++func TestOpenAgentLiveAlwaysPermissionPayload(t *testing.T) {
++	client := &rulesClient{batches: [][]string{{"echo openagent > marker.txt"}}}
++	base, _ := newRulesServer(t, client)
++	sess := createTestSession(t, base)
++	_, prompts := reviewRunRules(t, base, sess.ID, protocol.RunOptions{Mode: "agent", PermissionMode: "normal"}, func(p protocol.PermissionRequest) protocol.PermissionDecision {
++		if !p.AllowInAlwaysMode {
++			t.Error("ordinary approval lacks live always eligibility")
++		}
++		return protocol.PermissionDecision{Decision: "reject"}
++	})
++	if len(prompts) != 1 {
++		t.Fatalf("prompts = %d", len(prompts))
++	}
++}
+diff --git a/internal/backend/server.go b/internal/backend/server.go
+index 7b6452e..e7a89ec 100644
+--- a/internal/backend/server.go
++++ b/internal/backend/server.go
+@@ -1703,7 +1703,7 @@ func (s *Server) executeRun(rt *runtimeSession, ctx context.Context, end func(),
+ 			if rememberable {
+ 				suggestion = s.suggestionFor(req, ruleRoot)
+ 			}
+-			decision, reason := s.waitPermission(rt, runID, req, sessionGrant, req.Context, permissionPrompt{suggestion: suggestion, root: ruleRoot, settleable: rememberable && !manualReview})
++			decision, reason := s.waitPermission(rt, runID, req, sessionGrant, req.Context, permissionPrompt{suggestion: suggestion, root: ruleRoot, settleable: rememberable && !manualReview, allowInAlwaysMode: openAgentAllowInAlwaysMode(gateOptions, req, rules, manualReview)})
+ 			if decision != tools.GateReject && sessionGrant {
+ 				rt.mu.Lock()
+ 				rt.computerAllowAll = true
+@@ -2046,9 +2046,10 @@ func permissionPreview(p *tools.EditPreview) *protocol.PermissionPreview {
+ // permissionPrompt carries what a prompt can remember: the suggested rules, the
+ // project root they resolve against, and whether remembered rules may settle it.
+ type permissionPrompt struct {
+-	suggestion *protocol.PermissionSuggestion
+-	root       string
+-	settleable bool
++	allowInAlwaysMode bool
++	suggestion        *protocol.PermissionSuggestion
++	root              string
++	settleable        bool
+ }
+ 
+ func (s *Server) waitPermission(rt *runtimeSession, runID string, req tools.GateRequest, sessionGrant bool, ctx context.Context, prompt permissionPrompt) (tools.GateDecision, string) {
+@@ -2064,7 +2065,7 @@ func (s *Server) waitPermission(rt *runtimeSession, runID string, req tools.Gate
+ 	}
+ 	gateReq := req
+ 	gateReq.Context = nil
+-	p := &permissionWaiter{request: protocol.PermissionRequest{PermissionID: id, Tool: req.Tool, Command: req.Command, Shell: req.Shell, Rule: req.Rule, Description: req.Description, Options: options, Suggestion: prompt.suggestion, Scope: scope, ToolCallID: tools.ToolCallID(ctx), Preview: permissionPreview(req.Preview)}, result: make(chan tools.GateDecision, 1), reason: make(chan string, 1), gate: gateReq, root: prompt.root, ruleSettleable: prompt.settleable && !sessionGrant}
++	p := &permissionWaiter{request: protocol.PermissionRequest{AllowInAlwaysMode: prompt.allowInAlwaysMode, PermissionID: id, Tool: req.Tool, Command: req.Command, Shell: req.Shell, Rule: req.Rule, Description: req.Description, Options: options, Suggestion: prompt.suggestion, Scope: scope, ToolCallID: tools.ToolCallID(ctx), Preview: permissionPreview(req.Preview)}, result: make(chan tools.GateDecision, 1), reason: make(chan string, 1), gate: gateReq, root: prompt.root, ruleSettleable: prompt.settleable && !sessionGrant}
+ 	rt.mu.Lock()
+ 	_, _, rememberable := computerApprovalRule(req.Command)
+ 	if sessionGrant && rememberable && rt.computerAllowAll {
+diff --git a/internal/protocol/protocol.go b/internal/protocol/protocol.go
+index 7e0952f..b122100 100644
+--- a/internal/protocol/protocol.go
++++ b/internal/protocol/protocol.go
+@@ -398,9 +398,12 @@ type PermissionOption struct {
+ }
+ 
+ type PermissionRequest struct {
+-	PermissionID string `json:"permission_id"`
+-	Tool         string `json:"tool"`
+-	Command      string `json:"command,omitempty"`
++	// AllowInAlwaysMode certifies that a local mid-run always choice may approve
++	// this prompt without relaxing explicit rules, plan mode, or manual review.
++	AllowInAlwaysMode bool   `json:"allow_in_always_mode,omitempty"`
++	PermissionID      string `json:"permission_id"`
++	Tool              string `json:"tool"`
++	Command           string `json:"command,omitempty"`
+ 	// Shell runs Command, when the tool runs one.
+ 	Shell       string             `json:"shell,omitempty"`
+ 	Rule        string             `json:"rule,omitempty"`

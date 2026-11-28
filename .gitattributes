@@ -1,1 +1,4 @@
 * text=auto eol=lf
+
+# Unified patch context prefixes blank lines and Go indentation with a space.
+patches/kbrain/*.patch whitespace=-blank-at-eol,-space-before-tab

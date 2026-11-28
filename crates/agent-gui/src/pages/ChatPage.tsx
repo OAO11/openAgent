@@ -231,6 +231,7 @@ import { useWebviewZoom } from "../lib/system/webviewZoom";
 import { toggleDesktopWindowPin } from "../lib/system/windowPin";
 import { tauriTerminalClient } from "../lib/terminal/tauriTerminalClient";
 import { cancelPendingAskUserQuestionsForConversation } from "../lib/tools/askUserQuestionTools";
+import { notifyConversationSafetyModeChanged } from "../lib/tools/livePermissionMode";
 import {
   answerPlanDecision,
   cancelPendingPlanDecisionsForConversation,
@@ -2527,12 +2528,14 @@ function ChatPageContent(props: ChatPageProps) {
         selectedValue,
         chatRuntimeControls: chatRuntimeControlsForCurrentProvider,
         commandSafetyMode: settings.system.commandSafetyMode,
-        onCommandSafetyModeChange: (mode) =>
+        onCommandSafetyModeChange: (mode) => {
           setSettings((prev) =>
             prev.system.commandSafetyMode === mode
               ? prev
               : updateSystem(prev, { commandSafetyMode: mode }),
-          ),
+          );
+          notifyConversationSafetyModeChanged(currentConversationId, mode);
+        },
         reasoningOptions: chatRuntimeReasoningOptions,
         thinkingAlwaysOn: chatRuntimeThinkingAlwaysOn,
         contextUsageTokensSource,
@@ -3788,12 +3791,14 @@ function ChatPageContent(props: ChatPageProps) {
         selectedValue: paneSelectedValue,
         chatRuntimeControls: paneRuntimeControls,
         commandSafetyMode: settings.system.commandSafetyMode,
-        onCommandSafetyModeChange: (mode) =>
+        onCommandSafetyModeChange: (mode) => {
           setSettings((prev) =>
             prev.system.commandSafetyMode === mode
               ? prev
               : updateSystem(prev, { commandSafetyMode: mode }),
-          ),
+          );
+          notifyConversationSafetyModeChanged(conversationId, mode);
+        },
         reasoningOptions: paneReasoningOptions,
         thinkingAlwaysOn: paneThinkingAlwaysOn,
         contextUsageTokensSource: paneContextUsageTokensSource,

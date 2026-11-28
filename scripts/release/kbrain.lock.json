@@ -123,6 +123,10 @@
     {
       "file": "openagent-codex-compatibility.patch",
       "sha256": "7dde23f096b187a828bda04ea732328225befc52cf97e30b1c80f39f4f98e16e"
+    },
+    {
+      "file": "openagent-live-permissions.patch",
+      "sha256": "5ec1cb51e253b617cc6f75a72c0bfb0bd68f805bb1167579797f159720aa4cc0"
     }
   ]
 }

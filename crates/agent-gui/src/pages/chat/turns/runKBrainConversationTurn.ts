@@ -67,6 +67,7 @@ import {
   noteKBrainSubagentTurnStarted,
 } from "../../../lib/subagents/kbrainSubagentStore";
 import { requestBackendQuestion } from "../../../lib/tools/askUserQuestionTools";
+import { createLivePermissionMode } from "../../../lib/tools/livePermissionMode";
 import {
   clearMcpElicitationsForConversation,
   mcpElicitationArgsOverlay,
@@ -163,6 +164,10 @@ export async function runKBrainConversationTurn(params: Params): Promise<void> {
   const calls = new Map<string, ToolCall>();
   const callRounds = new Map<string, number>();
   const approvalController = new AbortController();
+  const livePermissionMode = createLivePermissionMode(
+    params.conversationId,
+    approvalController.signal,
+  );
   const cancelApprovals = () => approvalController.abort();
   cancellation.userStop.signal.addEventListener("abort", cancelApprovals, {
     once: true,
@@ -469,6 +474,8 @@ export async function runKBrainConversationTurn(params: Params): Promise<void> {
           return answers.map(kbrainQuestionAnswerPayload);
         },
         onPermissionRequest: async (request, signal, refusal) => {
+          if (livePermissionMode.canApprove(request, refusal) && !signal?.aborted)
+            return "allow_once";
           // Key the approval by its tool call so the Gateway preview overlays the
           // pending marker and scope on that call for WebUI; re-push the call when
           // the approval starts and settles. Without a known, free call id the
@@ -514,8 +521,13 @@ export async function runKBrainConversationTurn(params: Params): Promise<void> {
               : approvalController.signal,
             timeoutMs: null,
           });
+          const untrack = livePermissionMode.track(
+            tiedCall?.id ?? request.permission_id,
+            request,
+            refusal,
+          );
           syncGatewayCall();
-          const settlement = await approval;
+          const settlement = await approval.finally(untrack);
           syncGatewayCall();
           if (settlement.kind !== "decided") return "reject";
           if (settlement.decision === "deny") {
@@ -718,6 +730,7 @@ export async function runKBrainConversationTurn(params: Params): Promise<void> {
         publish: publishGoalState,
       });
     }
+    livePermissionMode.dispose();
     noteKBrainSubagentTurnEnded(params.conversationId);
     approvalController.abort();
     clearMcpElicitationsForConversation(params.conversationId);

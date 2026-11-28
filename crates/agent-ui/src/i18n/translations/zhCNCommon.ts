@@ -602,7 +602,7 @@ export const ZH_CN_COMMON_TRANSLATIONS = {
   "chat.safety.autoEditDesc": "自动批准文件写入和编辑，命令与其他操作仍需确认",
   "chat.safety.always": "始终允许",
   "chat.safety.alwaysDesc":
-    "使用 K-brain always 模式，跳过交互审批和 AI 审查，仍遵守显式禁止及目录边界",
+    "自动批准普通操作；运行中切换可立即放行当前对话的一般审批。强制审批、禁止规则及目录边界仍生效",
   "chat.safety.autoReview": "自动审查",
   "chat.safety.autoReviewNeedsModel":
     "还没有选择审查模型：每次操作都要你确认，工具输出也不会交给模型。",

@@ -215,6 +215,8 @@ const PERMISSION_ANSWER_RETRIES = 3;
  *  remembers when it lists that option; older backends offer allow_once/reject only. */
 export type KBrainPermissionRequest = {
   permission_id: string;
+  /** Backend-certified: switching to always may approve this call without relaxing explicit rules. */
+  allow_in_always_mode?: boolean;
   tool: string;
   command?: string;
   rule?: string;
