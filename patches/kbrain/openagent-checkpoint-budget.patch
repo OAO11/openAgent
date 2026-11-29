@@ -1,0 +1,467 @@
+diff --git a/internal/backend/checkpoint.go b/internal/backend/checkpoint.go
+index 1c9f4c8..3486fe7 100644
+--- a/internal/backend/checkpoint.go
++++ b/internal/backend/checkpoint.go
+@@ -6,6 +6,7 @@ import (
+ 	"encoding/json"
+ 	"errors"
+ 	"fmt"
++	"io"
+ 	"net/http"
+ 	"os"
+ 	"path/filepath"
+@@ -17,6 +18,16 @@ import (
+ 	"github.com/Stack-Cairn/K-brain/internal/protocol"
+ )
+ 
++// Keep build output and large directory deletions from exhausting the entire
++// desktop's commit limit. Uncaptured files remain explicitly non-rewindable.
++const (
++	checkpointMaxFileBytes    = 8 << 20
++	checkpointMaxCaptureBytes = 32 << 20
++	checkpointMaxEntries      = 8192
++	checkpointMaxRecordBytes  = 64 << 20
++	checkpointMaxHistoryBytes = 128 << 20
++)
++
+ type checkpointEntry struct {
+ 	Path    string `json:"path"`
+ 	Data    []byte `json:"data,omitempty"`
+@@ -33,6 +44,7 @@ type checkpointRecord struct {
+ 	TurnSeq         int               `json:"turn_seq"`
+ 	FirstCapturedAt time.Time         `json:"first_captured_at"`
+ 	Incomplete      bool              `json:"incomplete"`
++	CaptureErrors   int               `json:"capture_errors,omitempty"`
+ 	Entries         []checkpointEntry `json:"entries"`
+ }
+ 
+@@ -41,6 +53,7 @@ type checkpointCapture struct {
+ 	eventDir, sessionID, runID, turnID string
+ 	entries                            map[string]checkpointEntry
+ 	captureErrors                      int
++	capturedBytes                      int64
+ 	firstCapturedAt                    time.Time
+ }
+ 
+@@ -48,21 +61,60 @@ func newCheckpointCapture(eventDir, sessionID, runID, turnID string) *checkpoint
+ 	return &checkpointCapture{eventDir: eventDir, sessionID: sessionID, runID: runID, turnID: turnID, entries: map[string]checkpointEntry{}}
+ }
+ 
++// readCheckpointFile bounds the read itself as well as the initial stat: a file
++// may grow while it is being read. Never return a truncated pre-image as valid.
++func readCheckpointFile(path string, limit int64) ([]byte, error) {
++	file, err := os.Open(path)
++	if err != nil {
++		return nil, err
++	}
++	defer file.Close()
++	info, err := file.Stat()
++	if err != nil {
++		return nil, err
++	}
++	if !info.Mode().IsRegular() {
++		return nil, errors.New("only regular files are checkpointed")
++	}
++	if limit < 0 || info.Size() > limit {
++		return nil, fmt.Errorf("checkpoint size limit exceeded (%d bytes available)", limit)
++	}
++	return readCheckpointBytes(file, limit)
++}
++
++func readCheckpointBytes(reader io.Reader, limit int64) ([]byte, error) {
++	if limit < 0 {
++		return nil, errors.New("checkpoint byte budget exhausted")
++	}
++	data, err := io.ReadAll(io.LimitReader(reader, limit+1))
++	if err != nil {
++		return nil, err
++	}
++	if int64(len(data)) > limit {
++		return nil, fmt.Errorf("checkpoint size limit exceeded (%d bytes available)", limit)
++	}
++	return data, nil
++}
++
+ func (c *checkpointCapture) capture(path string) {
+ 	path, err := filepath.Abs(filepath.Clean(path))
+ 	if err != nil {
+ 		return
+ 	}
++	// Serialize reservation and reading, including duplicate concurrent tool
++	// calls. Otherwise each caller could allocate the full remaining budget.
+ 	c.mu.Lock()
++	defer c.mu.Unlock()
+ 	if _, ok := c.entries[path]; ok {
+-		c.mu.Unlock()
+ 		return
+ 	}
+ 	if c.firstCapturedAt.IsZero() {
+ 		c.firstCapturedAt = time.Now().UTC()
+ 	}
+-	c.mu.Unlock()
+-
++	if len(c.entries) >= checkpointMaxEntries {
++		c.captureErrors++
++		return
++	}
+ 	entry := checkpointEntry{Path: path}
+ 	info, statErr := os.Lstat(path)
+ 	switch {
+@@ -76,19 +128,21 @@ func (c *checkpointCapture) capture(path string) {
+ 		entry.Error = "only regular files are checkpointed"
+ 	default:
+ 		entry.Mode = uint32(info.Mode().Perm())
+-		entry.Data, statErr = os.ReadFile(path)
+-		if statErr != nil {
+-			entry.Error = statErr.Error()
++		limit := min(int64(checkpointMaxFileBytes), int64(checkpointMaxCaptureBytes)-c.capturedBytes)
++		if info.Size() > limit {
++			entry.Error = fmt.Sprintf("checkpoint size limit exceeded (%d bytes available); file cannot be rewound", limit)
++		} else {
++			entry.Data, statErr = readCheckpointFile(path, limit)
++			if statErr != nil {
++				entry.Error = statErr.Error()
++			}
+ 		}
+ 	}
+-	c.mu.Lock()
+-	if _, exists := c.entries[path]; !exists {
+-		c.entries[path] = entry
+-		if entry.Error != "" {
+-			c.captureErrors++
+-		}
++	c.entries[path] = entry
++	c.capturedBytes += int64(len(entry.Data))
++	if entry.Error != "" {
++		c.captureErrors++
+ 	}
+-	c.mu.Unlock()
+ }
+ 
+ func (c *checkpointCapture) commit(turnSeq int) (checkpointRecord, error) {
+@@ -98,7 +152,7 @@ func (c *checkpointCapture) commit(turnSeq int) (checkpointRecord, error) {
+ 		entries = append(entries, entry)
+ 	}
+ 	sort.Slice(entries, func(i, j int) bool { return entries[i].Path < entries[j].Path })
+-	record := checkpointRecord{ID: fmt.Sprintf("cp-%d", time.Now().UnixNano()), SessionID: c.sessionID, RunID: c.runID, TurnID: c.turnID, TurnSeq: turnSeq, FirstCapturedAt: c.firstCapturedAt, Incomplete: c.captureErrors > 0, Entries: entries}
++	record := checkpointRecord{ID: fmt.Sprintf("cp-%d", time.Now().UnixNano()), SessionID: c.sessionID, RunID: c.runID, TurnID: c.turnID, TurnSeq: turnSeq, FirstCapturedAt: c.firstCapturedAt, Incomplete: c.captureErrors > 0, CaptureErrors: c.captureErrors, Entries: entries}
+ 	c.mu.Unlock()
+ 	if record.FirstCapturedAt.IsZero() {
+ 		record.FirstCapturedAt = time.Now().UTC()
+@@ -149,14 +203,16 @@ func (s *Server) loadCheckpoints(id string) ([]checkpointRecord, error) {
+ 		return nil, err
+ 	}
+ 	var out []checkpointRecord
++	remaining := int64(checkpointMaxHistoryBytes)
+ 	for _, file := range files {
+ 		if file.IsDir() || filepath.Ext(file.Name()) != ".json" {
+ 			continue
+ 		}
+-		data, err := os.ReadFile(filepath.Join(dir, file.Name()))
++		data, err := readCheckpointFile(filepath.Join(dir, file.Name()), min(int64(checkpointMaxRecordBytes), remaining))
+ 		if err != nil {
+ 			return nil, err
+ 		}
++		remaining -= int64(len(data))
+ 		var record checkpointRecord
+ 		if err := json.Unmarshal(data, &record); err != nil {
+ 			return nil, err
+@@ -184,15 +240,19 @@ func (s *Server) loadCheckpoint(id string, seq int) (checkpointRecord, error) {
+ }
+ 
+ func hashFile(path string) (string, error) {
+-	data, err := os.ReadFile(path)
++	file, err := os.Open(path)
+ 	if errors.Is(err, os.ErrNotExist) {
+ 		return "missing", nil
+ 	}
+ 	if err != nil {
+ 		return "", err
+ 	}
+-	sum := sha256.Sum256(data)
+-	return hex.EncodeToString(sum[:]), nil
++	defer file.Close()
++	hash := sha256.New()
++	if _, err := io.Copy(hash, file); err != nil {
++		return "", err
++	}
++	return hex.EncodeToString(hash.Sum(nil)), nil
+ }
+ 
+ func authorizedFile(path string, roots []string) bool {
+@@ -318,7 +378,7 @@ func recordCaptureErrors(record checkpointRecord) int {
+ 			n++
+ 		}
+ 	}
+-	return n
++	return max(n, record.CaptureErrors)
+ }
+ 
+ func (s *Server) checkpointList(w http.ResponseWriter, r *http.Request, id string) {
+@@ -413,12 +473,13 @@ func (s *Server) checkpointRewind(w http.ResponseWriter, r *http.Request, id str
+ 	}
+ 	backups := map[string][]byte{}
+ 	missing := map[string]bool{}
++	backupRemaining := int64(checkpointMaxCaptureBytes)
+ 	for _, item := range diff.Entries {
+ 		if item.Action != "restore" && item.Action != "delete" {
+ 			result.CleanFiles++
+ 			continue
+ 		}
+-		data, readErr := os.ReadFile(item.Path)
++		data, readErr := readCheckpointFile(item.Path, min(int64(checkpointMaxFileBytes), backupRemaining))
+ 		if errors.Is(readErr, os.ErrNotExist) {
+ 			missing[item.Path] = true
+ 		} else if readErr != nil {
+@@ -426,6 +487,7 @@ func (s *Server) checkpointRewind(w http.ResponseWriter, r *http.Request, id str
+ 			continue
+ 		} else {
+ 			backups[item.Path] = data
++			backupRemaining -= int64(len(data))
+ 		}
+ 	}
+ 	if len(result.Failed) > 0 {
+diff --git a/internal/backend/openagent_checkpoint_budget_test.go b/internal/backend/openagent_checkpoint_budget_test.go
+new file mode 100644
+index 0000000..535180e
+--- /dev/null
++++ b/internal/backend/openagent_checkpoint_budget_test.go
+@@ -0,0 +1,238 @@
++package backend
++
++import (
++	"bytes"
++	"context"
++	"runtime"
++
++	"crypto/sha256"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"github.com/Stack-Cairn/K-brain/internal/tools"
++	"os"
++	"path/filepath"
++	"sync"
++	"testing"
++)
++
++func TestOpenAgentCheckpointRejectsOversizedFileBeforeReading(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "large-build-artifact")
++	f, err := os.Create(path)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err := f.Truncate(8<<20 + 1); err != nil {
++		t.Fatal(err)
++	}
++	if err := f.Close(); err != nil {
++		t.Fatal(err)
++	}
++	c := newCheckpointCapture(t.TempDir(), "session", "run", "turn")
++	c.capture(path)
++	entry := c.entries[path]
++	if len(entry.Data) != 0 || entry.Error == "" {
++		t.Fatalf("oversized pre-image retained %d bytes without a capture error", len(entry.Data))
++	}
++	record, err := c.commit(1)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if !record.Incomplete || recordCaptureErrors(record) != 1 {
++		t.Fatal("missing incomplete checkpoint warning")
++	}
++}
++
++func TestOpenAgentCheckpointAggregateBudgetPreservesSmallFiles(t *testing.T) {
++	root := t.TempDir()
++	c := newCheckpointCapture(t.TempDir(), "session", "run", "turn")
++	data := bytes.Repeat([]byte("x"), 8<<20)
++	for i := 0; i < 5; i++ {
++		path := filepath.Join(root, fmt.Sprintf("artifact-%d", i))
++		if err := os.WriteFile(path, data, 0600); err != nil {
++			t.Fatal(err)
++		}
++		c.capture(path)
++	}
++	total, failed := 0, 0
++	for _, entry := range c.entries {
++		total += len(entry.Data)
++		if entry.Error != "" {
++			failed++
++		}
++	}
++	if total > 32<<20 || failed != 1 {
++		t.Fatalf("retained=%d failed=%d", total, failed)
++	}
++	missing := filepath.Join(root, "new-file")
++	c.capture(missing)
++	if !c.entries[missing].Missing {
++		t.Fatal("missing-file undo information lost when byte budget is exhausted")
++	}
++}
++
++func TestOpenAgentCheckpointConcurrentCaptureKeepsFirstImage(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "file")
++	if err := os.WriteFile(path, []byte("before"), 0600); err != nil {
++		t.Fatal(err)
++	}
++	c := newCheckpointCapture(t.TempDir(), "session", "run", "turn")
++	var wg sync.WaitGroup
++	for i := 0; i < 16; i++ {
++		wg.Add(1)
++		go func() { defer wg.Done(); c.capture(path) }()
++	}
++	wg.Wait()
++	if err := os.WriteFile(path, []byte("after"), 0600); err != nil {
++		t.Fatal(err)
++	}
++	c.capture(path)
++	if len(c.entries) != 1 || string(c.entries[path].Data) != "before" {
++		t.Fatal("first pre-image changed")
++	}
++}
++
++func TestOpenAgentCheckpointEntryBudgetSurvivesPersistence(t *testing.T) {
++	root := t.TempDir()
++	c := newCheckpointCapture(t.TempDir(), "session", "run", "turn")
++	for i := 0; i < 8195; i++ {
++		c.capture(filepath.Join(root, fmt.Sprint(i)))
++	}
++	if len(c.entries) > 8192 {
++		t.Fatalf("unbounded metadata entries: %d", len(c.entries))
++	}
++	record, err := c.commit(1)
++	if err != nil {
++		t.Fatal(err)
++	}
++	data, err := json.Marshal(record)
++	if err != nil {
++		t.Fatal(err)
++	}
++	var persisted checkpointRecord
++	if err := json.Unmarshal(data, &persisted); err != nil {
++		t.Fatal(err)
++	}
++	if !persisted.Incomplete || recordCaptureErrors(persisted) != 3 {
++		t.Fatalf("overflow warnings lost: %d", recordCaptureErrors(persisted))
++	}
++}
++
++func TestOpenAgentCheckpointGrowingFileNeverStoresPartialImage(t *testing.T) {
++	data, err := readCheckpointBytes(bytes.NewReader([]byte("grew")), 3)
++	if err == nil || data != nil {
++		t.Fatal("truncated checkpoint was accepted")
++	}
++	data, err = readCheckpointBytes(bytes.NewReader([]byte("fits")), 4)
++	if err != nil || string(data) != "fits" {
++		t.Fatal("exact limit should be accepted")
++	}
++}
++
++type checkpointFailingReader struct{}
++
++func (checkpointFailingReader) Read(p []byte) (int, error) {
++	copy(p, "partial")
++	return 7, errors.New("read failed")
++}
++func TestOpenAgentCheckpointReadErrorDiscardsPartialImage(t *testing.T) {
++	data, err := readCheckpointBytes(checkpointFailingReader{}, 100)
++	if err == nil || data != nil {
++		t.Fatal("failed read retained a partial pre-image")
++	}
++}
++
++func TestOpenAgentCheckpointLegacyOversizedRecordFailsWithoutLoading(t *testing.T) {
++	dir := t.TempDir()
++	folder := filepath.Join(dir, "checkpoints", "session")
++	if err := os.MkdirAll(folder, 0700); err != nil {
++		t.Fatal(err)
++	}
++	f, err := os.Create(filepath.Join(folder, "cp-old.json"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err := f.Truncate(checkpointMaxRecordBytes + 1); err != nil {
++		t.Fatal(err)
++	}
++	if err := f.Close(); err != nil {
++		t.Fatal(err)
++	}
++	s := &Server{eventDir: dir}
++	if _, err := s.loadCheckpoints("session"); err == nil {
++		t.Fatal("oversized legacy record loaded")
++	}
++}
++
++func TestOpenAgentCheckpointHashStreamsLargeCurrentFile(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "file")
++	content := bytes.Repeat([]byte("hash"), 1<<20)
++	if err := os.WriteFile(path, content, 0600); err != nil {
++		t.Fatal(err)
++	}
++	want := fmt.Sprintf("%x", sha256.Sum256(content))
++	got, err := hashFile(path)
++	if err != nil || got != want {
++		t.Fatalf("hash=%s error=%v", got, err)
++	}
++	if got, err := hashFile(path + "missing"); err != nil || got != "missing" {
++		t.Fatal("missing-file hash changed")
++	}
++}
++
++func TestOpenAgentCheckpointLargeDirectoryDeleteStaysBounded(t *testing.T) {
++	root := t.TempDir()
++	target := filepath.Join(root, "build-output")
++	if err := os.Mkdir(target, 0700); err != nil {
++		t.Fatal(err)
++	}
++	artifact, err := os.Create(filepath.Join(target, "large-binary"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err := artifact.Truncate(64 << 20); err != nil {
++		t.Fatal(err)
++	}
++	if err := artifact.Close(); err != nil {
++		t.Fatal(err)
++	}
++	block := bytes.Repeat([]byte("b"), 1<<20)
++	for i := 0; i < 64; i++ {
++		if err := os.WriteFile(filepath.Join(target, fmt.Sprintf("object-%03d", i)), block, 0600); err != nil {
++			t.Fatal(err)
++		}
++	}
++	c := newCheckpointCapture(t.TempDir(), "session", "run", "turn")
++	ctx := tools.WithWorkspaceRoots(tools.WithWorkingDir(context.Background(), root), []tools.WorkspaceRoot{{Path: root, Access: "write"}})
++	ctx = tools.WithFileMutationObserver(ctx, c.capture)
++	var before, after runtime.MemStats
++	runtime.ReadMemStats(&before)
++	found := false
++	for _, tool := range tools.LiveAgentCatalog() {
++		if tool.Def.Function.Name != "Delete" {
++			continue
++		}
++		found = true
++		if _, err := tool.Run(ctx, json.RawMessage(`{"path":"build-output"}`)); err != nil {
++			t.Fatal(err)
++		}
++	}
++	runtime.ReadMemStats(&after)
++	if !found {
++		t.Fatal("Delete tool missing")
++	}
++	if _, err := os.Stat(target); !os.IsNotExist(err) {
++		t.Fatalf("temporary test directory was not removed: %v", err)
++	}
++	if c.capturedBytes != checkpointMaxCaptureBytes {
++		t.Fatalf("retained bytes=%d", c.capturedBytes)
++	}
++	record, err := c.commit(1)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if !record.Incomplete || recordCaptureErrors(record) != 34 {
++		t.Fatalf("large-directory warning count=%d", recordCaptureErrors(record))
++	}
++	t.Logf("128 MiB temporary directory deleted; retained=%d bytes, total allocations during Delete=%d bytes", c.capturedBytes, after.TotalAlloc-before.TotalAlloc)
++}
