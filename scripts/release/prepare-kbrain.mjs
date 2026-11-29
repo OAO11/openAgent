@@ -227,16 +227,19 @@ export async function prepare(options = {}) {
   }
 }
 
+async function main() {
+  const { values } = parseArgs({ options: {
+    lock: { type: "string" }, target: { type: "string" }, "artifact-dir": { type: "string" },
+    "local-binary": { type: "string" }, "local-computer-binary": { type: "string" }, "output-dir": { type: "string" }, release: { type: "boolean" },
+  } });
+  const result = await prepare({ lock: values.lock, target: values.target, artifactDir: values["artifact-dir"], localBinary: values["local-binary"], localComputerBinary: values["local-computer-binary"], output: values["output-dir"], release: values.release });
+  console.log(`Prepared K-brain backend and computer helper ${result.sourceRevision} (${result.target}, ${result.origin}): ${result.binary}, ${result.computerBinary}`);
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  try {
-    const { values } = parseArgs({ options: {
-      lock: { type: "string" }, target: { type: "string" }, "artifact-dir": { type: "string" },
-      "local-binary": { type: "string" }, "local-computer-binary": { type: "string" }, "output-dir": { type: "string" }, release: { type: "boolean" },
-    } });
-    const result = await prepare({ lock: values.lock, target: values.target, artifactDir: values["artifact-dir"], localBinary: values["local-binary"], localComputerBinary: values["local-computer-binary"], output: values["output-dir"], release: values.release });
-    console.log(`Prepared K-brain backend and computer helper ${result.sourceRevision} (${result.target}, ${result.origin}): ${result.binary}, ${result.computerBinary}`);
-  } catch (error) {
+  // The source builder imports these helpers; finish module evaluation before awaiting it.
+  main().catch((error) => {
     console.error(`K-brain preparation failed: ${error.message}`);
     process.exitCode = 1;
-  }
+  });
 }

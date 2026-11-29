@@ -47,6 +47,14 @@ jobs:
           node scripts/generate-builtin-skills.mjs --check
           npx --yes pnpm@10.32.1 typecheck:ui
           npx --yes pnpm@10.32.1 check:ui-boundaries
+      - name: Build locked backend source
+        shell: pwsh
+        env:
+          GOMAXPROCS: '2'
+          GOFLAGS: '-p=2'
+        run: |
+          node scripts/release/build-kbrain-source.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Locked backend source build failed' }
       - name: Build signed Setup
         shell: pwsh
         env:
