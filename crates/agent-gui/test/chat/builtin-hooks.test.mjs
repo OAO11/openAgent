@@ -33,7 +33,7 @@ function execute(id, fixture, changes = {}) {
   const script = builtinHookDefaults(BUILTIN_HOOK_PRESETS.find(p => p.id === id), key => key).script;
   return spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], {
     encoding: "utf8", timeout: 25000, windowsHide: true,
-    env: { ...process.env, LIVEAGENT_WORKDIR: fixture.workdir, LOCALAPPDATA: fixture.root, ...changes },
+    env: { ...process.env, OPENAGENT_DATA_DIR: join(fixture.root, "openAgent"), LIVEAGENT_WORKDIR: fixture.workdir, LOCALAPPDATA: fixture.root, ...changes },
   });
 }
 function report(fixture, id) {

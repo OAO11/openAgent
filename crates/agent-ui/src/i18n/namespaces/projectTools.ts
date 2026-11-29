@@ -419,6 +419,9 @@ registerTranslations({
     "workspaceFilePreview.imageViewer": "图片查看器",
     "workspaceFilePreview.imageCounter": "{index} / {total}",
     "workspaceFilePreview.imageUnavailable": "图片暂不可用",
+    "workspaceFilePreview.imageBudgetExceeded":
+      "图片未加载：预览图片内存已达 64 MiB 上限。关闭并重新打开预览可重试。",
+    "workspaceFilePreview.imageTooLarge": "图片未加载：单张图片不能超过 25 MiB。",
     "editors.openFailed": "在编辑器中打开失败",
     "settings.workdir": "项目文件夹",
   },
@@ -838,6 +841,10 @@ registerTranslations({
     "workspaceFilePreview.imageViewer": "Image viewer",
     "workspaceFilePreview.imageCounter": "{index} / {total}",
     "workspaceFilePreview.imageUnavailable": "Image unavailable",
+    "workspaceFilePreview.imageBudgetExceeded":
+      "Image not loaded: the 64 MiB preview image budget is full. Close and reopen the preview to retry.",
+    "workspaceFilePreview.imageTooLarge":
+      "Image not loaded: each image must be no larger than 25 MiB.",
     "editors.openFailed": "Failed to open in the editor",
     "settings.workdir": "Project Folder",
     "sandboxedUi.panelError.title": "This panel could not load",

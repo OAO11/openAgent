@@ -49,6 +49,61 @@ const OPTS = (code) => ({ code, language: "ts", themes: ["github-light", "github
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// Exactly 300 characters, with identical first/last 100 and different middles.
+const collisionCode = (marker) => `//${"h".repeat(97)}\n` +
+  `const marker = "${marker}";\n`.padEnd(100, " ") + `//${"t".repeat(98)}`;
+
+for (const queued of [false, true]) {
+  test(`full content distinguishes 300-char blocks at ${queued ? "queued" : "immediate"} cache lookup`, async () => {
+    const base = createFakeBase();
+    const tasks = createManualScheduler();
+    const plugin = createThrottledCodePlugin(base.plugin, { schedule: tasks.schedule });
+    const a = collisionCode("ALPHA"), b = collisionCode("BRAVO");
+    assert.equal(a.length, 300);
+    assert.equal(a.slice(0, 100), b.slice(0, 100));
+    assert.equal(a.slice(-100), b.slice(-100));
+    const got = [];
+    const request = (code) => {
+      const immediate = plugin.highlight(OPTS(code), (result) => got.push(result.tokens[0][0].content));
+      if (immediate) got.push(immediate.tokens[0][0].content);
+    };
+    request(a);
+    if (!queued) { tasks.runNext(); await microtasks(); }
+    request(b);
+    // A third request exercises a genuine queued exact-cache hit too.
+    if (queued) request(a);
+    while (tasks.tasks.length) { tasks.runNext(); await microtasks(); }
+    assert.deepEqual(got, queued ? [a, b, a] : [a, b]);
+    assert.deepEqual(base.calls, [a, b]);
+    assert.equal(plugin.highlight(OPTS(b)).tokens[0][0].content, b);
+  });
+}
+
+test("exact LRU keeps 256 entries and promotes hits", async () => {
+  const base = createFakeBase();
+  const plugin = createThrottledCodePlugin(base.plugin, SYNC);
+  for (let i = 0; i < 256; i++) { plugin.highlight(OPTS(`block-${i};`)); await microtasks(); }
+  assert.ok(plugin.highlight(OPTS("block-0;")));
+  plugin.highlight(OPTS("block-256;"));
+  await microtasks();
+  assert.ok(plugin.highlight(OPTS("block-0;")), "recent hit survives eviction");
+  assert.equal(plugin.highlight(OPTS("block-1;")), null, "oldest entry is evicted");
+  await microtasks();
+  assert.equal(base.calls.length, 258);
+});
+
+test("streaming identity cache evicts after 64 distinct heads", async () => {
+  const base = createFakeBase();
+  const plugin = createThrottledCodePlugin(base.plugin, SYNC);
+  for (let i = 0; i < 65; i++) {
+    plugin.highlight(OPTS(`head-${i}\nbody`));
+    await microtasks();
+  }
+  plugin.highlight(OPTS("head-0\nbody grown"));
+  await microtasks();
+  assert.equal(base.calls.length, 66, "evicted identity cannot throttle against its old result");
+});
+
 test("first sight forwards immediately; repeats hit the exact cache", async () => {
   const base = createFakeBase();
   const plugin = createThrottledCodePlugin(base.plugin, SYNC);

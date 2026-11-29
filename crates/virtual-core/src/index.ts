@@ -2326,13 +2326,18 @@ export class Virtualizer<
   takeSnapshot = (): Array<VirtualItem> => {
     const snapshot: Array<VirtualItem> = []
     if (this.itemSizeCache.size === 0) return snapshot
-    // Iterate measurementsCache only for indices whose key is in itemSizeCache
-    // (i.e., have been measured). We build VirtualItem objects with the
-    // current start/size/end so they can be persisted as plain data.
+    // Filter by key BEFORE indexing the lazy view. Iterating its items would
+    // materialize every estimated row (e.g. 100k allocations for 3 measured
+    // rows) merely to discard them. Snapshot allocations are bounded by the
+    // number of measured keys, not the transcript length. Keep all measured
+    // sizes for exact offset restoration; storage-layer caps must not truncate
+    // the in-memory restore data (the transcript LRU caps persistence at 5000).
     const m = this.getMeasurements()
-    for (const item of m) {
-      if (item && this.itemSizeCache.has(item.key)) {
-        // Force materialization (lazy path) and copy plain fields.
+    const getItemKey = this.options.getItemKey
+    for (let index = 0; index < m.length; index++) {
+      if (this.itemSizeCache.has(getItemKey(index))) {
+        const item = m[index]!
+        // Copy plain fields, including current multi-lane placement.
         snapshot.push({
           index: item.index,
           key: item.key,

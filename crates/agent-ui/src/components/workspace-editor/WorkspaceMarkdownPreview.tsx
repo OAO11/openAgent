@@ -10,16 +10,17 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import type { Components, ExtraProps } from "streamdown";
-import { invokeFs } from "../../lib/tools/fsBackend";
 import { ExternalLinkModal } from "../Markdown";
 import { DocumentMarkdown } from "../markdown/DocumentMarkdown";
 import {
   classifyWorkspaceMarkdownTarget,
   workspaceMarkdownHeadingSlug,
 } from "./workspaceMarkdownAssets";
+import { subscribeWorkspaceImage, type WorkspaceImageState } from "./workspaceMarkdownImageCache";
 
 type WorkspaceMarkdownPreviewContextValue = {
   workdir: string;
@@ -30,52 +31,6 @@ type WorkspaceMarkdownPreviewContextValue = {
 const WorkspaceMarkdownPreviewContext = createContext<WorkspaceMarkdownPreviewContextValue | null>(
   null,
 );
-
-type WorkspacePreviewFileResponse = {
-  mimeType: string;
-  data: string;
-};
-
-function base64ToBytes(data: string) {
-  const binary = window.atob(data);
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index += 1) {
-    bytes[index] = binary.charCodeAt(index);
-  }
-  return bytes;
-}
-
-type WorkspaceImageState =
-  | { status: "loading" }
-  | { status: "loaded"; url: string }
-  | { status: "error" };
-
-function useWorkspaceImageObjectUrl(workdir: string, path: string): WorkspaceImageState {
-  const [state, setState] = useState<WorkspaceImageState>({ status: "loading" });
-
-  useEffect(() => {
-    let cancelled = false;
-    let objectUrl: string | null = null;
-    setState({ status: "loading" });
-    invokeFs<WorkspacePreviewFileResponse>("fs_read_workspace_image", { workdir, path })
-      .then((response) => {
-        if (cancelled) return;
-        const bytes = base64ToBytes(response.data);
-        const blob = new Blob([bytes.slice().buffer], { type: response.mimeType });
-        objectUrl = URL.createObjectURL(blob);
-        setState({ status: "loaded", url: objectUrl });
-      })
-      .catch(() => {
-        if (!cancelled) setState({ status: "error" });
-      });
-    return () => {
-      cancelled = true;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-    };
-  }, [workdir, path]);
-
-  return state;
-}
 
 function MarkdownImageUnavailable(props: { alt?: string; title?: string }) {
   const { alt, title } = props;
@@ -93,8 +48,16 @@ function MarkdownImageUnavailable(props: { alt?: string; title?: string }) {
   );
 }
 
-function PreviewImage(props: { url: string; alt?: string; title?: string }) {
-  const { url, alt, title } = props;
+function PreviewImage(props: {
+  url: string;
+  alt?: string;
+  title?: string;
+  loading?: "lazy" | "eager";
+  pending?: boolean;
+  onLoad?: () => void;
+  onError?: () => void;
+}) {
+  const { url, alt, title, loading = "lazy", pending, onLoad, onError } = props;
   const [failed, setFailed] = useState(false);
   if (failed) {
     return <MarkdownImageUnavailable alt={alt} title={title} />;
@@ -106,8 +69,13 @@ function PreviewImage(props: { url: string; alt?: string; title?: string }) {
       src={url}
       alt={alt ?? ""}
       title={title}
-      loading="lazy"
-      onError={() => setFailed(true)}
+      loading={loading}
+      style={pending ? { position: "absolute", visibility: "hidden" } : undefined}
+      onLoad={onLoad}
+      onError={() => {
+        setFailed(true);
+        onError?.();
+      }}
     />
   );
 }
@@ -119,9 +87,84 @@ function WorkspacePreviewImage(props: {
   title?: string;
 }) {
   const { workdir, path, alt, title } = props;
-  const state = useWorkspaceImageObjectUrl(workdir, path);
-  if (state.status === "loading") {
-    return (
+  const { t } = useLocale();
+  const container = useRef<HTMLSpanElement>(null);
+  const terminalError = useRef<WorkspaceImageState | null>(null);
+  const [state, setState] = useState<WorkspaceImageState>({ status: "loading" });
+  const [visible, setVisible] = useState(false);
+  const [imageReady, setImageReady] = useState(false);
+  const [geometry, setGeometry] = useState<{ width: number; height: number } | null>(null);
+  // Visibility and IPC completion are not image-load completion. Keep the last
+  // box through both waits, using a ratio so narrowing the preview also shrinks
+  // its reservation instead of leaving a fixed, oversized blank height.
+  const reserveGeometry = geometry && !imageReady && state.status !== "error";
+
+  useEffect(() => {
+    const element = container.current;
+    if (!element) return;
+    if (typeof IntersectionObserver === "undefined") {
+      setState({ status: "error", reason: "unavailable" });
+      return;
+    }
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry) return;
+      if (!entry.isIntersecting) {
+        const { width, height } = element.getBoundingClientRect();
+        if (width > 0 && height > 0) setGeometry({ width, height });
+        setImageReady(false);
+        setState((previous) => (previous.status === "loaded" ? { status: "loading" } : previous));
+      }
+      setVisible(entry.isIntersecting);
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!visible || terminalError.current) return;
+    return subscribeWorkspaceImage(workdir, path, (next) => {
+      // Budget/size/read errors are terminal for this mounted image, not a
+      // visibility-triggered retry loop. Reopening the document permits retry.
+      if (next.status === "error") terminalError.current = next;
+      setState(next);
+    });
+  }, [visible, workdir, path]);
+
+  let content: ReactNode;
+  if (state.status === "error") {
+    content =
+      state.reason === "unavailable" ? (
+        <MarkdownImageUnavailable alt={alt} title={title} />
+      ) : (
+        <span role="status" className="text-xs italic text-muted-foreground">
+          {alt ? `${alt}: ` : ""}
+          {t(
+            state.reason === "budget"
+              ? "workspaceFilePreview.imageBudgetExceeded"
+              : "workspaceFilePreview.imageTooLarge",
+          )}
+        </span>
+      );
+  } else if (visible && state.status === "loaded") {
+    content = (
+      <PreviewImage
+        key={state.url}
+        url={state.url}
+        alt={alt}
+        title={title}
+        // IPC is already visibility-gated. Do not lazy-defer a hidden image's
+        // load event while its previous geometry is reserving the visible box.
+        loading="eager"
+        pending={Boolean(reserveGeometry)}
+        onLoad={() => setImageReady(true)}
+        onError={() => {
+          setImageReady(true);
+          setGeometry(null);
+        }}
+      />
+    );
+  } else {
+    content = (
       <Skeleton
         render={<span />}
         className="inline-block h-4 w-20 rounded bg-muted align-middle"
@@ -129,10 +172,24 @@ function WorkspacePreviewImage(props: {
       />
     );
   }
-  if (state.status === "error") {
-    return <MarkdownImageUnavailable alt={alt} title={title} />;
-  }
-  return <PreviewImage url={state.url} alt={alt} title={title} />;
+  return (
+    <span
+      ref={container}
+      className="inline-block max-w-full"
+      style={
+        reserveGeometry
+          ? {
+              position: "relative",
+              width: geometry.width,
+              aspectRatio: `${geometry.width} / ${geometry.height}`,
+            }
+          : undefined
+      }
+      data-workspace-image-path={path}
+    >
+      {content}
+    </span>
+  );
 }
 
 type MarkdownPreviewImageProps = ComponentProps<"img"> & ExtraProps;
@@ -157,6 +214,7 @@ function WorkspaceMarkdownPreviewImage(props: MarkdownPreviewImageProps) {
   if (target.kind === "workspace" && context?.workdir) {
     return (
       <WorkspacePreviewImage
+        key={JSON.stringify([context.workdir, target.path])}
         workdir={context.workdir}
         path={target.path}
         alt={altText}

@@ -139,6 +139,10 @@
     {
       "file": "openagent-checkpoint-budget.patch",
       "sha256": "aa9e13d7aace45a0af7740ffc197a8b2999bd5af8716384e0c5686137c619a28"
+    },
+    {
+      "file": "openagent-backend-lifecycle-stability.patch",
+      "sha256": "54e0b2d25e042a7ed9b40c240e568ba0646f35ed7e062da48f7157169f85b41c"
     }
   ]
 }

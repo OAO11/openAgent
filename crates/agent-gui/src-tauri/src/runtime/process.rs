@@ -2,6 +2,14 @@ use std::io;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
+#[path = "process_identity.rs"]
+mod identity;
+pub use identity::ProcessIdentity;
+pub(crate) use identity::{
+    child_process_identity, match_identity, probe_process_identity,
+    terminate_process_tree_with_identity, IdentityMatch, IdentityProbe, TreeTermination,
+};
+
 #[cfg(unix)]
 pub(crate) fn configure_child_process_group(command: &mut Command) {
     use std::os::unix::process::CommandExt;
@@ -51,7 +59,15 @@ pub(crate) fn signal_process_tree_by_pid(pid: u32, _force: bool) {
 #[cfg(not(any(unix, windows)))]
 pub(crate) fn signal_process_tree_by_pid(_pid: u32, _force: bool) {}
 
-fn signal_child_process_tree(child: &Child, force: bool) {
+pub(crate) fn signal_child_process_tree(child: &Child, force: bool) {
+    #[cfg(windows)]
+    {
+        let _ = force;
+        if let Err(error) = identity::signal_child_tree(child) {
+            eprintln!("Failed to signal verified child tree: {error}");
+        }
+    }
+    #[cfg(not(windows))]
     signal_process_tree_by_pid(child.id(), force);
 }
 
@@ -171,44 +187,20 @@ fn parse_ps_etime_ms(raw: &str) -> Option<i64> {
 
 #[cfg(windows)]
 pub(crate) fn probe_process_start_time(pid: u32) -> ProcessProbe {
-    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, STILL_ACTIVE};
-    use windows_sys::Win32::System::Threading::{
-        GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    };
-
-    const FILETIME_UNIX_EPOCH_OFFSET_100NS: i64 = 116_444_736_000_000_000;
-
-    unsafe {
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if handle.is_null() {
-            return ProcessProbe::Dead;
+    match probe_process_identity(pid) {
+        IdentityProbe::Alive(ProcessIdentity::Windows {
+            creation_time_100ns,
+        }) => {
+            const EPOCH_OFFSET: u64 = 116_444_736_000_000_000;
+            match creation_time_100ns.checked_sub(EPOCH_OFFSET) {
+                Some(ticks) => ProcessProbe::Alive {
+                    started_at_ms: (ticks / 10_000) as i64,
+                },
+                None => ProcessProbe::Unknown,
+            }
         }
-        let mut exit_code: u32 = 0;
-        if GetExitCodeProcess(handle, &mut exit_code) == 0 {
-            CloseHandle(handle);
-            return ProcessProbe::Unknown;
-        }
-        if exit_code != STILL_ACTIVE as u32 {
-            CloseHandle(handle);
-            return ProcessProbe::Dead;
-        }
-        let mut creation = FILETIME {
-            dwLowDateTime: 0,
-            dwHighDateTime: 0,
-        };
-        let mut exit = creation;
-        let mut kernel = creation;
-        let mut user = creation;
-        let ok = GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user) != 0;
-        CloseHandle(handle);
-        if !ok {
-            return ProcessProbe::Unknown;
-        }
-        let filetime_100ns =
-            ((creation.dwHighDateTime as i64) << 32) | creation.dwLowDateTime as i64;
-        ProcessProbe::Alive {
-            started_at_ms: (filetime_100ns - FILETIME_UNIX_EPOCH_OFFSET_100NS) / 10_000,
-        }
+        IdentityProbe::Dead => ProcessProbe::Dead,
+        _ => ProcessProbe::Unknown,
     }
 }
 

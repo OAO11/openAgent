@@ -3,6 +3,7 @@ pub mod browser;
 pub mod chat_run_ledger;
 pub mod cua_driver;
 pub mod host_bridge;
+mod image_proxy_body;
 pub mod kbrain_backend;
 pub mod kbrain_health;
 pub mod mcp_oauth;

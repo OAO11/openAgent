@@ -19,19 +19,12 @@ const FULLSCREEN_EXIT_HIDE_TIMEOUT: std::time::Duration = std::time::Duration::f
 pub(crate) const WINDOW_STATE_FLAGS: tauri_plugin_window_state::StateFlags =
     tauri_plugin_window_state::StateFlags::empty();
 const TRAY_SHOW_MENU_ON_LEFT_CLICK: bool = !cfg!(target_os = "windows");
-const TERMINAL_EXIT_REQUESTED_EVENT: &str = "terminal:exit-requested";
 /// 统一的「前端动作」事件：托盘菜单与全局快捷键中需要前端语义的动作
 /// （开会话/新建对话/切工作空间/改主题/停止运行等）都经此事件转发，
 /// 两端各自监听并只处理自己拥有的 action（App.tsx / ChatPage.tsx）。
 const APP_ACTION_EVENT: &str = "app:action";
 /// Rust 直连动作的结果反馈（如托盘触发 cron）：前端收到后 toast 呈现。
 const APP_ACTION_FEEDBACK_EVENT: &str = "app:action-feedback";
-
-#[derive(Clone, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct TerminalExitRequestedEvent {
-    running_count: usize,
-}
 
 pub fn app_version() -> &'static str {
     env!("LIVEAGENT_APP_VERSION")
@@ -724,15 +717,38 @@ fn request_app_exit(
 ) {
     let running_count = terminal_registry.running_session_count();
     if running_count > 0 {
-        if let Err(error) = show_main_window(app) {
-            eprintln!("failed to show LiveAgent window before terminal exit confirm: {error}");
-        }
-        if let Err(error) = app.emit(
-            TERMINAL_EXIT_REQUESTED_EVENT,
-            TerminalExitRequestedEvent { running_count },
-        ) {
-            eprintln!("failed to request terminal exit confirmation: {error}");
-        }
+        let confirmation = Arc::clone(app.state::<Arc<runtime::exit_confirmation::ExitConfirmation>>().inner());
+        let terminals = Arc::clone(app.state::<Arc<runtime::terminal::TerminalSessionRegistry>>().inner());
+        let allow_exit = Arc::clone(app.state::<Arc<AtomicBool>>().inner());
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let result = confirmation.request(
+                || async {
+                    rfd::AsyncMessageDialog::new()
+                        .set_title("openAgent")
+                        .set_description(format!("仍有 {running_count} 个终端正在运行。退出会关闭这些终端及其任务。是否继续？\n\n{running_count} terminal(s) are still running. Exit and close their tasks?"))
+                        .set_level(rfd::MessageLevel::Warning)
+                        .set_buttons(rfd::MessageButtons::YesNo)
+                        .show().await == rfd::MessageDialogResult::Yes
+                },
+                || async move {
+                    tauri::async_runtime::spawn_blocking(move || terminals.close_all().map(|_| ()))
+                        .await.map_err(|error| error.to_string())?
+                },
+                || {
+                    allow_exit.store(true, Ordering::SeqCst);
+                    app.exit(0);
+                },
+            ).await;
+            if let Err(error) = result {
+                eprintln!("failed to close terminals before exit: {error}");
+                rfd::AsyncMessageDialog::new()
+                    .set_title("openAgent")
+                    .set_description(format!("无法关闭终端，应用未退出。\nCould not close terminals: {error}"))
+                    .set_level(rfd::MessageLevel::Error)
+                    .show().await;
+            }
+        });
         return;
     }
 
@@ -951,6 +967,7 @@ pub fn run() {
         )
         .manage(Arc::new(commands::app::GlobalShortcutRegistry::default()))
         .manage(Arc::new(commands::app::FrontendReadyState::default()))
+        .manage(Arc::new(runtime::exit_confirmation::ExitConfirmation::default()))
         .manage(Arc::new(commands::app::WindowPinState::default()))
         .manage(Arc::new(commands::mcp::McpRuntimeManager::default()))
         .manage(Arc::clone(&memory_store))
@@ -1108,18 +1125,8 @@ pub fn run() {
             if !allow_exit.load(Ordering::SeqCst) {
                 let running_count = terminal_registry.running_session_count();
                 if running_count > 0 {
-                    if let Err(error) = show_main_window(_app) {
-                        eprintln!(
-                            "failed to show LiveAgent window before terminal exit confirm: {error}"
-                        );
-                    }
-                    if let Err(error) = _app.emit(
-                        TERMINAL_EXIT_REQUESTED_EVENT,
-                        TerminalExitRequestedEvent { running_count },
-                    ) {
-                        eprintln!("failed to request terminal exit confirmation: {error}");
-                    }
                     api.prevent_exit();
+                    request_app_exit(_app, &allow_exit, &terminal_registry);
                     return;
                 }
             }

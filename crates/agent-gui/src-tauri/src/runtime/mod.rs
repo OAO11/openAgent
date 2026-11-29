@@ -1,5 +1,6 @@
 pub(crate) mod async_runtime;
 pub(crate) mod data_home;
+pub(crate) mod exit_confirmation;
 pub mod managed_process;
 pub mod managed_process_journal;
 pub mod platform;

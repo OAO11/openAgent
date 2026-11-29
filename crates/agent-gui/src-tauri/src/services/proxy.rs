@@ -68,6 +68,7 @@ pub struct ProxyServerInfo {
 pub struct ProxyServerState {
     info: ProxyServerInfo,
     client: reqwest::Client,
+    image_requests: Arc<tokio::sync::Semaphore>,
 }
 
 #[derive(Deserialize)]
@@ -95,6 +96,7 @@ pub fn start_proxy_server() -> Result<Arc<ProxyServerState>, String> {
             base_url: format!("http://{addr}"),
             token: Uuid::new_v4().to_string(),
         },
+        image_requests: Arc::new(tokio::sync::Semaphore::new(2)),
         client: reqwest::Client::builder()
             .no_proxy()
             .build()
@@ -123,7 +125,12 @@ pub fn start_proxy_server() -> Result<Arc<ProxyServerState>, String> {
     Ok(state)
 }
 
-async fn handle_image_proxy(Query(query): Query<ImageProxyQuery>, headers: HeaderMap) -> Response {
+async fn handle_image_proxy(
+    State(state): State<Arc<ProxyServerState>>,
+    Query(query): Query<ImageProxyQuery>,
+    headers: HeaderMap,
+) -> Response {
+    use super::image_proxy_body::{read_image_bytes, ImageBodyError, ImageResponseBody};
     let target_url = match validate_image_proxy_url(&query.url) {
         Ok(url) => url,
         Err(message) => return error_response(StatusCode::BAD_REQUEST, &message, &headers),
@@ -140,6 +147,13 @@ async fn handle_image_proxy(Query(query): Query<ImageProxyQuery>, headers: Heade
                 &headers,
             );
         }
+    };
+    let permit = match tokio::time::timeout(
+        Duration::from_secs(IMAGE_PROXY_TIMEOUT_SECS),
+        Arc::clone(&state.image_requests).acquire_owned(),
+    ).await {
+        Ok(Ok(permit)) => permit,
+        _ => return error_response(StatusCode::SERVICE_UNAVAILABLE, "Image proxy is busy", &headers),
     };
     let image_request = client
         .get(target_url.clone())
@@ -188,9 +202,12 @@ async fn handle_image_proxy(Query(query): Query<ImageProxyQuery>, headers: Heade
         .get(CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .map(str::to_string);
-    let bytes = match upstream_response.bytes().await {
+    let bytes = match read_image_bytes(upstream_response, IMAGE_PROXY_MAX_BYTES).await {
         Ok(bytes) => bytes,
-        Err(err) => {
+        Err(ImageBodyError::TooLarge) => {
+            return error_response(StatusCode::PAYLOAD_TOO_LARGE, "Image proxy response is too large", &headers);
+        }
+        Err(ImageBodyError::Read(err)) => {
             return error_response(
                 StatusCode::BAD_GATEWAY,
                 &format!("Failed to read image proxy response: {err}"),
@@ -198,13 +215,6 @@ async fn handle_image_proxy(Query(query): Query<ImageProxyQuery>, headers: Heade
             );
         }
     };
-    if bytes.len() > IMAGE_PROXY_MAX_BYTES {
-        return error_response(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "Image proxy response is too large",
-            &headers,
-        );
-    }
 
     let mime_type = match resolve_image_proxy_mime(content_type.as_deref(), &bytes) {
         Ok(mime_type) => mime_type,
@@ -218,7 +228,7 @@ async fn handle_image_proxy(Query(query): Query<ImageProxyQuery>, headers: Heade
         .header("Cache-Control", "private, max-age=300")
         .header("X-Content-Type-Options", "nosniff")
         .header("Referrer-Policy", "no-referrer")
-        .body(Body::from(bytes))
+        .body(Body::from_stream(ImageResponseBody::new(bytes, permit)))
         .expect("image proxy response builder must succeed");
     apply_cors_headers(response.headers_mut(), &headers);
     response

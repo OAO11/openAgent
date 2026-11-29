@@ -1,0 +1,2391 @@
+diff --git a/internal/acp/multimodal_test.go b/internal/acp/multimodal_test.go
+index 590b0e8..dfb1336 100644
+--- a/internal/acp/multimodal_test.go
++++ b/internal/acp/multimodal_test.go
+@@ -17,7 +17,7 @@ import (
+ )
+ 
+ func TestPromptAndReplayKeepImageOrder(t *testing.T) {
+-	encoded := base64.StdEncoding.EncodeToString([]byte("png"))
++	encoded := base64.StdEncoding.EncodeToString(openAgentPNGFixture("png"))
+ 	for _, blocks := range [][]acp.ContentBlock{
+ 		{acp.TextBlock("first"), acp.ImageBlock(encoded, "image/png"), acp.TextBlock("last")},
+ 		{acp.ImageBlock(encoded, "image/png"), acp.TextBlock("last")},
+@@ -73,7 +73,7 @@ func TestMultimodalPromptPersistsAndReloadsAcrossProtocols(t *testing.T) {
+ 			f.bridge.vision = true
+ 			f.initialize(t)
+ 			sid := f.newSession(t, dir)
+-			encoded := base64.StdEncoding.EncodeToString([]byte("png"))
++			encoded := base64.StdEncoding.EncodeToString(openAgentPNGFixture("png"))
+ 			blocks := []acp.ContentBlock{acp.TextBlock("before"), acp.ImageBlock(encoded, "image/png"), acp.TextBlock("after")}
+ 			if _, err := f.conn.Prompt(t.Context(), acp.PromptRequest{SessionId: sid, Prompt: blocks}); err != nil {
+ 				t.Fatal(err)
+diff --git a/internal/acp/openagent_image_fixture_test.go b/internal/acp/openagent_image_fixture_test.go
+new file mode 100644
+index 0000000..26b5bdb
+--- /dev/null
++++ b/internal/acp/openagent_image_fixture_test.go
+@@ -0,0 +1,20 @@
++package acp
++
++import (
++	"bytes"
++	"crypto/sha256"
++	"image"
++	"image/png"
++)
++
++func openAgentPNGFixture(label string) []byte {
++	im := image.NewNRGBA(image.Rect(0, 0, 1, 1))
++	sum := sha256.Sum256([]byte(label))
++	copy(im.Pix, sum[:4])
++	im.Pix[3] = 255
++	var data bytes.Buffer
++	if err := png.Encode(&data, im); err != nil {
++		panic(err)
++	}
++	return data.Bytes()
++}
+diff --git a/internal/acp/tool_images_test.go b/internal/acp/tool_images_test.go
+index 4f98ba3..2fb8dbd 100644
+--- a/internal/acp/tool_images_test.go
++++ b/internal/acp/tool_images_test.go
+@@ -36,7 +36,7 @@ func TestSessionToolImagesAreIsolatedAndPersisted(t *testing.T) {
+ 			t.Errorf("unexpected session: %q", identity)
+ 		}
+ 		followup, images := false, 0
+-		want := ai.ImagePart("jpg", []byte(identity)).ImageURL.URL
++		want := ai.ImagePart("png", openAgentPNGFixture(identity)).ImageURL.URL
+ 		for _, msg := range req.Messages {
+ 			followup = followup || msg.Role == "tool"
+ 			for _, part := range msg.Parts {
+@@ -71,7 +71,7 @@ func TestSessionToolImagesAreIsolatedAndPersisted(t *testing.T) {
+ 			if err := json.Unmarshal(args, &input); err != nil {
+ 				return "", err
+ 			}
+-			tools.AttachScreenshot(ctx, []byte(input.Image))
++			tools.AttachScreenshot(ctx, openAgentPNGFixture(input.Image))
+ 			return "captured", nil
+ 		}}}
+ 		return ag, mcp.NewManager(nil), nil
+@@ -99,7 +99,7 @@ func TestSessionToolImagesAreIsolatedAndPersisted(t *testing.T) {
+ 			for _, part := range msg.Parts {
+ 				if part.ImageURL != nil {
+ 					images++
+-					if msg.Role != "tool" || msg.ToolCallID != "capture-id" || !strings.HasSuffix(part.ImageURL.URL, base64.StdEncoding.EncodeToString([]byte(names[i]))) {
++					if msg.Role != "tool" || msg.ToolCallID != "capture-id" || !strings.HasSuffix(part.ImageURL.URL, base64.StdEncoding.EncodeToString(openAgentPNGFixture(names[i]))) {
+ 						t.Fatalf("wrong persisted image: %+v", msg)
+ 					}
+ 				}
+diff --git a/internal/agent/agent_test.go b/internal/agent/agent_test.go
+index dbe8e57..d49454b 100644
+--- a/internal/agent/agent_test.go
++++ b/internal/agent/agent_test.go
+@@ -759,7 +759,7 @@ func TestSteerImagesInjectsParts(t *testing.T) {
+ 	defer srv.Close()
+ 
+ 	ag := New(ai.New(srv.URL, "k"), "m", 100, "sys")
+-	ag.SteerImages("see the screenshot", []ai.ContentPart{ai.ImagePart("png", []byte("img-bytes"))})
++	ag.SteerImages("see the screenshot", []ai.ContentPart{ai.ImagePart("png", toolImageFixture("img-bytes"))})
+ 	final, err := ag.Turn(context.Background(), "go", Events{})
+ 	if err != nil {
+ 		t.Fatal(err)
+@@ -836,7 +836,7 @@ func TestTurnWithImagesMarksAuthoredAndCarriesParts(t *testing.T) {
+ 	defer srv.Close()
+ 
+ 	ag := New(ai.New(srv.URL, "k"), "m", 100, "sys")
+-	parts := []ai.ContentPart{ai.ImagePart("png", []byte("shot"))}
++	parts := []ai.ContentPart{ai.ImagePart("png", toolImageFixture("shot"))}
+ 	final, err := ag.TurnWithImages(context.Background(), "what's in this image?", parts, Events{})
+ 	if err != nil || final != "done" {
+ 		t.Fatalf("%q %v", final, err)
+diff --git a/internal/agent/background.go b/internal/agent/background.go
+index 59cbed7..6bb251b 100644
+--- a/internal/agent/background.go
++++ b/internal/agent/background.go
+@@ -264,9 +264,17 @@ func (r *taskRegistry) settle(id string, status TaskStatus, report string) {
+ 	}
+ 	t.Status, t.Report, t.EndedAt = status, report, time.Now()
+ 	t.finalizing = true
++	// Keep the subagent and its transcript for followups, but detach the ended
++	// run (including context values such as checkpoint pre-images) before it is
++	// copied into persistence/event snapshots.
++	cancel := t.cancel
++	t.ctx, t.cancel, t.cancelled = nil, nil, nil
+ 	snapshot := *t
+ 	delete(r.subs, id)
+ 	r.mu.Unlock()
++	if cancel != nil {
++		cancel()
++	}
+ 
+ 	if r.OnChange != nil {
+ 		r.OnChange(&snapshot)
+@@ -389,7 +397,9 @@ func (a *Agent) WaitCancelledTasks() {
+ 		// OutliveTurn propagates stop via AfterFunc. The parent can already be
+ 		// cancelled while the child's callback has not run yet. Normal completion
+ 		// deliberately leaves background work alive and must not join it.
+-		if t.cancelled != nil && t.cancelled() && t.Done != nil {
++		// Settled tasks no longer retain a parent context. Join publication of
++		// any already-ended worker, including a done/error result racing stop.
++		if (t.finalizing || (t.cancelled != nil && t.cancelled())) && t.Done != nil {
+ 			done = append(done, t.Done)
+ 		}
+ 	}
+@@ -416,8 +426,10 @@ func (a *Agent) launchBackground(t *BackgroundTask) {
+ 	if t.sub.SandboxPolicy != nil {
+ 		taskCtx = sandbox.WithPolicy(taskCtx, t.sub.SandboxPolicy)
+ 	}
++	// The worker owns its cleanup even after settle clears the registry fields.
++	cancel := t.cancel
+ 	a.Tasks().goWorker(func() {
+-		defer t.cancel()
++		defer cancel()
+ 
+ 		report, err := t.sub.Turn(taskCtx, prompt, a.bg.emitter(id))
+ 		status := TaskDone
+diff --git a/internal/agent/computer_test.go b/internal/agent/computer_test.go
+index c756e4e..7aa48a5 100644
+--- a/internal/agent/computer_test.go
++++ b/internal/agent/computer_test.go
+@@ -58,7 +58,7 @@ func TestComputerAgentFixture(t *testing.T) {
+ 				}
+ 				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "ended"}}}, nil
+ 			}
+-			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "fixture window state"}, &mcp.ImageContent{MIMEType: "image/png", Data: []byte("fixture image")}}}, nil
++			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "fixture window state"}, &mcp.ImageContent{MIMEType: "image/png", Data: toolImageFixture("fixture image")}}}, nil
+ 		})
+ 	}
+ 	if err := s.Run(context.Background(), &mcp.StdioTransport{}); err != nil {
+diff --git a/internal/agent/multimodal_test.go b/internal/agent/multimodal_test.go
+index e178fc4..3a8bbc5 100644
+--- a/internal/agent/multimodal_test.go
++++ b/internal/agent/multimodal_test.go
+@@ -29,7 +29,7 @@ func TestPromptHookIncludesAllTextBlocks(t *testing.T) {
+ 		}
+ 		return nil
+ 	}
+-	parts := []ai.ContentPart{ai.ImagePart("png", []byte("png")), {Type: "text", Text: "after"}}
++	parts := []ai.ContentPart{ai.ImagePart("png", toolImageFixture("png")), {Type: "text", Text: "after"}}
+ 	if _, err := ag.TurnParts(t.Context(), "before", parts, Events{}); err != nil {
+ 		t.Fatal(err)
+ 	}
+diff --git a/internal/agent/openagent_background_release_test.go b/internal/agent/openagent_background_release_test.go
+new file mode 100644
+index 0000000..27738b2
+--- /dev/null
++++ b/internal/agent/openagent_background_release_test.go
+@@ -0,0 +1,84 @@
++package agent
++
++import (
++	"context"
++	"runtime"
++	"testing"
++	"weak"
++
++	"github.com/Stack-Cairn/K-brain/internal/ai"
++)
++
++// Settled tasks keep conversation state for FollowupTask, not the run's
++// context values (which include the checkpoint capture and its file bytes).
++//
++//go:noinline
++func openAgentRetainedCaptureFixture(a *Agent) weak.Pointer[[65536]byte] {
++	capture := new([65536]byte)
++	capture[0] = 42
++	weakCapture := weak.Make(capture)
++	parent := context.WithValue(context.Background(), struct{}{}, capture)
++	task := a.RegisterBackgroundContext(parent, "capture", "small fixture", SubModel{})
++	a.Tasks().settle(task.ID, TaskDone, "report")
++	return weakCapture
++}
++
++func TestOpenAgentSettledTasksDoNotAccumulateCaptureMemory(t *testing.T) {
++	a := New(ai.New("http://unused", "k"), "m", 100, "sys")
++	var captures []weak.Pointer[[65536]byte]
++	for range 8 {
++		captures = append(captures, openAgentRetainedCaptureFixture(a))
++	}
++	runtime.GC()
++	retained := 0
++	for _, capture := range captures {
++		if capture.Value() != nil {
++			retained++
++		}
++	}
++	if retained != 0 {
++		t.Fatalf("%d settled tasks still retain capture buffers (%d bytes)", retained, retained*65536)
++	}
++	if len(a.Tasks().List()) != 8 {
++		t.Fatal("task history was discarded to free captures")
++	}
++	runtime.KeepAlive(a)
++	t.Log("retained run capture bytes: 0/524288; retained task reports: 8/8")
++}
++func TestOpenAgentSettledTaskReleasesRunReferences(t *testing.T) {
++	for _, status := range []TaskStatus{TaskDone, TaskError, TaskCancelled} {
++		t.Run(string(status), func(t *testing.T) {
++			a := New(ai.New("http://unused", "k"), "m", 100, "sys")
++			parent, cancel := context.WithCancel(context.WithValue(context.Background(), struct{}{}, make([]byte, 1024)))
++			defer cancel()
++			task := a.RegisterBackgroundContext(parent, "release run", "work", SubModel{})
++			run := task.ctx
++			task.SubMessages = []ai.Message{{Role: "assistant", Content: "retained transcript"}}
++			sub := task.sub
++			a.Tasks().OnRecord = func(_ string, snapshot *BackgroundTask) {
++				if snapshot.ctx != nil || snapshot.cancel != nil || snapshot.cancelled != nil {
++					t.Error("record snapshot retains run references")
++				}
++			}
++			a.Tasks().settle(task.ID, status, "retained report")
++			got, _ := a.Tasks().Get(task.ID)
++			if got.ctx != nil || got.cancel != nil || got.cancelled != nil {
++				t.Error("settled registry entry retains run references")
++			}
++			if run.Err() == nil {
++				t.Error("settling did not release run cancellation resources")
++			}
++			if got.sub != sub || got.Report != "retained report" || len(got.SubMessages) != 1 {
++				t.Fatal("settling discarded followup state")
++			}
++			if a.Tasks().Cancel(task.ID) {
++				t.Error("settled task is cancellable")
++			}
++			select {
++			case <-got.Done:
++			default:
++				t.Error("settled task is not done")
++			}
++		})
++	}
++}
+diff --git a/internal/agent/tool_images_test.go b/internal/agent/tool_images_test.go
+index 2825472..1fbd0dd 100644
+--- a/internal/agent/tool_images_test.go
++++ b/internal/agent/tool_images_test.go
+@@ -1,10 +1,14 @@
+ package agent
+ 
+ import (
++	"bytes"
+ 	"context"
++	"crypto/sha256"
+ 	"encoding/base64"
+ 	"encoding/json"
+ 	"fmt"
++	"image"
++	"image/png"
+ 	"net/http"
+ 	"net/http/httptest"
+ 	"strings"
+@@ -15,13 +19,25 @@ import (
+ 	"github.com/Stack-Cairn/K-brain/internal/tools"
+ )
+ 
++func toolImageFixture(label string) []byte {
++	im := image.NewNRGBA(image.Rect(0, 0, 1, 1))
++	sum := sha256.Sum256([]byte(label))
++	copy(im.Pix, sum[:4])
++	im.Pix[3] = 255
++	var out bytes.Buffer
++	if err := png.Encode(&out, im); err != nil {
++		panic(err)
++	}
++	return out.Bytes()
++}
++
+ func captureTool() tools.Tool {
+ 	return tools.Tool{Def: ai.NewTool("capture", "", `{"type":"object"}`), Run: func(ctx context.Context, args json.RawMessage) (string, error) {
+ 		var input struct{ Image string }
+ 		if err := json.Unmarshal(args, &input); err != nil {
+ 			return "", err
+ 		}
+-		tools.AttachScreenshot(ctx, []byte(input.Image))
++		tools.AttachScreenshot(ctx, toolImageFixture(input.Image))
+ 		return "captured", nil
+ 	}}
+ }
+@@ -55,7 +71,7 @@ func TestParallelAgentsAndSubagentsKeepOwnImages(t *testing.T) {
+ 					t.Errorf("agent %d: unexpected images %+v", i, result)
+ 					continue
+ 				}
+-				if wantImage && result.Parts[0].ImageURL.URL != ai.ImagePart("jpg", []byte(calls[j].ID)).ImageURL.URL {
++				if wantImage && result.Parts[0].ImageURL.URL != ai.ImagePart("jpg", toolImageFixture(calls[j].ID)).ImageURL.URL {
+ 					t.Errorf("agent %d call %d received another call's image", i, j)
+ 				}
+ 			}
+@@ -134,7 +150,7 @@ func TestToolImagesReachFollowupAcrossProtocols(t *testing.T) {
+ 			<-requests
+ 			followup := <-requests
+ 			for i, call := range calls {
+-				encoded := base64.StdEncoding.EncodeToString([]byte(call.ID))
++				encoded := base64.StdEncoding.EncodeToString(toolImageFixture(call.ID))
+ 				if strings.Count(followup, encoded) != 1 {
+ 					t.Fatalf("missing or duplicate screenshot %s in %s", call.ID, followup)
+ 				}
+diff --git a/internal/ai/anthropic.go b/internal/ai/anthropic.go
+index b90fe38..529cc9b 100644
+--- a/internal/ai/anthropic.go
++++ b/internal/ai/anthropic.go
+@@ -63,7 +63,7 @@ func (c *Anthropic) request(ctx context.Context, req Request, stream bool) (*htt
+ 	if c.CacheRetention == "long" && c.SupportsLongCacheRetention {
+ 		req.PromptCacheRetention = "long"
+ 	}
+-	payload, err := anthropicPayload(req, stream)
++	payload, err := anthropicPayloadContext(ctx, req, stream)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -111,7 +111,11 @@ func (c *Anthropic) Complete(ctx context.Context, req Request) (string, Usage, e
+ }
+ 
+ func anthropicPayload(req Request, stream bool) (map[string]any, error) {
+-	messages, err := anthropicMessages(req.Messages)
++	return anthropicPayloadContext(context.Background(), req, stream)
++}
++
++func anthropicPayloadContext(ctx context.Context, req Request, stream bool) (map[string]any, error) {
++	messages, err := anthropicMessagesContext(ctx, req.Messages)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -230,7 +234,11 @@ func anthropicXHigh(model string) bool {
+ 	return major >= 5 || (major == 4 && minor >= 7 && strings.Contains(strings.ToLower(model), "opus"))
+ }
+ func anthropicMessages(msgs []Message) ([]any, error) {
+-	msgs, err := openAgentImageMessages(msgs)
++	return anthropicMessagesContext(context.Background(), msgs)
++}
++
++func anthropicMessagesContext(ctx context.Context, msgs []Message) ([]any, error) {
++	msgs, err := openAgentImageMessagesContext(ctx, msgs)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+diff --git a/internal/ai/cache_observer.go b/internal/ai/cache_observer.go
+index 8f95c9b..29accc1 100644
+--- a/internal/ai/cache_observer.go
++++ b/internal/ai/cache_observer.go
+@@ -23,12 +23,15 @@ func WithCacheObserver(ctx context.Context, observe func(CacheObservation)) cont
+ }
+ 
+ func observeCacheRequest(ctx context.Context, protocol string, body []byte) {
++	if ctx.Err() != nil {
++		return
++	}
+ 	observe, ok := ctx.Value(cacheObserverKey{}).(func(CacheObservation))
+ 	if !ok || observe == nil {
+ 		return
+ 	}
+ 	var payload map[string]any
+-	decoder := json.NewDecoder(bytes.NewReader(body))
++	decoder := json.NewDecoder(openAgentContextReader{ctx, bytes.NewReader(body)})
+ 	decoder.UseNumber()
+ 	if decoder.Decode(&payload) != nil {
+ 		return
+@@ -46,6 +49,9 @@ func observeCacheRequest(ctx context.Context, protocol string, body []byte) {
+ 	removeCacheMarkers(payload)
+ 	observation := CacheObservation{Protocol: protocol, ParametersHash: cacheHash(payload), MessagesHash: make([]string, 0, len(messages))}
+ 	for _, message := range messages {
++		if ctx.Err() != nil {
++			return
++		}
+ 		removeCacheMarkers(message)
+ 		observation.MessagesHash = append(observation.MessagesHash, cacheHash(message))
+ 	}
+diff --git a/internal/ai/compat.go b/internal/ai/compat.go
+index 58eb5fa..63450d1 100644
+--- a/internal/ai/compat.go
++++ b/internal/ai/compat.go
+@@ -1,6 +1,7 @@
+ package ai
+ 
+ import (
++	"context"
+ 	"encoding/json"
+ 	"fmt"
+ 	"strings"
+@@ -56,12 +57,16 @@ func chatThinkingFormat(model string) string {
+ }
+ 
+ func (c *OpenAI) chatBody(req Request) ([]byte, error) {
++	return c.chatBodyContext(context.Background(), req)
++}
++
++func (c *OpenAI) chatBodyContext(ctx context.Context, req Request) ([]byte, error) {
+ 	if req.NativeWebSearch && !deepSeekWebToolsModel(req.Model) {
+ 		return nil, fmt.Errorf("native web search is unsupported for Chat Completions model %q; use DeepSeek Flash, Responses, Anthropic Messages, or Gemini", req.Model)
+ 	}
+ 	// chatMessages strips private replay metadata before JSON serialization.
+ 	history := req.Messages
+-	messages, err := chatMessages(history)
++	messages, err := chatMessagesContext(ctx, history)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+diff --git a/internal/ai/content.go b/internal/ai/content.go
+index 55d49a4..b7f4467 100644
+--- a/internal/ai/content.go
++++ b/internal/ai/content.go
+@@ -1,6 +1,7 @@
+ package ai
+ 
+ import (
++	"context"
+ 	"fmt"
+ 	"strings"
+ )
+@@ -92,7 +93,11 @@ func anthropicContent(m Message) ([]any, error) {
+ }
+ 
+ func chatMessages(messages []Message) ([]Message, error) {
+-	messages, err := openAgentImageMessages(messages)
++	return chatMessagesContext(context.Background(), messages)
++}
++
++func chatMessagesContext(ctx context.Context, messages []Message) ([]Message, error) {
++	messages, err := openAgentImageMessagesContext(ctx, messages)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+diff --git a/internal/ai/gemini.go b/internal/ai/gemini.go
+index 7da0776..613d9f1 100644
+--- a/internal/ai/gemini.go
++++ b/internal/ai/gemini.go
+@@ -551,7 +551,7 @@ func (c *Gemini) signature(model, id string) string {
+ 
+ func (c *Gemini) do(ctx context.Context, req Request, stream bool) (*http.Response, error) {
+ 	req.Messages = prepareRequestHistory(req.Messages, APIGemini, c.Endpoint(), req.Model)
+-	messages, imageErr := openAgentImageMessages(req.Messages)
++	messages, imageErr := openAgentImageMessagesContext(ctx, req.Messages)
+ 	if imageErr != nil {
+ 		return nil, imageErr
+ 	}
+diff --git a/internal/ai/openagent_codex.go b/internal/ai/openagent_codex.go
+index 3370156..b81a5f5 100644
+--- a/internal/ai/openagent_codex.go
++++ b/internal/ai/openagent_codex.go
+@@ -61,7 +61,7 @@ func (c *Responses) codexHeaders(ctx context.Context) http.Header {
+ 	return headers
+ }
+ 
+-func codexResponsesPayload(payload map[string]any, req Request, headers http.Header) error {
++func codexResponsesPayload(ctx context.Context, payload map[string]any, req Request, headers http.Header) error {
+ 	// Only lift the leading system prefix. Developer messages and later system
+ 	// messages retain their role and position, including tool/reasoning history.
+ 	prefix := 0
+@@ -70,7 +70,7 @@ func codexResponsesPayload(payload map[string]any, req Request, headers http.Hea
+ 		instructions = append(instructions, req.Messages[prefix].TextContent())
+ 		prefix++
+ 	}
+-	input, err := responsesInput(req.Messages[prefix:])
++	input, err := responsesInputContext(ctx, req.Messages[prefix:])
+ 	if err != nil {
+ 		return err
+ 	}
+diff --git a/internal/ai/openagent_image_budget.go b/internal/ai/openagent_image_budget.go
+index 69c34a0..8f41feb 100644
+--- a/internal/ai/openagent_image_budget.go
++++ b/internal/ai/openagent_image_budget.go
+@@ -2,6 +2,7 @@ package ai
+ 
+ import (
+ 	"bytes"
++	"context"
+ 	"encoding/base64"
+ 	"encoding/binary"
+ 	"fmt"
+@@ -19,6 +20,13 @@ const openAgentInlineImageBytes = 750 * 1024
+ const openAgentImageDecodePixels = 40_000_000
+ 
+ func openAgentFitInlineImage(part ContentPart) (ContentPart, error) {
++	return openAgentFitInlineImageContext(context.Background(), part)
++}
++
++func openAgentFitInlineImageContext(ctx context.Context, part ContentPart) (ContentPart, error) {
++	if err := ctx.Err(); err != nil {
++		return ContentPart{}, err
++	}
+ 	if len(part.ImageURL.URL) <= base64.StdEncoding.EncodedLen(openAgentInlineImageBytes)+len("data:"+part.MimeType+";base64,") {
+ 		return part, nil
+ 	}
+@@ -44,9 +52,9 @@ func openAgentFitInlineImage(part ContentPart) (ContentPart, error) {
+ 	if openAgentAnimatedImage(format, data) {
+ 		return ContentPart{}, fmt.Errorf("animated image exceeds the 750 KiB compatibility limit; attach a still PNG/JPEG or a smaller animation")
+ 	}
+-	decoded, _, err := image.Decode(bytes.NewReader(data))
++	decoded, _, err := image.Decode(openAgentContextReader{ctx, bytes.NewReader(data)})
+ 	if err != nil {
+-		return ContentPart{}, fmt.Errorf("unable to decode oversized image")
++		return ContentPart{}, fmt.Errorf("unable to decode oversized image: %w", err)
+ 	}
+ 	opaque := false
+ 	if v, ok := decoded.(interface{ Opaque() bool }); ok {
+@@ -55,25 +63,31 @@ func openAgentFitInlineImage(part ContentPart) (ContentPart, error) {
+ 	// Try lossless recompression before changing pixels in a PNG/transparent image.
+ 	tryPNG := format == "png" || !opaque
+ 	if tryPNG {
+-		if result, ok := openAgentBudgetPNG(part, decoded); ok {
++		if result, ok := openAgentBudgetPNG(ctx, part, decoded); ok {
+ 			return result, nil
+ 		}
+ 	}
+ 	current := openAgentScaleImage(decoded, NormalizeMaxDim, NormalizeMaxDim)
+ 	for range 32 {
++		if err := ctx.Err(); err != nil {
++			return ContentPart{}, err
++		}
+ 		if opaque {
+ 			// Keep dimensions and readable detail before falling back to downscaling.
+ 			for _, quality := range []int{90, 80, 70} {
++				if err := ctx.Err(); err != nil {
++					return ContentPart{}, err
++				}
+ 				var encoded bytes.Buffer
+-				if err := jpeg.Encode(&encoded, current, &jpeg.Options{Quality: quality}); err != nil {
+-					return ContentPart{}, fmt.Errorf("unable to compress image")
++				if err := jpeg.Encode(openAgentContextWriter{ctx, &encoded}, current, &jpeg.Options{Quality: quality}); err != nil {
++					return ContentPart{}, fmt.Errorf("unable to compress image: %w", err)
+ 				}
+ 				if encoded.Len() <= openAgentInlineImageBytes {
+ 					return openAgentCopyImagePart(part, ImagePart("jpeg", encoded.Bytes())), nil
+ 				}
+ 			}
+ 		} else {
+-			if result, ok := openAgentBudgetPNG(part, current); ok {
++			if result, ok := openAgentBudgetPNG(ctx, part, current); ok {
+ 				return result, nil
+ 			}
+ 		}
+@@ -86,10 +100,10 @@ func openAgentFitInlineImage(part ContentPart) (ContentPart, error) {
+ 	return ContentPart{}, fmt.Errorf("unable to fit image within the 750 KiB compatibility limit; export a smaller PNG/JPEG")
+ }
+ 
+-func openAgentBudgetPNG(original ContentPart, im image.Image) (ContentPart, bool) {
++func openAgentBudgetPNG(ctx context.Context, original ContentPart, im image.Image) (ContentPart, bool) {
+ 	var encoded bytes.Buffer
+ 	encoder := png.Encoder{CompressionLevel: png.BestCompression}
+-	if err := encoder.Encode(&encoded, im); err == nil && encoded.Len() <= openAgentInlineImageBytes {
++	if err := encoder.Encode(openAgentContextWriter{ctx, &encoded}, im); err == nil && encoded.Len() <= openAgentInlineImageBytes {
+ 		return openAgentCopyImagePart(original, ImagePart("png", encoded.Bytes())), true
+ 	}
+ 	return ContentPart{}, false
+diff --git a/internal/ai/openagent_image_budget_test.go b/internal/ai/openagent_image_budget_test.go
+index d2cf36d..7e15d95 100644
+--- a/internal/ai/openagent_image_budget_test.go
++++ b/internal/ai/openagent_image_budget_test.go
+@@ -2,6 +2,7 @@ package ai
+ 
+ import (
+ 	"bytes"
++	"context"
+ 	"encoding/base64"
+ 	"encoding/json"
+ 	"fmt"
+@@ -69,7 +70,7 @@ func TestOpenAgentImageBudgetAllInlineFormats(t *testing.T) {
+ 	if err := bmp.Encode(&bitmap, decoded); err != nil {
+ 		t.Fatal(err)
+ 	}
+-	n := &openAgentImageNormalizer{render: func([]byte) ([]byte, error) { return raw, nil }}
++	n := &openAgentImageNormalizer{render: func(context.Context, []byte) ([]byte, error) { return raw, nil }}
+ 	cases := map[string]ContentPart{
+ 		"bmp":             ImagePart("bmp", bitmap.Bytes()),
+ 		"png":             ImagePart("png", raw),
+diff --git a/internal/ai/openagent_image_cancellation_test.go b/internal/ai/openagent_image_cancellation_test.go
+new file mode 100644
+index 0000000..8bde814
+--- /dev/null
++++ b/internal/ai/openagent_image_cancellation_test.go
+@@ -0,0 +1,81 @@
++package ai
++
++import (
++	"context"
++	"errors"
++	"sync/atomic"
++	"testing"
++	"time"
++)
++
++func TestOpenAgentCancelledImageRequestsDoNotRender(t *testing.T) {
++	old := openAgentImages
++	defer func() { openAgentImages = old }()
++	png := pngFixture(t, 2, 2)
++	var renders atomic.Int32
++	for _, kind := range []string{"chat", "responses", "codex", "anthropic", "gemini"} {
++		for _, stream := range []bool{false, true} {
++			openAgentImages = &openAgentImageNormalizer{render: func(context.Context, []byte) ([]byte, error) { renders.Add(1); return png, nil }}
++			var client Client
++			switch kind {
++			case "chat":
++				client = New("http://127.0.0.1:1", "k")
++			case "responses", "codex":
++				c := NewResponses("http://127.0.0.1:1", "k")
++				if kind == "codex" {
++					c.Headers.Set("User-Agent", "codex_cli_rs/1")
++					c.Headers.Set("Originator", "codex_cli_rs")
++				}
++				client = c
++			case "anthropic":
++				client = NewAnthropic("http://127.0.0.1:1", "k")
++			case "gemini":
++				client = NewGemini("http://127.0.0.1:1", "k")
++			}
++			ctx, cancel := context.WithCancel(t.Context())
++			cancel()
++			req := Request{Model: "fixture", Messages: []Message{{Role: "user", Parts: []ContentPart{ImagePart("svg+xml", []byte(`<svg xmlns="http://www.w3.org/2000/svg"/>`))}}}}
++			if stream {
++				_, _, _ = client.Stream(ctx, req, nil, nil, nil)
++			} else {
++				_, _, _ = client.Complete(ctx, req)
++			}
++		}
++	}
++	if renders.Load() != 0 {
++		t.Fatalf("cancelled provider requests rendered %d images; want 0", renders.Load())
++	}
++}
++
++func TestOpenAgentImageWaitCanBeCancelled(t *testing.T) {
++	old := openAgentImages
++	defer func() { openAgentImages = old }()
++	started, release, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
++	png := pngFixture(t, 2, 2)
++	openAgentImages = &openAgentImageNormalizer{render: func(context.Context, []byte) ([]byte, error) { close(started); <-release; return png, nil }}
++	part := ImagePart("svg+xml", []byte(`<svg xmlns="http://www.w3.org/2000/svg"/>`))
++	go func() { defer close(finished); _, _ = openAgentImages.normalize(part) }()
++	<-started
++	ctx, cancel := context.WithCancel(t.Context())
++	done := make(chan error, 1)
++	go func() {
++		_, _, err := New("http://127.0.0.1:1", "k").Complete(ctx, Request{Model: "fixture", Messages: []Message{{Role: "user", Parts: []ContentPart{part}}}})
++		done <- err
++	}()
++	cancel()
++	select {
++	case err := <-done:
++		if !errors.Is(err, context.Canceled) {
++			t.Errorf("got %v, want cancellation", err)
++		}
++	case <-time.After(250 * time.Millisecond):
++		t.Error("cancelled image request blocked behind another render")
++	}
++	close(release)
++	<-finished
++	// Wait for the second caller before restoring the global normalizer.
++	select {
++	case <-done:
++	case <-time.After(100 * time.Millisecond):
++	}
++}
+diff --git a/internal/ai/openagent_image_context.go b/internal/ai/openagent_image_context.go
+new file mode 100644
+index 0000000..d2fb689
+--- /dev/null
++++ b/internal/ai/openagent_image_context.go
+@@ -0,0 +1,32 @@
++package ai
++
++import (
++	"context"
++	"io"
++)
++
++// Cooperative cancellation at codec I/O boundaries. Pixel scaling is bounded
++// by the existing decode/pixel budgets and checked before the next stage.
++type openAgentContextReader struct {
++	ctx    context.Context
++	reader io.Reader
++}
++
++func (r openAgentContextReader) Read(p []byte) (int, error) {
++	if err := r.ctx.Err(); err != nil {
++		return 0, err
++	}
++	return r.reader.Read(p)
++}
++
++type openAgentContextWriter struct {
++	ctx    context.Context
++	writer io.Writer
++}
++
++func (w openAgentContextWriter) Write(p []byte) (int, error) {
++	if err := w.ctx.Err(); err != nil {
++		return 0, err
++	}
++	return w.writer.Write(p)
++}
+diff --git a/internal/ai/openagent_images.go b/internal/ai/openagent_images.go
+index 8b71b02..b2792c5 100644
+--- a/internal/ai/openagent_images.go
++++ b/internal/ai/openagent_images.go
+@@ -36,14 +36,22 @@ type openAgentImageNormalizer struct {
+ 	mu     sync.Mutex
+ 	cache  []openAgentCachedImage
+ 	bytes  int
+-	render func([]byte) ([]byte, error)
++	gate   chan struct{}
++	render func(context.Context, []byte) ([]byte, error)
+ }
+ 
+-var openAgentImages = &openAgentImageNormalizer{render: openAgentRenderSVG}
++var openAgentImages = &openAgentImageNormalizer{render: openAgentRenderSVGContext}
+ 
+ // Normalize only the outgoing copy. This covers persisted tool results and user
+ // attachments on retries/provider switches without changing the original SVG.
+ func openAgentImageMessages(messages []Message) ([]Message, error) {
++	return openAgentImageMessagesContext(context.Background(), messages)
++}
++
++func openAgentImageMessagesContext(ctx context.Context, messages []Message) ([]Message, error) {
++	if err := ctx.Err(); err != nil {
++		return nil, err
++	}
+ 	out := append([]Message(nil), messages...)
+ 	for i, m := range out {
+ 		var parts []ContentPart
+@@ -51,7 +59,7 @@ func openAgentImageMessages(messages []Message) ([]Message, error) {
+ 			if p.Type != "image_url" {
+ 				continue
+ 			}
+-			normalized, err := openAgentImages.normalize(p)
++			normalized, err := openAgentImages.normalizeContext(ctx, p)
+ 			if err != nil {
+ 				return nil, fmt.Errorf("image attachment in %s message %d: %w", m.Role, i+1, err)
+ 			}
+@@ -69,6 +77,26 @@ func openAgentImageMessages(messages []Message) ([]Message, error) {
+ }
+ 
+ func (n *openAgentImageNormalizer) normalize(p ContentPart) (ContentPart, error) {
++	return n.normalizeContext(context.Background(), p)
++}
++
++func (n *openAgentImageNormalizer) cached(key [32]byte, original ContentPart) (ContentPart, bool) {
++	n.mu.Lock()
++	defer n.mu.Unlock()
++	for i, cached := range n.cache {
++		if cached.key == key {
++			copy(n.cache[1:i+1], n.cache[:i])
++			n.cache[0] = cached
++			return openAgentCopyImagePart(original, cached.part), true
++		}
++	}
++	return ContentPart{}, false
++}
++
++func (n *openAgentImageNormalizer) normalizeContext(ctx context.Context, p ContentPart) (ContentPart, error) {
++	if err := ctx.Err(); err != nil {
++		return ContentPart{}, err
++	}
+ 	if p.ImageURL == nil {
+ 		return ContentPart{}, fmt.Errorf("image_url is missing")
+ 	}
+@@ -89,16 +117,29 @@ func (n *openAgentImageNormalizer) normalize(p ContentPart) (ContentPart, error)
+ 		return ContentPart{}, fmt.Errorf("image exceeds the 20 MiB input limit")
+ 	}
+ 	key := sha256.Sum256([]byte(raw))
+-	// Serialize conversion and bound retained images. Repeated history and
+-	// concurrent turns reuse a result instead of starting more renderer processes.
++	if result, ok := n.cached(key, p); ok {
++		return result, nil
++	}
++	// A short cache lock never covers rendering/compression. One cancellable
++	// conversion slot bounds transient memory and deduplicates concurrent misses
++	// by checking the cache again after admission. Cache hits bypass the slot.
+ 	n.mu.Lock()
+-	defer n.mu.Unlock()
+-	for i, cached := range n.cache {
+-		if cached.key == key {
+-			copy(n.cache[1:i+1], n.cache[:i])
+-			n.cache[0] = cached
+-			return openAgentCopyImagePart(p, cached.part), nil
+-		}
++	if n.gate == nil {
++		n.gate = make(chan struct{}, 1)
++	}
++	gate := n.gate
++	n.mu.Unlock()
++	select {
++	case gate <- struct{}{}:
++		defer func() { <-gate }()
++	case <-ctx.Done():
++		return ContentPart{}, ctx.Err()
++	}
++	if err := ctx.Err(); err != nil {
++		return ContentPart{}, err
++	}
++	if result, ok := n.cached(key, p); ok {
++		return result, nil
+ 	}
+ 	mime, value, _, err := AttachmentData(p)
+ 	if err != nil {
+@@ -116,7 +157,7 @@ func (n *openAgentImageNormalizer) normalize(p ContentPart) (ContentPart, error)
+ 		if len(data) > openAgentSVGBytes {
+ 			return ContentPart{}, fmt.Errorf("SVG exceeds the 5 MiB input limit")
+ 		}
+-		data, err = n.render(data)
++		data, err = n.render(ctx, data)
+ 		if err != nil {
+ 			return ContentPart{}, err
+ 		}
+@@ -144,23 +185,31 @@ func (n *openAgentImageNormalizer) normalize(p ContentPart) (ContentPart, error)
+ 			if int64(cfg.Width)*int64(cfg.Height) > openAgentRasterPixels {
+ 				return ContentPart{}, fmt.Errorf("BMP image exceeds the 16 megapixel conversion limit")
+ 			}
+-			decoded, _, decodeErr := image.Decode(bytes.NewReader(data))
++			decoded, _, decodeErr := image.Decode(openAgentContextReader{ctx, bytes.NewReader(data)})
+ 			if decodeErr != nil {
+-				return ContentPart{}, fmt.Errorf("invalid BMP image")
++				return ContentPart{}, fmt.Errorf("invalid BMP image: %w", decodeErr)
+ 			}
+ 			var output bytes.Buffer
+-			if err := png.Encode(&output, scaleToFit(decoded, NormalizeMaxDim, NormalizeMaxDim)); err != nil {
+-				return ContentPart{}, fmt.Errorf("unable to convert BMP image")
++			if err := png.Encode(openAgentContextWriter{ctx, &output}, scaleToFit(decoded, NormalizeMaxDim, NormalizeMaxDim)); err != nil {
++				return ContentPart{}, fmt.Errorf("unable to convert BMP image: %w", err)
+ 			}
+ 			result = ImagePart("png", output.Bytes())
+ 		default:
+ 			return ContentPart{}, fmt.Errorf("unsupported image format; export it as PNG first")
+ 		}
+ 	}
+-	result, err = openAgentFitInlineImage(result)
++	if err := ctx.Err(); err != nil {
++		return ContentPart{}, err
++	}
++	result, err = openAgentFitInlineImageContext(ctx, result)
+ 	if err != nil {
+ 		return ContentPart{}, err
+ 	}
++	if err := ctx.Err(); err != nil {
++		return ContentPart{}, err
++	}
++	n.mu.Lock()
++	defer n.mu.Unlock()
+ 	size := len(result.ImageURL.URL)
+ 	if size <= openAgentImageCacheBytes {
+ 		for len(n.cache) > 0 && (len(n.cache) >= openAgentImageCacheEntries || n.bytes+size > openAgentImageCacheBytes) {
+@@ -212,11 +261,18 @@ func (b *openAgentLimitedBuffer) Write(p []byte) (int, error) {
+ }
+ 
+ func openAgentRenderSVG(data []byte) ([]byte, error) {
++	return openAgentRenderSVGContext(context.Background(), data)
++}
++
++func openAgentRenderSVGContext(parent context.Context, data []byte) ([]byte, error) {
++	if err := parent.Err(); err != nil {
++		return nil, err
++	}
+ 	executable := os.Getenv("OPENAGENT_IMAGE_RENDERER_EXE")
+ 	if executable == "" {
+ 		return nil, fmt.Errorf("SVG needs the openAgent desktop image converter; update/restart openAgent or export the image as PNG")
+ 	}
+-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
++	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
+ 	defer cancel()
+ 	command := exec.CommandContext(ctx, executable, "--openagent-rasterize-svg")
+ 	process.Configure(command, false)
+@@ -227,7 +283,7 @@ func openAgentRenderSVG(data []byte) ([]byte, error) {
+ 	command.Stdout, command.Stderr = output, diagnostic
+ 	if err := command.Run(); err != nil {
+ 		if ctx.Err() != nil {
+-			return nil, fmt.Errorf("SVG conversion timed out; export a simpler PNG image")
++			return nil, fmt.Errorf("SVG conversion stopped: %w", ctx.Err())
+ 		}
+ 		// Only the renderer's controlled diagnostic is surfaced, never SVG data.
+ 		message := strings.TrimSpace(diagnostic.buffer.String())
+diff --git a/internal/ai/openagent_images_test.go b/internal/ai/openagent_images_test.go
+index 402e399..4c8fe57 100644
+--- a/internal/ai/openagent_images_test.go
++++ b/internal/ai/openagent_images_test.go
+@@ -2,6 +2,7 @@ package ai
+ 
+ import (
+ 	"bytes"
++	"context"
+ 	"encoding/base64"
+ 	"encoding/json"
+ 	"fmt"
+@@ -53,7 +54,7 @@ func checkOpenAgentSVGHistoryAcrossProviders(t *testing.T, svg, png []byte, rend
+ 	t.Helper()
+ 	var renders atomic.Int32
+ 	previous := openAgentImages
+-	openAgentImages = &openAgentImageNormalizer{render: func(input []byte) ([]byte, error) {
++	openAgentImages = &openAgentImageNormalizer{render: func(_ context.Context, input []byte) ([]byte, error) {
+ 		renders.Add(1)
+ 		if !bytes.Equal(input, svg) {
+ 			t.Error("SVG bytes changed before conversion")
+@@ -141,7 +142,7 @@ func checkOpenAgentSVGHistoryAcrossProviders(t *testing.T, svg, png []byte, rend
+ 
+ func TestOpenAgentImageNormalizationFormats(t *testing.T) {
+ 	png := pngFixture(t, 3, 2)
+-	n := &openAgentImageNormalizer{render: func([]byte) ([]byte, error) { return png, nil }}
++	n := &openAgentImageNormalizer{render: func(context.Context, []byte) ([]byte, error) { return png, nil }}
+ 	for _, ext := range []string{"png", "jpeg"} { // correct an incorrect MIME using real bytes
+ 		original := ImagePart(ext, png)
+ 		got, err := n.normalize(original)
+@@ -187,7 +188,7 @@ func TestOpenAgentImageNormalizationFormats(t *testing.T) {
+ 
+ func TestOpenAgentImageCacheIsBoundedAndDeduplicatesConcurrentTurns(t *testing.T) {
+ 	var calls atomic.Int32
+-	n := &openAgentImageNormalizer{render: func([]byte) ([]byte, error) { calls.Add(1); return pngFixture(t, 2, 2), nil }}
++	n := &openAgentImageNormalizer{render: func(context.Context, []byte) ([]byte, error) { calls.Add(1); return pngFixture(t, 2, 2), nil }}
+ 	p := ImagePart("svg+xml", []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"/>`))
+ 	var group sync.WaitGroup
+ 	for range 12 {
+@@ -295,7 +296,10 @@ func TestOpenAgentSupportedRasterBytesArePreserved(t *testing.T) {
+ 	if _, format, err := image.Decode(bytes.NewReader(webpBytes)); err != nil || format != "webp" {
+ 		t.Fatalf("invalid WebP fixture: %v", err)
+ 	}
+-	n := &openAgentImageNormalizer{render: func([]byte) ([]byte, error) { t.Fatal("renderer used for supported raster"); return nil, nil }}
++	n := &openAgentImageNormalizer{render: func(context.Context, []byte) ([]byte, error) {
++		t.Fatal("renderer used for supported raster")
++		return nil, nil
++	}}
+ 	for ext, data := range map[string][]byte{"png": pngFixture(t, 3, 2), "jpeg": jpegBytes.Bytes(), "gif": gifBytes.Bytes(), "webp": webpBytes} {
+ 		p := ImagePart(ext, data)
+ 		got, err := n.normalize(p)
+diff --git a/internal/ai/openagent_observer_cancel_test.go b/internal/ai/openagent_observer_cancel_test.go
+new file mode 100644
+index 0000000..ec2f649
+--- /dev/null
++++ b/internal/ai/openagent_observer_cancel_test.go
+@@ -0,0 +1,16 @@
++package ai
++
++import (
++	"context"
++	"testing"
++)
++
++func TestOpenAgentCancelledCacheObserverDoesNotProcessImages(t *testing.T) {
++	observed := false
++	ctx, cancel := context.WithCancel(WithCacheObserver(t.Context(), func(CacheObservation) { observed = true }))
++	cancel()
++	observeCacheRequest(ctx, "/chat/completions", []byte(`{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}}]}]}`))
++	if observed {
++		t.Fatal("cancelled request still processed and published image cache observation")
++	}
++}
+diff --git a/internal/ai/openagent_renderer_cancel_test.go b/internal/ai/openagent_renderer_cancel_test.go
+new file mode 100644
+index 0000000..e846df9
+--- /dev/null
++++ b/internal/ai/openagent_renderer_cancel_test.go
+@@ -0,0 +1,104 @@
++package ai
++
++import (
++	"context"
++	"errors"
++	"os"
++	"path/filepath"
++	"testing"
++	"time"
++)
++
++// A real subprocess, not a mocked CommandContext. Only this test binary launched
++// with this exact private marker acts as the deliberately slow SVG renderer.
++func init() {
++	if len(os.Args) == 2 && os.Args[1] == "--openagent-rasterize-svg" && os.Getenv("OPENAGENT_TEST_SLOW_RENDERER") == "1" {
++		_ = os.WriteFile(os.Getenv("OPENAGENT_TEST_RENDER_STARTED"), []byte("started"), 0600)
++		time.Sleep(30 * time.Second)
++		os.Exit(0)
++	}
++}
++
++func TestOpenAgentSVGRendererStopsOnRunCancellation(t *testing.T) {
++	executable, err := os.Executable()
++	if err != nil {
++		t.Fatal(err)
++	}
++	started := filepath.Join(t.TempDir(), "started")
++	t.Setenv("OPENAGENT_IMAGE_RENDERER_EXE", executable)
++	t.Setenv("OPENAGENT_TEST_SLOW_RENDERER", "1")
++	t.Setenv("OPENAGENT_TEST_RENDER_STARTED", started)
++	ctx, cancel := context.WithCancel(t.Context())
++	defer cancel()
++	done := make(chan error, 1)
++	go func() {
++		_, err := openAgentRenderSVGContext(ctx, []byte(`<svg xmlns="http://www.w3.org/2000/svg"/>`))
++		done <- err
++	}()
++	deadline := time.Now().Add(5 * time.Second)
++	for {
++		if _, err := os.Stat(started); err == nil {
++			break
++		}
++		if time.Now().After(deadline) {
++			t.Fatal("renderer did not start")
++		}
++		time.Sleep(5 * time.Millisecond)
++	}
++	before := time.Now()
++	cancel()
++	select {
++	case err := <-done:
++		if !errors.Is(err, context.Canceled) {
++			t.Fatalf("cancellation identity lost: %v", err)
++		}
++	case <-time.After(2 * time.Second):
++		t.Fatal("renderer ignored run cancellation")
++	}
++	t.Logf("renderer stopped in %s (previous independent timeout: 20s)", time.Since(before))
++}
++
++func TestOpenAgentImageCacheHitsBypassBusyRender(t *testing.T) {
++	png := pngFixture(t, 2, 2)
++	started, release := make(chan struct{}), make(chan struct{})
++	n := &openAgentImageNormalizer{render: func(context.Context, []byte) ([]byte, error) { close(started); <-release; return png, nil }}
++	cached := ImagePart("png", png)
++	if _, err := n.normalize(cached); err != nil {
++		t.Fatal(err)
++	}
++	worker := make(chan struct{})
++	go func() { defer close(worker); _, _ = n.normalize(ImagePart("svg+xml", []byte(`<svg/>`))) }()
++	<-started
++	done := make(chan error, 1)
++	go func() { _, err := n.normalizeContext(t.Context(), cached); done <- err }()
++	select {
++	case err := <-done:
++		if err != nil {
++			t.Error(err)
++		}
++	case <-time.After(250 * time.Millisecond):
++		t.Error("cache hit waited for unrelated SVG render")
++	}
++	close(release)
++	<-worker
++}
++
++func TestOpenAgentImageCancellationStopsBeforeNextHistoricalImage(t *testing.T) {
++	old := openAgentImages
++	defer func() { openAgentImages = old }()
++	ctx, cancel := context.WithCancel(t.Context())
++	defer cancel()
++	calls := 0
++	png := pngFixture(t, 2, 2)
++	openAgentImages = &openAgentImageNormalizer{render: func(ctx context.Context, _ []byte) ([]byte, error) { calls++; cancel(); return png, nil }}
++	original := []Message{{Role: "user", Parts: []ContentPart{ImagePart("svg+xml", []byte(`<svg/>`)), ImagePart("svg+xml", []byte(`<svg><!--second--></svg>`))}}}
++	if _, err := openAgentImageMessagesContext(ctx, original); !errors.Is(err, context.Canceled) {
++		t.Fatalf("got %v", err)
++	}
++	if calls != 1 {
++		t.Fatalf("processed %d images after cancellation", calls)
++	}
++	if original[0].Parts[0].MimeType != "image/svg+xml" {
++		t.Fatal("original history mutated")
++	}
++}
+diff --git a/internal/ai/openai.go b/internal/ai/openai.go
+index 9511a2f..b7e44e2 100644
+--- a/internal/ai/openai.go
++++ b/internal/ai/openai.go
+@@ -695,7 +695,7 @@ func (c *OpenAI) streamChat(ctx context.Context, req Request, onText, onThink fu
+ 	}
+ 	ctx = c.cacheContext(ctx, req)
+ 	c.applyCache(&req)
+-	body, err := c.chatBody(req)
++	body, err := c.chatBodyContext(ctx, req)
+ 	if err != nil {
+ 		return Message{}, Usage{}, err
+ 	}
+@@ -904,7 +904,7 @@ func (c *OpenAI) Complete(ctx context.Context, req Request) (string, Usage, erro
+ 	}
+ 	ctx = c.cacheContext(ctx, req)
+ 	c.applyCache(&req)
+-	body, err := c.chatBody(req)
++	body, err := c.chatBodyContext(ctx, req)
+ 	if err != nil {
+ 		return "", Usage{}, err
+ 	}
+diff --git a/internal/ai/responses.go b/internal/ai/responses.go
+index 5d59a93..67870f6 100644
+--- a/internal/ai/responses.go
++++ b/internal/ai/responses.go
+@@ -54,7 +54,7 @@ func (c *Responses) request(ctx context.Context, req Request, stream bool) (*htt
+ 	}
+ 	ctx = c.cacheContext(ctx, req)
+ 	c.applyCache(&req)
+-	payload, err := responsesPayload(req, stream)
++	payload, err := responsesPayloadContext(ctx, req, stream)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -73,7 +73,7 @@ func (c *Responses) request(ctx context.Context, req Request, stream bool) (*htt
+ 	var headers http.Header
+ 	if c.codexCompatibility() {
+ 		headers = c.codexHeaders(ctx)
+-		if err := codexResponsesPayload(payload, req, headers); err != nil {
++		if err := codexResponsesPayload(ctx, payload, req, headers); err != nil {
+ 			return nil, err
+ 		}
+ 	}
+@@ -85,7 +85,11 @@ func (c *Responses) request(ctx context.Context, req Request, stream bool) (*htt
+ }
+ 
+ func responsesPayload(req Request, stream bool) (map[string]any, error) {
+-	input, err := responsesInput(req.Messages)
++	return responsesPayloadContext(context.Background(), req, stream)
++}
++
++func responsesPayloadContext(ctx context.Context, req Request, stream bool) (map[string]any, error) {
++	input, err := responsesInputContext(ctx, req.Messages)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -127,7 +131,11 @@ func responsesPayload(req Request, stream bool) (map[string]any, error) {
+ }
+ 
+ func responsesInput(msgs []Message) ([]any, error) {
+-	msgs, err := openAgentImageMessages(msgs)
++	return responsesInputContext(context.Background(), msgs)
++}
++
++func responsesInputContext(ctx context.Context, msgs []Message) ([]any, error) {
++	msgs, err := openAgentImageMessagesContext(ctx, msgs)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+diff --git a/internal/backend/checkpoint.go b/internal/backend/checkpoint.go
+index 3486fe7..6840fed 100644
+--- a/internal/backend/checkpoint.go
++++ b/internal/backend/checkpoint.go
+@@ -1,6 +1,7 @@
+ package backend
+ 
+ import (
++	"context"
+ 	"crypto/sha256"
+ 	"encoding/hex"
+ 	"encoding/json"
+@@ -25,7 +26,6 @@ const (
+ 	checkpointMaxCaptureBytes = 32 << 20
+ 	checkpointMaxEntries      = 8192
+ 	checkpointMaxRecordBytes  = 64 << 20
+-	checkpointMaxHistoryBytes = 128 << 20
+ )
+ 
+ type checkpointEntry struct {
+@@ -46,6 +46,10 @@ type checkpointRecord struct {
+ 	Incomplete      bool              `json:"incomplete"`
+ 	CaptureErrors   int               `json:"capture_errors,omitempty"`
+ 	Entries         []checkpointEntry `json:"entries"`
++	// Read-time summary only; never persisted as pre-image metadata.
++	FileCount   int    `json:"-"`
++	DirCount    int    `json:"-"`
++	Unavailable string `json:"-"`
+ }
+ 
+ type checkpointCapture struct {
+@@ -64,22 +68,7 @@ func newCheckpointCapture(eventDir, sessionID, runID, turnID string) *checkpoint
+ // readCheckpointFile bounds the read itself as well as the initial stat: a file
+ // may grow while it is being read. Never return a truncated pre-image as valid.
+ func readCheckpointFile(path string, limit int64) ([]byte, error) {
+-	file, err := os.Open(path)
+-	if err != nil {
+-		return nil, err
+-	}
+-	defer file.Close()
+-	info, err := file.Stat()
+-	if err != nil {
+-		return nil, err
+-	}
+-	if !info.Mode().IsRegular() {
+-		return nil, errors.New("only regular files are checkpointed")
+-	}
+-	if limit < 0 || info.Size() > limit {
+-		return nil, fmt.Errorf("checkpoint size limit exceeded (%d bytes available)", limit)
+-	}
+-	return readCheckpointBytes(file, limit)
++	return readCheckpointFileContext(context.Background(), path, limit)
+ }
+ 
+ func readCheckpointBytes(reader io.Reader, limit int64) ([]byte, error) {
+@@ -193,66 +182,8 @@ func (s *Server) checkpointPath(id, checkpointID string) string {
+ 	return filepath.Join(s.eventDir, "checkpoints", id, checkpointID+".json")
+ }
+ 
+-func (s *Server) loadCheckpoints(id string) ([]checkpointRecord, error) {
+-	dir := filepath.Join(s.eventDir, "checkpoints", id)
+-	files, err := os.ReadDir(dir)
+-	if errors.Is(err, os.ErrNotExist) {
+-		return nil, nil
+-	}
+-	if err != nil {
+-		return nil, err
+-	}
+-	var out []checkpointRecord
+-	remaining := int64(checkpointMaxHistoryBytes)
+-	for _, file := range files {
+-		if file.IsDir() || filepath.Ext(file.Name()) != ".json" {
+-			continue
+-		}
+-		data, err := readCheckpointFile(filepath.Join(dir, file.Name()), min(int64(checkpointMaxRecordBytes), remaining))
+-		if err != nil {
+-			return nil, err
+-		}
+-		remaining -= int64(len(data))
+-		var record checkpointRecord
+-		if err := json.Unmarshal(data, &record); err != nil {
+-			return nil, err
+-		}
+-		if record.SessionID != id || record.TurnSeq < 0 {
+-			return nil, errors.New("invalid checkpoint manifest")
+-		}
+-		out = append(out, record)
+-	}
+-	sort.Slice(out, func(i, j int) bool { return out[i].TurnSeq < out[j].TurnSeq })
+-	return out, nil
+-}
+-
+-func (s *Server) loadCheckpoint(id string, seq int) (checkpointRecord, error) {
+-	records, err := s.loadCheckpoints(id)
+-	if err != nil {
+-		return checkpointRecord{}, err
+-	}
+-	for _, record := range records {
+-		if record.TurnSeq == seq {
+-			return record, nil
+-		}
+-	}
+-	return checkpointRecord{}, fmt.Errorf("checkpoint turn %d not found", seq)
+-}
+-
+ func hashFile(path string) (string, error) {
+-	file, err := os.Open(path)
+-	if errors.Is(err, os.ErrNotExist) {
+-		return "missing", nil
+-	}
+-	if err != nil {
+-		return "", err
+-	}
+-	defer file.Close()
+-	hash := sha256.New()
+-	if _, err := io.Copy(hash, file); err != nil {
+-		return "", err
+-	}
+-	return hex.EncodeToString(hash.Sum(nil)), nil
++	return hashFileContext(context.Background(), path)
+ }
+ 
+ func authorizedFile(path string, roots []string) bool {
+@@ -313,6 +244,7 @@ type checkpointDiff struct {
+ 	UnresolvableFiles int                   `json:"unresolvable_files"`
+ 	CaptureErrors     int                   `json:"capture_errors"`
+ 	Entries           []checkpointDiffEntry `json:"entries"`
++	hashFailures      []string
+ }
+ type checkpointExpected struct {
+ 	Key         string `json:"key"`
+@@ -338,8 +270,15 @@ type checkpointRewindResult struct {
+ }
+ 
+ func (s *Server) checkpointDiff(record checkpointRecord, roots []string) checkpointDiff {
++	return s.checkpointDiffContext(context.Background(), record, roots)
++}
++
++func (s *Server) checkpointDiffContext(ctx context.Context, record checkpointRecord, roots []string) checkpointDiff {
+ 	out := checkpointDiff{TurnSeq: record.TurnSeq, Entries: []checkpointDiffEntry{}}
+ 	for _, entry := range record.Entries {
++		if ctx.Err() != nil {
++			break
++		}
+ 		if entry.Error != "" {
+ 			continue
+ 		}
+@@ -347,9 +286,10 @@ func (s *Server) checkpointDiff(record checkpointRecord, roots []string) checkpo
+ 			out.UnresolvableFiles++
+ 			continue
+ 		}
+-		hash, err := hashFile(entry.Path)
++		hash, err := hashFileContext(ctx, entry.Path)
+ 		if err != nil {
+ 			out.UnresolvableFiles++
++			out.hashFailures = append(out.hashFailures, entry.Path)
+ 			continue
+ 		}
+ 		action := "clean"
+@@ -382,22 +322,14 @@ func recordCaptureErrors(record checkpointRecord) int {
+ }
+ 
+ func (s *Server) checkpointList(w http.ResponseWriter, r *http.Request, id string) {
+-	records, err := s.loadCheckpoints(id)
++	records, err := s.loadCheckpointsContext(r.Context(), id)
+ 	if err != nil {
+ 		writeJSONError(w, 500, err.Error())
+ 		return
+ 	}
+ 	out := make([]map[string]any, 0, len(records))
+ 	for _, record := range records {
+-		files, dirs := 0, 0
+-		for _, entry := range record.Entries {
+-			if entry.Error == "" {
+-				files++
+-			} else {
+-				dirs++
+-			}
+-		}
+-		out = append(out, map[string]any{"turn_seq": record.TurnSeq, "turn_id": record.TurnID, "file_count": files, "dir_count": dirs, "incomplete": record.Incomplete, "first_captured_at": record.FirstCapturedAt.UnixMilli()})
++		out = append(out, map[string]any{"turn_seq": record.TurnSeq, "turn_id": record.TurnID, "file_count": record.FileCount, "dir_count": record.DirCount, "incomplete": record.Incomplete, "first_captured_at": record.FirstCapturedAt.UnixMilli(), "unavailable": record.Unavailable != "", "error": record.Unavailable})
+ 	}
+ 	writeJSON(w, 200, out)
+ }
+@@ -421,12 +353,17 @@ func (s *Server) checkpointPreview(w http.ResponseWriter, r *http.Request, id st
+ 	if err := decodeJSON(w, r, &in); err != nil {
+ 		return
+ 	}
+-	record, err := s.loadCheckpoint(id, seq)
++	record, err := s.loadCheckpointContext(r.Context(), id, seq)
+ 	if err != nil {
+ 		writeJSONError(w, 404, err.Error())
+ 		return
+ 	}
+-	writeJSON(w, 200, s.checkpointDiff(record, in.AuthorizedRoots))
++	diff := s.checkpointDiffContext(r.Context(), record, in.AuthorizedRoots)
++	if err := r.Context().Err(); err != nil {
++		writeJSONError(w, http.StatusRequestTimeout, err.Error())
++		return
++	}
++	writeJSON(w, 200, diff)
+ }
+ 
+ func (s *Server) checkpointRewind(w http.ResponseWriter, r *http.Request, id string, seq int) {
+@@ -450,17 +387,25 @@ func (s *Server) checkpointRewind(w http.ResponseWriter, r *http.Request, id str
+ 		writeJSONError(w, http.StatusConflict, errBackgroundRunning.Error())
+ 		return
+ 	}
+-	record, err := s.loadCheckpoint(id, seq)
++	record, err := s.loadCheckpointContext(r.Context(), id, seq)
+ 	if err != nil {
+ 		writeJSONError(w, 404, err.Error())
+ 		return
+ 	}
+-	diff := s.checkpointDiff(record, in.AuthorizedRoots)
++	diff := s.checkpointDiffContext(r.Context(), record, in.AuthorizedRoots)
++	if err := r.Context().Err(); err != nil {
++		writeJSONError(w, http.StatusRequestTimeout, err.Error())
++		return
++	}
+ 	expected := map[string]string{}
+ 	for _, item := range in.Expected {
+ 		expected[item.Key] = item.CurrentHash
+ 	}
+-	result := checkpointRewindResult{TurnSeq: seq, CaptureErrors: diff.CaptureErrors, SkippedDirs: diff.SkippedDirs, Conflicts: []string{}, Failed: []string{}}
++	result := checkpointRewindResult{TurnSeq: seq, CaptureErrors: diff.CaptureErrors, SkippedDirs: diff.SkippedDirs, Conflicts: []string{}, Failed: append([]string{}, diff.hashFailures...)}
++	if len(result.Failed) > 0 {
++		writeJSON(w, http.StatusInternalServerError, result)
++		return
++	}
+ 	for _, item := range diff.Entries {
+ 		want, ok := expected[item.Key]
+ 		if !ok || want != item.CurrentHash {
+@@ -479,7 +424,7 @@ func (s *Server) checkpointRewind(w http.ResponseWriter, r *http.Request, id str
+ 			result.CleanFiles++
+ 			continue
+ 		}
+-		data, readErr := readCheckpointFile(item.Path, min(int64(checkpointMaxFileBytes), backupRemaining))
++		data, readErr := readCheckpointFileContext(r.Context(), item.Path, min(int64(checkpointMaxFileBytes), backupRemaining))
+ 		if errors.Is(readErr, os.ErrNotExist) {
+ 			missing[item.Path] = true
+ 		} else if readErr != nil {
+@@ -494,20 +439,26 @@ func (s *Server) checkpointRewind(w http.ResponseWriter, r *http.Request, id str
+ 		writeJSON(w, 500, result)
+ 		return
+ 	}
+-	rollback := func() {
+-		for path, data := range backups {
+-			_ = os.WriteFile(path, data, 0o600)
+-		}
+-		for path := range missing {
+-			_ = os.Remove(path)
+-		}
+-	}
++	var modified []string
++	rollback := func() { _ = rollbackCheckpointFiles(backups, missing, modified) }
+ 	for _, entry := range record.Entries {
+ 		if !authorizedFile(entry.Path, in.AuthorizedRoots) || entry.Error != "" {
+ 			continue
+ 		}
+ 		itemAction := "clean"
+-		current, _ := hashFile(entry.Path)
++		current, hashErr := hashFileContext(r.Context(), entry.Path)
++		if hashErr != nil {
++			rollback()
++			result.Failed = append(result.Failed, entry.Path)
++			break
++		}
++		// Refuse a replacement after preview/backup instead of ignoring its hash.
++		if want, ok := expected[entry.Path]; !ok || current != want {
++			rollback()
++			result.Conflicts = append(result.Conflicts, entry.Path)
++			writeJSON(w, http.StatusConflict, result)
++			return
++		}
+ 		if entry.Missing && current != "missing" {
+ 			itemAction = "delete"
+ 		} else if !entry.Missing {
+@@ -522,14 +473,16 @@ func (s *Server) checkpointRewind(w http.ResponseWriter, r *http.Request, id str
+ 				result.Failed = append(result.Failed, entry.Path)
+ 				break
+ 			}
++			modified = append(modified, entry.Path)
+ 			result.DeletedFiles++
+ 		}
+ 		if itemAction == "restore" {
+-			if err := os.WriteFile(entry.Path, entry.Data, os.FileMode(entry.Mode)); err != nil {
++			if err := writeCheckpointReplacement(r.Context(), entry.Path, entry.Data, os.FileMode(entry.Mode)); err != nil {
+ 				rollback()
+ 				result.Failed = append(result.Failed, entry.Path)
+ 				break
+ 			}
++			modified = append(modified, entry.Path)
+ 			result.RestoredFiles++
+ 		}
+ 	}
+diff --git a/internal/backend/openagent_checkpoint_budget_test.go b/internal/backend/openagent_checkpoint_budget_test.go
+index 535180e..9e9e2f4 100644
+--- a/internal/backend/openagent_checkpoint_budget_test.go
++++ b/internal/backend/openagent_checkpoint_budget_test.go
+@@ -159,8 +159,8 @@ func TestOpenAgentCheckpointLegacyOversizedRecordFailsWithoutLoading(t *testing.
+ 		t.Fatal(err)
+ 	}
+ 	s := &Server{eventDir: dir}
+-	if _, err := s.loadCheckpoints("session"); err == nil {
+-		t.Fatal("oversized legacy record loaded")
++	if records, err := s.loadCheckpoints("session"); err != nil || len(records) != 1 || records[0].Unavailable == "" || len(records[0].Entries) != 0 {
++		t.Fatalf("oversized legacy record must be an unavailable summary: %+v %v", records, err)
+ 	}
+ }
+ 
+diff --git a/internal/backend/openagent_checkpoint_fifo_unix_test.go b/internal/backend/openagent_checkpoint_fifo_unix_test.go
+new file mode 100644
+index 0000000..a1f5e0d
+--- /dev/null
++++ b/internal/backend/openagent_checkpoint_fifo_unix_test.go
+@@ -0,0 +1,102 @@
++//go:build unix
++
++package backend
++
++import (
++	"os"
++	"path/filepath"
++	"testing"
++	"time"
++
++	"golang.org/x/sys/unix"
++)
++
++func TestOpenAgentRollbackFIFOReplacementNeverBlocks(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "replaced-with-fifo")
++	if err := unix.Mkfifo(path, 0600); err != nil {
++		t.Fatal(err)
++	}
++	done := make(chan error, 1)
++	go func() {
++		done <- rollbackCheckpointFiles(map[string][]byte{path: []byte("backup")}, nil, []string{path})
++	}()
++	select {
++	case err := <-done:
++		if err == nil {
++			t.Error("rollback must reject a non-regular replacement")
++		}
++	case <-time.After(250 * time.Millisecond):
++		// Unblock the old write-open only after observing the failure.
++		fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NONBLOCK, 0)
++		if err == nil {
++			defer unix.Close(fd)
++		}
++		t.Error("rollback blocked writing a replacement FIFO")
++		select {
++		case <-done:
++		case <-time.After(time.Second):
++		}
++	}
++}
++
++func TestOpenAgentCheckpointFIFOWithoutWriterNeverBlocks(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "no-writer")
++	if err := unix.Mkfifo(path, 0600); err != nil {
++		t.Fatal(err)
++	}
++	done := make(chan error, 1)
++	go func() { _, err := hashFile(path); done <- err }()
++	select {
++	case err := <-done:
++		if err == nil {
++			t.Error("FIFO accepted as regular file")
++		}
++	case <-time.After(250 * time.Millisecond):
++		// Release an unfixed blocking open so the red test does not leak a goroutine.
++		fd, err := unix.Open(path, unix.O_WRONLY|unix.O_NONBLOCK, 0)
++		if err == nil {
++			_ = unix.Close(fd)
++		}
++		t.Error("hashFile blocked opening FIFO without writer")
++		select {
++		case <-done:
++		case <-time.After(time.Second):
++		}
++	}
++}
++
++func TestOpenAgentCheckpointFileReplacedWithFIFO(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "file")
++	if err := os.WriteFile(path, []byte("regular at authorization time"), 0600); err != nil {
++		t.Fatal(err)
++	}
++	if !authorizedFile(path, []string{filepath.Dir(path)}) {
++		t.Fatal("fixture not authorized")
++	}
++	// Replace after authorization, exactly the preview/rewind TOCTOU window.
++	replacement := path + ".fifo"
++	if err := unix.Mkfifo(replacement, 0600); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.Rename(replacement, path); err != nil {
++		t.Fatal(err)
++	}
++	done := make(chan error, 1)
++	go func() { _, err := hashFile(path); done <- err }()
++	select {
++	case err := <-done:
++		if err == nil {
++			t.Error("replacement FIFO accepted")
++		}
++	case <-time.After(250 * time.Millisecond):
++		fd, err := unix.Open(path, unix.O_WRONLY|unix.O_NONBLOCK, 0)
++		if err == nil {
++			_ = unix.Close(fd)
++		}
++		t.Error("replacement FIFO blocked hashFile")
++		select {
++		case <-done:
++		case <-time.After(time.Second):
++		}
++	}
++}
+diff --git a/internal/backend/openagent_checkpoint_hash_test.go b/internal/backend/openagent_checkpoint_hash_test.go
+new file mode 100644
+index 0000000..ab7282f
+--- /dev/null
++++ b/internal/backend/openagent_checkpoint_hash_test.go
+@@ -0,0 +1,56 @@
++package backend
++
++import (
++	"context"
++	"errors"
++	"os"
++	"path/filepath"
++	"testing"
++)
++
++func TestOpenAgentCheckpointHashRejectsNonRegular(t *testing.T) {
++	if hash, err := hashFile(os.DevNull); err == nil {
++		t.Fatalf("non-regular device was hashed as %q", hash)
++	}
++}
++
++func TestOpenAgentCheckpointHashRejectsUnboundedCurrentFile(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "grew-beyond-backup-budget")
++	file, err := os.Create(path)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err = file.Truncate(checkpointMaxFileBytes + 1); err != nil {
++		t.Fatal(err)
++	}
++	_ = file.Close()
++	if _, err = hashFile(path); err == nil {
++		t.Fatal("hash accepted current file beyond stable backup/read budget")
++	}
++}
++
++func TestOpenAgentCheckpointReadCancellationAndStableSize(t *testing.T) {
++	path := filepath.Join(t.TempDir(), "file")
++	if err := os.WriteFile(path, []byte("before"), 0600); err != nil {
++		t.Fatal(err)
++	}
++	ctx, cancel := context.WithCancel(t.Context())
++	cancel()
++	if _, err := hashFileContext(ctx, path); !errors.Is(err, context.Canceled) {
++		t.Fatalf("hash ignored cancellation: %v", err)
++	}
++	if _, err := readCheckpointFileContext(ctx, path, 100); !errors.Is(err, context.Canceled) {
++		t.Fatalf("read ignored cancellation: %v", err)
++	}
++	file, info, err := openCheckpointRegular(t.Context(), path, 100)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer file.Close()
++	if err = os.WriteFile(path, []byte("growing-after-open"), 0600); err != nil {
++		t.Fatal(err)
++	}
++	if err = checkpointFileUnchanged(file, info, info.Size()); err == nil {
++		t.Fatal("growth after open accepted as stable content")
++	}
++}
+diff --git a/internal/backend/openagent_checkpoint_history.go b/internal/backend/openagent_checkpoint_history.go
+new file mode 100644
+index 0000000..30b32c5
+--- /dev/null
++++ b/internal/backend/openagent_checkpoint_history.go
+@@ -0,0 +1,247 @@
++package backend
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"io"
++	"os"
++	"path/filepath"
++	"sort"
++)
++
++// Listing retains counts, never pre-image bytes. Each manifest is decoded one
++// entry at a time; an old oversized/corrupt record is unavailable on its own.
++// Target lookup reads only the small header of unrelated turns. Records written
++// by capture/import place the header before entries; unordered legacy metadata
++// that cannot fit in the header budget is reported unavailable, not loaded whole.
++func readCheckpointSummary(ctx context.Context, path string, entries bool) (checkpointRecord, error) {
++	record := checkpointRecord{ID: filepath.Base(path[:len(path)-len(filepath.Ext(path))]), TurnSeq: -1}
++	file, info, err := openCheckpointRegular(ctx, path, 1<<63-1)
++	if err != nil {
++		return record, err
++	}
++	defer file.Close()
++	oversized := info.Size() > checkpointMaxRecordBytes
++	limit := int64(64 << 10)
++	if entries && !oversized {
++		limit = checkpointMaxRecordBytes
++	}
++	decoder := json.NewDecoder(checkpointContextReader{ctx, io.LimitReader(file, limit)})
++	token, err := decoder.Token()
++	if err != nil || token != json.Delim('{') {
++		return record, errors.New("invalid checkpoint manifest")
++	}
++	for decoder.More() {
++		if err := ctx.Err(); err != nil {
++			return record, err
++		}
++		token, err := decoder.Token()
++		if err != nil {
++			return record, err
++		}
++		key, ok := token.(string)
++		if !ok {
++			return record, errors.New("invalid checkpoint field")
++		}
++		var target any
++		switch key {
++		case "id":
++			target = &record.ID
++		case "session_id":
++			target = &record.SessionID
++		case "run_id":
++			target = &record.RunID
++		case "turn_id":
++			target = &record.TurnID
++		case "turn_seq":
++			target = &record.TurnSeq
++		case "first_captured_at":
++			target = &record.FirstCapturedAt
++		case "incomplete":
++			target = &record.Incomplete
++		case "capture_errors":
++			target = &record.CaptureErrors
++		case "entries":
++			if oversized {
++				return record, fmt.Errorf("checkpoint record exceeds %d byte limit", checkpointMaxRecordBytes)
++			}
++			if !entries && record.SessionID != "" && record.TurnSeq >= 0 {
++				return record, nil
++			}
++			token, err := decoder.Token()
++			if err != nil {
++				return record, err
++			}
++			if token == nil {
++				continue
++			}
++			if token != json.Delim('[') {
++				return record, errors.New("invalid checkpoint entries")
++			}
++			for decoder.More() {
++				if err := ctx.Err(); err != nil {
++					return record, err
++				}
++				// Unknown data is skipped by the JSON decoder, never base64-decoded or
++				// retained in the summary. Its buffer is reused for subsequent entries.
++				var entry struct {
++					Error string `json:"error"`
++				}
++				if err := decoder.Decode(&entry); err != nil {
++					return record, err
++				}
++				if entry.Error == "" {
++					record.FileCount++
++				} else {
++					record.DirCount++
++				}
++			}
++			if _, err := decoder.Token(); err != nil {
++				return record, err
++			}
++			continue
++		default:
++			var discard json.RawMessage
++			target = &discard
++		}
++		if err := decoder.Decode(target); err != nil {
++			return record, err
++		}
++	}
++	if _, err := decoder.Token(); err != nil {
++		return record, err
++	}
++	if oversized {
++		return record, fmt.Errorf("checkpoint record exceeds %d byte limit", checkpointMaxRecordBytes)
++	}
++	return record, nil
++}
++
++func checkpointManifestFiles(dir string) ([]os.DirEntry, error) {
++	files, err := os.ReadDir(dir)
++	if errors.Is(err, os.ErrNotExist) {
++		return nil, nil
++	}
++	return files, err
++}
++
++func (s *Server) loadCheckpoints(id string) ([]checkpointRecord, error) {
++	return s.loadCheckpointsContext(context.Background(), id)
++}
++
++func (s *Server) loadCheckpointsContext(ctx context.Context, id string) ([]checkpointRecord, error) {
++	dir := filepath.Join(s.eventDir, "checkpoints", id)
++	files, err := checkpointManifestFiles(dir)
++	if err != nil {
++		return nil, err
++	}
++	var records []checkpointRecord
++	for _, file := range files {
++		if err := ctx.Err(); err != nil {
++			return nil, err
++		}
++		if file.IsDir() || filepath.Ext(file.Name()) != ".json" {
++			continue
++		}
++		record, err := readCheckpointSummary(ctx, filepath.Join(dir, file.Name()), true)
++		if err == nil && (record.SessionID != id || record.TurnSeq < 0) {
++			err = errors.New("invalid checkpoint manifest")
++		}
++		if err != nil {
++			record.Unavailable = err.Error()
++			record.Incomplete = true
++		}
++		records = append(records, record)
++	}
++	if err := ctx.Err(); err != nil {
++		return nil, err
++	}
++	sort.SliceStable(records, func(i, j int) bool { return records[i].TurnSeq < records[j].TurnSeq })
++	return records, nil
++}
++
++func (s *Server) loadCheckpoint(id string, seq int) (checkpointRecord, error) {
++	return s.loadCheckpointContext(context.Background(), id, seq)
++}
++
++func (s *Server) loadCheckpointContext(ctx context.Context, id string, seq int) (checkpointRecord, error) {
++	if err := ctx.Err(); err != nil {
++		return checkpointRecord{}, err
++	}
++	// Current sessions already have a turn -> manifest index. Do not deserialize
++	// unrelated histories to find the target. Missing indexes fall back to legacy
++	// manifests so imported/old histories remain visible.
++	if s.store != nil {
++		refs, err := s.store.CheckpointReferences(id)
++		if err != nil {
++			return checkpointRecord{}, err
++		}
++		if ref := refs[seq]; ref != "" {
++			path := s.checkpointPath(id, ref)
++			if path == "" {
++				return checkpointRecord{}, errors.New("invalid checkpoint reference")
++			}
++			return readCheckpointRecord(ctx, path, id, seq)
++		}
++	}
++	dir := filepath.Join(s.eventDir, "checkpoints", id)
++	files, err := checkpointManifestFiles(dir)
++	if err != nil {
++		return checkpointRecord{}, err
++	}
++	for _, file := range files {
++		if err := ctx.Err(); err != nil {
++			return checkpointRecord{}, err
++		}
++		if file.IsDir() || filepath.Ext(file.Name()) != ".json" {
++			continue
++		}
++		path := filepath.Join(dir, file.Name())
++		header, err := readCheckpointSummary(ctx, path, false)
++		if err != nil && (header.TurnSeq < 0 || header.SessionID == "") {
++			// Older JSON may put entries before metadata. Scan a bounded record rather
++			// than silently hiding it just because it lacks an index/ordered header.
++			header, err = readCheckpointSummary(ctx, path, true)
++		}
++		if header.SessionID != id || header.TurnSeq != seq {
++			continue
++		}
++		if err != nil {
++			return checkpointRecord{}, err
++		}
++		return readCheckpointRecord(ctx, path, id, seq)
++	}
++	return checkpointRecord{}, fmt.Errorf("checkpoint turn %d not found", seq)
++}
++
++func readCheckpointRecord(ctx context.Context, path, id string, seq int) (checkpointRecord, error) {
++	data, err := readCheckpointFileContext(ctx, path, checkpointMaxRecordBytes)
++	if err != nil {
++		return checkpointRecord{}, err
++	}
++	if err := ctx.Err(); err != nil {
++		return checkpointRecord{}, err
++	}
++	var record checkpointRecord
++	if err := json.Unmarshal(data, &record); err != nil {
++		return checkpointRecord{}, err
++	}
++	if record.SessionID != id || record.TurnSeq != seq {
++		return checkpointRecord{}, errors.New("checkpoint manifest changed during lookup")
++	}
++	return record, nil
++}
++
++type checkpointContextReader struct {
++	ctx    context.Context
++	reader io.Reader
++}
++
++func (r checkpointContextReader) Read(p []byte) (int, error) {
++	if err := r.ctx.Err(); err != nil {
++		return 0, err
++	}
++	return r.reader.Read(p)
++}
+diff --git a/internal/backend/openagent_checkpoint_history_http_test.go b/internal/backend/openagent_checkpoint_history_http_test.go
+new file mode 100644
+index 0000000..1e8f425
+--- /dev/null
++++ b/internal/backend/openagent_checkpoint_history_http_test.go
+@@ -0,0 +1,96 @@
++package backend
++
++import (
++	"encoding/json"
++	"net/http"
++	"os"
++	"path/filepath"
++	"testing"
++
++	"github.com/Stack-Cairn/K-brain/internal/session"
++)
++
++func TestOpenAgentCheckpointHistoryHTTPKeepsHealthyTarget(t *testing.T) {
++	store, err := session.Open(filepath.Join(t.TempDir(), "sessions"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer store.Close()
++	eventDir := t.TempDir()
++	backend, server := newTestServer(t, store, eventDir, &scriptedClient{response: "unused"})
++	input := legacyCheckpointFixture(t)
++	workspace := input.Checkpoint.Records[1].Root
++	var imported map[string]any
++	if status := postJSON(t, http.DefaultClient, server.URL+"/v1/migrations/liveagent-history", input, &imported).StatusCode; status != http.StatusOK {
++		t.Fatalf("import %d: %+v", status, imported)
++	}
++	// The snapshot index must choose the current record, not this stale duplicate
++	// or an unrelated over-budget legacy record. Neither may poison listing.
++	dir := filepath.Join(eventDir, "checkpoints", "native")
++	old := filepath.Join(dir, "cp-000-stale.json")
++	data, _ := json.Marshal(checkpointRecord{ID: "cp-000-stale", SessionID: "native", TurnSeq: 1, Entries: []checkpointEntry{{Path: "not-the-indexed-target", Data: []byte("stale")}}})
++	if err = os.WriteFile(old, data, 0600); err != nil {
++		t.Fatal(err)
++	}
++	large, err := os.Create(filepath.Join(dir, "cp-001-oversized.json"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	_, err = large.WriteString(`{"id":"cp-001-oversized","session_id":"native","turn_seq":9,"entries":[`)
++	if err == nil {
++		err = large.Truncate(checkpointMaxRecordBytes + 1)
++	}
++	_ = large.Close()
++	if err != nil {
++		t.Fatal(err)
++	}
++	record, err := backend.loadCheckpoint("native", 1)
++	if err != nil || record.ID == "cp-000-stale" {
++		t.Fatalf("snapshot index not respected: %s %v", record.ID, err)
++	}
++	response, err := http.Get(server.URL + "/v1/sessions/native/checkpoints")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer response.Body.Close()
++	var rows []map[string]any
++	if err = json.NewDecoder(response.Body).Decode(&rows); err != nil || response.StatusCode != 200 || len(rows) != 4 {
++		t.Fatalf("list failed: %d %+v %v", response.StatusCode, rows, err)
++	}
++	var preview checkpointDiff
++	endpoint := server.URL + "/v1/sessions/native/checkpoints/1"
++	if status := postJSON(t, http.DefaultClient, endpoint+"/preview", checkpointRootsRequest{AuthorizedRoots: []string{workspace}}, &preview).StatusCode; status != 200 {
++		t.Fatalf("preview %d", status)
++	}
++	expected := []checkpointExpected{}
++	for _, entry := range preview.Entries {
++		expected = append(expected, checkpointExpected{Key: entry.Key, CurrentHash: entry.CurrentHash})
++	}
++	var result checkpointRewindResult
++	if status := postJSON(t, http.DefaultClient, endpoint+"/rewind", checkpointRewindRequest{AuthorizedRoots: []string{workspace}, Expected: expected}, &result).StatusCode; status != 200 || result.RestoredFiles != 1 {
++		t.Fatalf("rewind %d: %+v", status, result)
++	}
++	// Once consumed, absence of a snapshot index does not hide legacy manifests.
++	if summaries, err := backend.loadCheckpoints("native"); err != nil || len(summaries) != 4 {
++		t.Fatalf("old history disappeared: %v", err)
++	}
++}
++
++func TestOpenAgentCheckpointSummaryPreservesCountsAndCaptureErrors(t *testing.T) {
++	c := newCheckpointCapture(t.TempDir(), "session", "run", "turn")
++	c.entries["before"] = checkpointEntry{Path: "before", Data: []byte("preimage")}
++	c.entries["missing"] = checkpointEntry{Path: "missing", Missing: true}
++	c.entries["denied"] = checkpointEntry{Path: "denied", Error: "unreadable"}
++	c.captureErrors = 2 // one omitted entry plus the recorded error
++	if _, err := c.commit(1); err != nil {
++		t.Fatal(err)
++	}
++	rows, err := (&Server{eventDir: c.eventDir}).loadCheckpoints("session")
++	if err != nil || len(rows) != 1 {
++		t.Fatalf("summary: %+v %v", rows, err)
++	}
++	r := rows[0]
++	if r.FileCount != 2 || r.DirCount != 1 || r.CaptureErrors != 2 || !r.Incomplete || len(r.Entries) != 0 {
++		t.Fatalf("summary changed semantics: %+v", r)
++	}
++}
+diff --git a/internal/backend/openagent_checkpoint_history_test.go b/internal/backend/openagent_checkpoint_history_test.go
+new file mode 100644
+index 0000000..7c3906b
+--- /dev/null
++++ b/internal/backend/openagent_checkpoint_history_test.go
+@@ -0,0 +1,87 @@
++package backend
++
++import (
++	"encoding/json"
++	"fmt"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"testing"
++)
++
++func TestOpenAgentCheckpointHistorySummariesDoNotRetainPreimages(t *testing.T) {
++	dir := t.TempDir()
++	s := &Server{eventDir: dir}
++	for seq := 1; seq <= 3; seq++ {
++		c := newCheckpointCapture(dir, "session", "run", fmt.Sprint(seq))
++		c.entries["file"] = checkpointEntry{Path: "file", Data: []byte("small real preimage")}
++		if _, err := c.commit(seq); err != nil {
++			t.Fatal(err)
++		}
++	}
++	records, err := s.loadCheckpoints("session")
++	if err != nil || len(records) != 3 {
++		t.Fatalf("list %d records: %v", len(records), err)
++	}
++	for _, record := range records {
++		for _, entry := range record.Entries {
++			if len(entry.Data) != 0 {
++				t.Error("list retained preimage data instead of a streamed summary")
++			}
++		}
++		target, err := s.loadCheckpoint("session", record.TurnSeq)
++		if err != nil || len(target.Entries) != 1 || string(target.Entries[0].Data) != "small real preimage" {
++			t.Fatalf("target inaccessible: %+v %v", target, err)
++		}
++	}
++}
++
++func TestOpenAgentOversizedHistoryRecordDoesNotPoisonOtherTurns(t *testing.T) {
++	dir := t.TempDir()
++	s := &Server{eventDir: dir}
++	c := newCheckpointCapture(dir, "session", "run", "new-turn")
++	c.entries["small"] = checkpointEntry{Path: "small", Data: []byte("before")}
++	if _, err := c.commit(3); err != nil {
++		t.Fatal(err)
++	}
++	folder := filepath.Join(dir, "checkpoints", "session")
++	f, err := os.Create(filepath.Join(folder, "cp-old.json"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	// Sparse legacy payload: tests the old limit without allocating 64+ MiB.
++	_, err = f.WriteString(`{"id":"cp-old","session_id":"session","turn_seq":1,"turn_id":"old-turn","entries":[`)
++	if err == nil {
++		err = f.Truncate(checkpointMaxRecordBytes + 1)
++	}
++	_ = f.Close()
++	if err != nil {
++		t.Fatal(err)
++	}
++	if _, err = s.loadCheckpoint("session", 3); err != nil {
++		t.Errorf("unrelated oversized record poisoned target: %v", err)
++	}
++	if _, err = s.loadCheckpoint("session", 1); err == nil {
++		t.Error("oversized target must remain unavailable")
++	}
++	response := httptest.NewRecorder()
++	s.checkpointList(response, httptest.NewRequest("GET", "/", nil), "session")
++	if response.Code != 200 {
++		t.Fatalf("list poisoned: %d %s", response.Code, response.Body.String())
++	}
++	var rows []map[string]any
++	if err = json.Unmarshal(response.Body.Bytes(), &rows); err != nil {
++		t.Fatal(err)
++	}
++	if len(rows) != 2 {
++		t.Fatalf("history was hidden: %+v", rows)
++	}
++	for _, row := range rows {
++		if row["turn_seq"] == float64(1) && row["unavailable"] != true {
++			t.Errorf("old record not explicitly unavailable: %+v", row)
++		}
++	}
++	if _, err = os.Stat(f.Name()); err != nil {
++		t.Fatal("legacy history was deleted")
++	}
++}
+diff --git a/internal/backend/openagent_checkpoint_io.go b/internal/backend/openagent_checkpoint_io.go
+new file mode 100644
+index 0000000..a3c6aa5
+--- /dev/null
++++ b/internal/backend/openagent_checkpoint_io.go
+@@ -0,0 +1,95 @@
++package backend
++
++import (
++	"context"
++	"crypto/sha256"
++	"encoding/hex"
++	"errors"
++	"fmt"
++	"io"
++	"os"
++)
++
++func openCheckpointRegular(ctx context.Context, path string, limit int64) (*os.File, os.FileInfo, error) {
++	if err := ctx.Err(); err != nil {
++		return nil, nil, err
++	}
++	file, err := openCheckpointFile(path)
++	if err != nil {
++		return nil, nil, err
++	}
++	info, err := file.Stat()
++	if err == nil && !info.Mode().IsRegular() {
++		err = errors.New("only regular files are checkpointed")
++	}
++	if err == nil && (limit < 0 || info.Size() < 0 || info.Size() > limit) {
++		err = fmt.Errorf("checkpoint size limit exceeded (%d bytes available)", limit)
++	}
++	if err == nil {
++		err = ctx.Err()
++	}
++	if err != nil {
++		_ = file.Close()
++		return nil, nil, err
++	}
++	return file, info, nil
++}
++
++func checkpointFileUnchanged(file *os.File, before os.FileInfo, count int64) error {
++	after, err := file.Stat()
++	if err != nil {
++		return err
++	}
++	current, err := os.Lstat(file.Name())
++	if err != nil {
++		return err
++	}
++	if count != before.Size() || after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime()) || after.Mode() != before.Mode() || !current.Mode().IsRegular() || !os.SameFile(after, current) {
++		return errors.New("checkpoint file changed while reading")
++	}
++	return nil
++}
++
++func hashFileContext(ctx context.Context, path string) (string, error) {
++	file, info, err := openCheckpointRegular(ctx, path, checkpointMaxFileBytes)
++	if errors.Is(err, os.ErrNotExist) {
++		return "missing", nil
++	}
++	if err != nil {
++		return "", err
++	}
++	defer file.Close()
++	hash := sha256.New()
++	// At most the initial size plus one byte; growing files cannot keep this
++	// reader alive indefinitely, even if the writer continually extends EOF.
++	count, err := io.CopyBuffer(hash, io.LimitReader(checkpointContextReader{ctx, file}, info.Size()+1), make([]byte, 32<<10))
++	if err != nil {
++		return "", err
++	}
++	if err = ctx.Err(); err != nil {
++		return "", err
++	}
++	if err = checkpointFileUnchanged(file, info, count); err != nil {
++		return "", err
++	}
++	return hex.EncodeToString(hash.Sum(nil)), nil
++}
++
++func readCheckpointFileContext(ctx context.Context, path string, limit int64) ([]byte, error) {
++	file, info, err := openCheckpointRegular(ctx, path, limit)
++	if err != nil {
++		return nil, err
++	}
++	defer file.Close()
++	data, err := readCheckpointBytes(checkpointContextReader{ctx, file}, info.Size())
++	if err != nil {
++		return nil, err
++	}
++	if err = ctx.Err(); err != nil {
++		return nil, err
++	}
++	if err = checkpointFileUnchanged(file, info, int64(len(data))); err != nil {
++		return nil, err
++	}
++	return data, nil
++}
+diff --git a/internal/backend/openagent_checkpoint_open_other.go b/internal/backend/openagent_checkpoint_open_other.go
+new file mode 100644
+index 0000000..6ac6cc3
+--- /dev/null
++++ b/internal/backend/openagent_checkpoint_open_other.go
+@@ -0,0 +1,21 @@
++//go:build !unix
++
++package backend
++
++import (
++	"errors"
++	"os"
++)
++
++// Windows has no POSIX filesystem FIFOs. Reject devices/reparse paths before
++// opening as well as checking the actual handle in openCheckpointRegular.
++func openCheckpointFile(path string) (*os.File, error) {
++	info, err := os.Lstat(path)
++	if err != nil {
++		return nil, err
++	}
++	if !info.Mode().IsRegular() {
++		return nil, errors.New("only regular files are checkpointed")
++	}
++	return os.Open(path)
++}
+diff --git a/internal/backend/openagent_checkpoint_open_unix.go b/internal/backend/openagent_checkpoint_open_unix.go
+new file mode 100644
+index 0000000..d413401
+--- /dev/null
++++ b/internal/backend/openagent_checkpoint_open_unix.go
+@@ -0,0 +1,19 @@
++//go:build unix
++
++package backend
++
++import (
++	"golang.org/x/sys/unix"
++	"os"
++)
++
++// O_NONBLOCK is essential at open time: fstat after a blocking open is too late
++// for a FIFO with no writer. O_NOFOLLOW also rejects a swapped-in final symlink.
++// The caller always fstats this actual descriptor before reading any bytes.
++func openCheckpointFile(path string) (*os.File, error) {
++	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
++	if err != nil {
++		return nil, &os.PathError{Op: "open", Path: path, Err: err}
++	}
++	return os.NewFile(uintptr(fd), path), nil
++}
+diff --git a/internal/backend/openagent_checkpoint_review_test.go b/internal/backend/openagent_checkpoint_review_test.go
+new file mode 100644
+index 0000000..7cf7ce1
+--- /dev/null
++++ b/internal/backend/openagent_checkpoint_review_test.go
+@@ -0,0 +1,73 @@
++package backend
++
++import (
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++)
++
++func TestOpenAgentRollbackDoesNotOverwriteUnmodifiedExternalChanges(t *testing.T) {
++	for _, reason := range []string{"hash-conflict", "cancelled-before-write"} {
++		t.Run(reason, func(t *testing.T) {
++			path := filepath.Join(t.TempDir(), "file")
++			// B was backed up, then an external writer published C. No rewind write
++			// succeeded before the second hash/cancellation check failed.
++			backups := map[string][]byte{path: []byte("B")}
++			if err := os.WriteFile(path, []byte("C"), 0600); err != nil {
++				t.Fatal(err)
++			}
++			if err := rollbackCheckpointFiles(backups, nil, nil); err != nil {
++				t.Fatal(err)
++			}
++			data, err := os.ReadFile(path)
++			if err != nil || string(data) != "C" {
++				t.Fatalf("rollback before first write destroyed external C: %q %v", data, err)
++			}
++		})
++	}
++}
++
++func TestOpenAgentRollbackOnlyTouchesSuccessfullyModifiedPaths(t *testing.T) {
++	root := t.TempDir()
++	changed := filepath.Join(root, "changed")
++	external := filepath.Join(root, "external")
++	created := filepath.Join(root, "created-by-other")
++	for path, data := range map[string]string{changed: "rewind", external: "C", created: "external-created"} {
++		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
++			t.Fatal(err)
++		}
++	}
++	if err := rollbackCheckpointFiles(map[string][]byte{changed: []byte("B"), external: []byte("B")}, map[string]bool{created: true}, []string{changed}); err != nil {
++		t.Fatal(err)
++	}
++	for path, want := range map[string]string{changed: "B", external: "C", created: "external-created"} {
++		data, err := os.ReadFile(path)
++		if err != nil || string(data) != want {
++			t.Errorf("rollback changed unrelated path %s: %q %v", path, data, err)
++		}
++	}
++}
++
++func TestOpenAgentLegacyUnindexedHeaderWithLateSessionID(t *testing.T) {
++	root := t.TempDir()
++	folder := filepath.Join(root, "checkpoints", "session")
++	if err := os.MkdirAll(folder, 0700); err != nil {
++		t.Fatal(err)
++	}
++	// This valid old record has turn_seq before entries, but session_id after
++	// more than the 64 KiB fast-header budget. JSON field order is not a schema.
++	raw := `{"turn_seq":7,"entries":[{"path":"file","data":"` + strings.Repeat("YWFh", 24<<10) + `"}],"session_id":"session","id":"cp-old","turn_id":"turn"}`
++	if err := os.WriteFile(filepath.Join(folder, "cp-old.json"), []byte(raw), 0600); err != nil {
++		t.Fatal(err)
++	}
++	server := &Server{eventDir: root}
++	rows, err := server.loadCheckpoints("session")
++	if err != nil || len(rows) != 1 || rows[0].Unavailable != "" {
++		t.Fatalf("legacy list failed: %+v %v", rows, err)
++	}
++	record, err := server.loadCheckpoint("session", 7)
++	if err != nil || len(record.Entries) != 1 || len(record.Entries[0].Data) != 72<<10 {
++		t.Fatalf("listed legacy turn became inaccessible: %v", err)
++	}
++}
+diff --git a/internal/backend/openagent_checkpoint_rollback.go b/internal/backend/openagent_checkpoint_rollback.go
+new file mode 100644
+index 0000000..89aa695
+--- /dev/null
++++ b/internal/backend/openagent_checkpoint_rollback.go
+@@ -0,0 +1,73 @@
++package backend
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"os"
++	"path/filepath"
++)
++
++// Never open the destination for writing: even after a successful hash an
++// external writer may replace it with a FIFO. Write a private regular temp file
++// then atomically publish it. A failed publication has not modified the target.
++func writeCheckpointReplacement(ctx context.Context, path string, data []byte, mode os.FileMode) error {
++	if err := ctx.Err(); err != nil {
++		return err
++	}
++	if info, err := os.Lstat(path); err == nil {
++		if !info.Mode().IsRegular() {
++			return errors.New("checkpoint destination is not a regular file")
++		}
++	} else if !errors.Is(err, os.ErrNotExist) {
++		return err
++	}
++	file, err := os.CreateTemp(filepath.Dir(path), ".checkpoint-restore-*.tmp")
++	if err != nil {
++		return err
++	}
++	name := file.Name()
++	defer func() { _ = file.Close(); _ = os.Remove(name) }()
++	if err = file.Chmod(mode.Perm()); err != nil {
++		return err
++	}
++	if _, err = file.Write(data); err != nil {
++		return err
++	}
++	if err = file.Close(); err != nil {
++		return err
++	}
++	if err = ctx.Err(); err != nil {
++		return err
++	}
++	return os.Rename(name, path)
++}
++
++// Only a successful mutation belongs to this transaction. In particular, a
++// conflict/cancellation before its first write must not restore stale backups
++// over another writer's data, or remove files created by someone else.
++func rollbackCheckpointFiles(backups map[string][]byte, missing map[string]bool, modified []string) error {
++	var failures []error
++	for i := len(modified) - 1; i >= 0; i-- {
++		path := modified[i]
++		var err error
++		if data, ok := backups[path]; ok {
++			err = writeCheckpointReplacement(context.Background(), path, data, 0600)
++		} else if missing[path] {
++			info, statErr := os.Lstat(path)
++			switch {
++			case errors.Is(statErr, os.ErrNotExist):
++			case statErr != nil:
++				err = statErr
++			case !info.Mode().IsRegular():
++				err = errors.New("checkpoint rollback destination is not a regular file")
++			default:
++				err = os.Remove(path)
++			}
++		}
++		if err != nil {
++			failures = append(failures, fmt.Errorf("rollback %s: %w", path, err))
++		}
++	}
++	return errors.Join(failures...)
++}

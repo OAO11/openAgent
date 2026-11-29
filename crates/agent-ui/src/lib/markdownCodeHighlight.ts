@@ -105,8 +105,28 @@ function themeName(theme: HighlightOptions["themes"][number]): string {
 
 function exactKey(options: HighlightOptions): string {
   const { code, language, themes } = options;
-  const tail = code.length > 100 ? code.slice(-100) : "";
-  return `${language}:${themeName(themes[0])}:${themeName(themes[1])}:${code.length}:${code.slice(0, 100)}:${tail}`;
+  // Full text identity, with unambiguous field boundaries. Prefix/suffix/length
+  // fingerprints collide for same-sized sibling blocks with different middles.
+  return JSON.stringify([language, themeName(themes[0]), themeName(themes[1]), code]);
+}
+
+// @streamdown/code 1.1.1 also uses a lossy head/tail cache internally. Even a
+// correct wrapper key cannot trust its returned tokens. On that rare collision
+// show the requested text without syntax colors instead of corrupting the code.
+// No retry: the upstream cache would return the same wrong tokens indefinitely.
+function verifyHighlightText(result: HighlightResult, code: string): HighlightResult {
+  const text = result.tokens.map((line) => line.map((token) => token.content).join("")).join("\n");
+  const normalized = code.replace(/\r\n?/g, "\n");
+  if (text === normalized) return result;
+  let offset = 0;
+  return {
+    ...result,
+    tokens: normalized.split("\n").map((content) => {
+      const token = { content, offset };
+      offset += content.length + 1;
+      return [token];
+    }),
+  };
 }
 
 // A growing block's identity: language + themes + its FIRST LINE. The first
@@ -219,7 +239,8 @@ export function createThrottledCodePlugin(
     entry.lastCode = options.code;
     const key = exactKey(options);
     enqueue((done) => {
-      const deliver = (result: HighlightResult) => {
+      const deliver = (upstream: HighlightResult) => {
+        const result = verifyHighlightText(upstream, options.code);
         entry.lastResult = result;
         lruSet(exactCache, key, result, EXACT_CACHE_LIMIT);
         callback?.(result);

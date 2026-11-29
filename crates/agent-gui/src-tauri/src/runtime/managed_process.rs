@@ -13,10 +13,13 @@ use tauri::Emitter;
 
 use crate::runtime::managed_process_journal as journal;
 use crate::runtime::platform::{expand_tilde_path, strip_windows_verbatim_prefix};
+#[cfg(all(test, unix))]
+use crate::runtime::process::signal_process_tree_by_pid;
 use crate::runtime::process::{
-    kill_child_process_tree_best_effort, probe_process_start_time, process_start_time_ms,
-    signal_process_tree_by_pid, terminate_child_process_tree, terminate_process_tree_by_pid,
-    ProcessProbe,
+    child_process_identity, kill_child_process_tree_best_effort, match_identity,
+    probe_process_identity, probe_process_start_time, process_start_time_ms,
+    signal_child_process_tree, terminate_child_process_tree, terminate_process_tree_with_identity,
+    IdentityMatch, ProcessIdentity, ProcessProbe, TreeTermination,
 };
 use crate::runtime::sandbox::{SandboxOptions, SandboxSpec};
 use crate::runtime::shell_runner::spawn_platform_shell_command;
@@ -104,6 +107,7 @@ struct ManagedProcessEntry {
     pid: u32,
     log_path: PathBuf,
     started_at: u128,
+    identity: Option<ProcessIdentity>,
     finished_at: Option<u128>,
     exit_code: Option<i32>,
     isolated: bool,
@@ -122,6 +126,10 @@ pub struct ManagedProcessRecord {
     pub pid: u32,
     pub log_path: String,
     pub started_at: u128,
+    /// OS creation identity, persisted in payload_json without a DB migration.
+    /// Older rows only have wall-clock started_at; that is NOT kill authority.
+    #[serde(default)]
+    pub identity: Option<ProcessIdentity>,
     pub finished_at: Option<u128>,
     pub exit_code: Option<i32>,
     pub running: bool,
@@ -330,7 +338,9 @@ enum RecordProbe {
 fn probe_record(pid: u32, started_at: u128) -> RecordProbe {
     match probe_process_start_time(pid) {
         ProcessProbe::Alive { started_at_ms } => {
-            if (started_at_ms - started_at as i64).abs() <= START_TIME_TOLERANCE_MS {
+            if started_at_ms >= 0
+                && (started_at_ms as u128).abs_diff(started_at) <= START_TIME_TOLERANCE_MS as u128
+            {
                 RecordProbe::AliveMatching
             } else {
                 RecordProbe::Gone
@@ -338,6 +348,23 @@ fn probe_record(pid: u32, started_at: u128) -> RecordProbe {
         }
         ProcessProbe::Dead => RecordProbe::Gone,
         ProcessProbe::Unknown => RecordProbe::Unknown,
+    }
+}
+
+/// Non-destructive display/reconciliation probe. Legacy wall-clock records
+/// may still be shown, but cannot be used to authorize termination.
+fn probe_entry_identity(
+    pid: u32,
+    started_at: u128,
+    identity: Option<ProcessIdentity>,
+) -> RecordProbe {
+    if identity.is_none() {
+        return probe_record(pid, started_at);
+    }
+    match match_identity(identity, probe_process_identity(pid)) {
+        IdentityMatch::Matching => RecordProbe::AliveMatching,
+        IdentityMatch::Gone => RecordProbe::Gone,
+        IdentityMatch::Unknown => RecordProbe::Unknown,
     }
 }
 
@@ -359,10 +386,10 @@ fn refresh_entry(entry: &mut ManagedProcessEntry) -> Result<bool, String> {
         };
         entry.exit_code = Some(status.code().unwrap_or(-1));
         entry.finished_at = Some(now_ms());
-        entry.child = None;
         if !entry.isolated {
-            signal_process_tree_by_pid(entry.pid, true);
+            signal_child_process_tree(child, true);
         }
+        entry.child = None;
         return Ok(true);
     }
     if !entry.restored {
@@ -375,7 +402,7 @@ fn refresh_entry(entry: &mut ManagedProcessEntry) -> Result<bool, String> {
         return Ok(false);
     }
     entry.last_probe_at = now;
-    match probe_record(entry.pid, entry.started_at) {
+    match probe_entry_identity(entry.pid, entry.started_at, entry.identity) {
         // Transient probe failure: keep the entry and retry next interval.
         RecordProbe::AliveMatching | RecordProbe::Unknown => Ok(false),
         RecordProbe::Gone => {
@@ -407,6 +434,7 @@ fn to_record(entry: &ManagedProcessEntry) -> ManagedProcessRecord {
         pid: entry.pid,
         log_path: entry.log_path.display().to_string(),
         started_at: entry.started_at,
+        identity: entry.identity,
         finished_at: entry.finished_at,
         exit_code: entry.exit_code,
         running: entry_running(entry),
@@ -425,6 +453,7 @@ fn entry_from_record(record: ManagedProcessRecord) -> ManagedProcessEntry {
         pid: record.pid,
         log_path: PathBuf::from(record.log_path),
         started_at: record.started_at,
+        identity: record.identity,
         finished_at: None,
         exit_code: None,
         isolated: record.isolated,
@@ -605,6 +634,7 @@ impl ManagedProcessRegistry {
             pid,
             log_path,
             started_at: now_ms(),
+            identity: child_process_identity(&child),
             finished_at: None,
             exit_code: None,
             isolated,
@@ -641,12 +671,24 @@ impl ManagedProcessRegistry {
     }
 
     pub fn stop(&self, id: String) -> Result<ManagedProcessStopResponse, String> {
+        self.stop_with(id, terminate_process_tree_with_identity)
+    }
+
+    fn stop_with(
+        &self,
+        id: String,
+        terminate: impl FnOnce(
+            u32,
+            Option<ProcessIdentity>,
+            Duration,
+        ) -> std::io::Result<TreeTermination>,
+    ) -> Result<ManagedProcessStopResponse, String> {
         let id = id.trim().to_string();
         if id.is_empty() {
             return Err("process_id is required".to_string());
         }
         self.sync()?;
-        let (stopped, record) = {
+        let (stopped, changed, record) = {
             let mut processes = self.lock_processes()?;
             let Some(entry) = processes.get_mut(&id) else {
                 return Ok(ManagedProcessStopResponse {
@@ -655,28 +697,36 @@ impl ManagedProcessRegistry {
                 });
             };
             if entry.finished_at.is_some() {
-                (false, to_record(entry))
+                (false, false, to_record(entry))
             } else {
-                if let Some(child) = entry.child.as_mut() {
+                let stopped = if let Some(child) = entry.child.as_mut() {
                     let status =
                         terminate_child_process_tree(child, Duration::from_millis(STOP_GRACE_MS))
                             .map_err(|err| format!("Failed to stop process: {err}"))?;
                     entry.exit_code = Some(status.code().unwrap_or(-1));
+                    // Retain the Child's Windows handle through the sweep.
+                    signal_child_process_tree(child, true);
                     entry.child = None;
-                    // The graceful path returns as soon as the leader dies;
-                    // sweep the group so a member that traps TERM (a dev
-                    // server behind a shell) cannot outlive its stop.
-                    signal_process_tree_by_pid(entry.pid, true);
+                    true
                 } else {
-                    // Restored entry: no handle, terminate the group by pid.
-                    terminate_process_tree_by_pid(entry.pid, Duration::from_millis(STOP_GRACE_MS));
+                    // ALWAYS acquire a fresh identity-checked target. sync's
+                    // 15s display cache (including Unknown) is not authority.
+                    let outcome = terminate(
+                        entry.pid,
+                        entry.identity,
+                        Duration::from_millis(STOP_GRACE_MS),
+                    )
+                    .map_err(|err| format!("Failed to stop process: {err}"))?;
                     entry.exit_code = None;
-                }
+                    outcome == TreeTermination::Terminated
+                };
                 entry.finished_at = Some(now_ms());
-                (true, to_record(entry))
+                (stopped, true, to_record(entry))
             }
         };
-        if stopped {
+        // Gone/reused also changes the panel/journal, but stopped=false tells
+        // callers that we did not signal somebody else's process.
+        if changed {
             self.delete_journal_rows(std::slice::from_ref(&id));
             self.bump_and_notify();
         }
@@ -845,6 +895,18 @@ impl ManagedProcessRegistry {
     }
 
     fn startup_reconcile(&self) -> Result<(), String> {
+        self.startup_reconcile_with(probe_entry_identity, terminate_process_tree_with_identity)
+    }
+
+    fn startup_reconcile_with(
+        &self,
+        mut probe: impl FnMut(u32, u128, Option<ProcessIdentity>) -> RecordProbe,
+        mut terminate: impl FnMut(
+            u32,
+            Option<ProcessIdentity>,
+            Duration,
+        ) -> std::io::Result<TreeTermination>,
+    ) -> Result<(), String> {
         let rows = {
             let guard = self
                 .journal
@@ -873,14 +935,21 @@ impl ManagedProcessRegistry {
                 continue;
             }
             let record = row.record;
-            match probe_record(record.pid, record.started_at) {
+            match probe(record.pid, record.started_at, record.identity) {
                 // Probe hiccup: neither kill nor restore nor forget; the row
                 // is reconsidered on the next launch.
                 RecordProbe::Unknown => {}
                 RecordProbe::AliveMatching if record.isolated => restored.push(record),
                 RecordProbe::AliveMatching => {
-                    terminate_process_tree_by_pid(record.pid, Duration::from_millis(STOP_GRACE_MS));
-                    drop_ids.push(record.id);
+                    match terminate(
+                        record.pid,
+                        record.identity,
+                        Duration::from_millis(STOP_GRACE_MS),
+                    ) {
+                        Ok(_) => drop_ids.push(record.id),
+                        // Fail closed, retaining the row for a later retry.
+                        Err(error) => eprintln!("managed process residue not reaped: {error}"),
+                    }
                 }
                 RecordProbe::Gone => drop_ids.push(record.id),
             }
@@ -927,19 +996,48 @@ impl ManagedProcessRegistry {
     /// one TERM broadcast, a single bounded grace window, then a KILL sweep.
     /// Isolated processes and their journal rows are left untouched.
     pub fn shutdown_cleanup(&self) {
+        self.shutdown_cleanup_with(terminate_process_tree_with_identity);
+    }
+
+    fn shutdown_cleanup_with(
+        &self,
+        mut terminate: impl FnMut(
+            u32,
+            Option<ProcessIdentity>,
+            Duration,
+        ) -> std::io::Result<TreeTermination>,
+    ) {
         let Ok(mut processes) = self.processes.lock() else {
             return;
         };
-        let _ = refresh_all_locked(&mut processes);
+        let mut finished = refresh_all_locked(&mut processes).unwrap_or_default();
+        // Restored entries never enter the Child-only broadcast/sweep below.
+        // Unknown/errors leave both the entry and journal intact.
+        for entry in processes
+            .values_mut()
+            .filter(|e| !e.isolated && entry_running(e) && e.child.is_none())
+        {
+            match terminate(
+                entry.pid,
+                entry.identity,
+                Duration::from_millis(SHUTDOWN_GRACE_MS),
+            ) {
+                Ok(_) => {
+                    entry.finished_at = Some(now_ms());
+                    finished.push(entry.id.clone());
+                }
+                Err(error) => eprintln!("managed process shutdown identity check failed: {error}"),
+            }
+        }
         let targets: Vec<String> = processes
             .values()
-            .filter(|entry| !entry.isolated && entry_running(entry))
+            .filter(|entry| !entry.isolated && entry_running(entry) && entry.child.is_some())
             .map(|entry| entry.id.clone())
             .collect();
         if !targets.is_empty() {
             for id in &targets {
-                if let Some(entry) = processes.get(id) {
-                    signal_process_tree_by_pid(entry.pid, false);
+                if let Some(child) = processes.get(id).and_then(|entry| entry.child.as_ref()) {
+                    signal_child_process_tree(child, false);
                 }
             }
             let deadline = Instant::now() + Duration::from_millis(SHUTDOWN_GRACE_MS);
@@ -951,7 +1049,8 @@ impl ManagedProcessRegistry {
                     };
                     if let Some(child) = entry.child.as_mut() {
                         match child.try_wait() {
-                            Ok(Some(_)) => entry.child = None,
+                            // Keep the original handle through the force sweep.
+                            Ok(Some(_)) => {}
                             _ => all_exited = false,
                         }
                     }
@@ -965,8 +1064,8 @@ impl ManagedProcessRegistry {
                 let Some(entry) = processes.get_mut(id) else {
                     continue;
                 };
-                signal_process_tree_by_pid(entry.pid, true);
                 if let Some(child) = entry.child.as_mut() {
+                    signal_child_process_tree(child, true);
                     let _ = child.kill();
                     let _ = child.wait();
                     entry.child = None;
@@ -974,477 +1073,14 @@ impl ManagedProcessRegistry {
                 entry.finished_at = Some(now_ms());
             }
         }
+        finished.extend(targets);
         drop(processes);
-        self.with_journal(|conn| {
-            if let Err(error) =
-                journal::delete_non_isolated_rows(conn, self.owner_pid, self.owner_started_at)
-            {
-                eprintln!("{error}");
-            }
-        });
+        // Do not blanket-delete non-isolated rows: an unverified restored
+        // process was deliberately left alone and must remain retryable.
+        self.delete_journal_rows(&finished);
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[cfg(unix)]
-    fn process_exists(pid: u32) -> bool {
-        std::process::Command::new("kill")
-            .arg("-0")
-            .arg(pid.to_string())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|status| status.success())
-            .unwrap_or(false)
-    }
-
-    /// `kill -0` treats zombies as alive. The crash-simulation test leaks
-    /// its registry (`mem::forget`), so killed children are never reaped by
-    /// their parent (this test process) and would read as alive forever —
-    /// check the process state instead. Real crashes reparent children to
-    /// init, which reaps them.
-    #[cfg(unix)]
-    fn process_alive(pid: u32) -> bool {
-        let output = std::process::Command::new("ps")
-            .arg("-p")
-            .arg(pid.to_string())
-            .arg("-o")
-            .arg("state=")
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output();
-        match output {
-            Ok(output) if output.status.success() => {
-                let state = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                !state.is_empty() && !state.starts_with('Z')
-            }
-            _ => false,
-        }
-    }
-
-    /// True while ANY member of the process group is alive, even after the
-    /// leader exited.
-    #[cfg(unix)]
-    fn process_group_exists(pgid: u32) -> bool {
-        std::process::Command::new("kill")
-            .arg("-0")
-            .arg("--")
-            .arg(format!("-{pgid}"))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|status| status.success())
-            .unwrap_or(false)
-    }
-
-    #[cfg(unix)]
-    fn wait_until(mut check: impl FnMut() -> bool) -> bool {
-        for _ in 0..100 {
-            if check() {
-                return true;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        false
-    }
-
-    fn temp_workdir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "liveagent-managed-process-{tag}-{}-{}",
-            std::process::id(),
-            now_ms()
-        ));
-        fs::create_dir_all(&dir).expect("temp dir should be created");
-        dir
-    }
-
-    fn wait_for_log_content(
-        registry: &ManagedProcessRegistry,
-        process_id: &str,
-        expected: &str,
-    ) -> ManagedProcessLogResponse {
-        let mut last_log = registry
-            .read_log(process_id.to_string(), Some(1024))
-            .expect("log should be readable");
-        for _ in 0..150 {
-            if last_log.content.contains(expected) {
-                return last_log;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-            last_log = registry
-                .read_log(process_id.to_string(), Some(1024))
-                .expect("log should be readable");
-        }
-        last_log
-    }
-
-    #[test]
-    fn managed_process_echo_is_visible_while_running() {
-        let temp_dir = temp_workdir("echo-flush");
-        let registry = ManagedProcessRegistry::default();
-        let started = registry
-            .start(
-                temp_dir.display().to_string(),
-                "echo liveagent-managed-process-ready; sleep 30".to_string(),
-                None,
-                Some("flush test".to_string()),
-                false,
-                None,
-            )
-            .expect("process should start");
-        let process_id = started.process.id.clone();
-        let log = wait_for_log_content(&registry, &process_id, "liveagent-managed-process-ready");
-        let status = registry
-            .status(Some(process_id.clone()))
-            .expect("status should work");
-        assert!(
-            log.content.contains("liveagent-managed-process-ready"),
-            "periodic/early echo must appear in the log before the process exits; \
-             running={} exit={:?} shell={} pid={} content={:?}",
-            status.processes[0].running,
-            status.processes[0].exit_code,
-            started.process.shell,
-            started.process.pid,
-            log.content
-        );
-        assert!(
-            status.processes[0].running,
-            "echo should be visible while the managed process is still running"
-        );
-        let waited = registry
-            .wait(process_id.clone(), Some(0), Some(5_000), Some(4096))
-            .expect("wait should work");
-        assert!(waited.content.contains("liveagent-managed-process-ready"));
-        assert!(!waited.timed_out);
-        assert!(waited.cursor > 0);
-
-        let _ = registry.stop(process_id);
-        let _ = fs::remove_dir_all(&temp_dir);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn managed_process_runs_logs_and_stops() {
-        let temp_dir = temp_workdir("basic");
-
-        let registry = ManagedProcessRegistry::default();
-        let started = registry
-            .start(
-                temp_dir.display().to_string(),
-                "printf 'ready\\n'; sleep 30".to_string(),
-                None,
-                Some("test process".to_string()),
-                false,
-                None,
-            )
-            .expect("process should start");
-        let process_id = started.process.id.clone();
-
-        let status = registry
-            .status(Some(process_id.clone()))
-            .expect("status should work");
-        assert_eq!(status.processes.len(), 1);
-        assert!(status.processes[0].running);
-        assert!(!status.processes[0].isolated);
-
-        let log = wait_for_log_content(&registry, &process_id, "ready");
-        assert!(log.content.contains("ready"));
-
-        let stopped = registry
-            .stop(process_id.clone())
-            .expect("process should stop");
-        assert!(stopped.stopped);
-        assert!(!stopped.process.expect("record should exist").running);
-
-        let status = registry
-            .status(Some(process_id))
-            .expect("status after stop should work");
-        assert_eq!(status.processes.len(), 1);
-        assert!(!status.processes[0].running);
-
-        let _ = fs::remove_dir_all(&temp_dir);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn managed_process_registry_drop_stops_running_children() {
-        let temp_dir = temp_workdir("drop");
-
-        let pid = {
-            let registry = ManagedProcessRegistry::default();
-            let started = registry
-                .start(
-                    temp_dir.display().to_string(),
-                    "sleep 30".to_string(),
-                    None,
-                    Some("drop test process".to_string()),
-                    false,
-                    None,
-                )
-                .expect("process should start");
-            let pid = started.process.pid;
-            assert!(process_exists(pid));
-            pid
-        };
-
-        assert!(wait_until(|| !process_exists(pid)));
-
-        let _ = fs::remove_dir_all(&temp_dir);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn stop_kills_backgrounded_group_members() {
-        let temp_dir = temp_workdir("group-stop");
-
-        let registry = ManagedProcessRegistry::default();
-        let started = registry
-            .start(
-                temp_dir.display().to_string(),
-                "sleep 40 & sleep 40".to_string(),
-                None,
-                None,
-                false,
-                None,
-            )
-            .expect("process should start");
-        let pid = started.process.pid;
-        assert!(process_group_exists(pid));
-
-        let stopped = registry
-            .stop(started.process.id.clone())
-            .expect("stop should work");
-        assert!(stopped.stopped);
-        assert!(
-            wait_until(|| !process_group_exists(pid)),
-            "background group member survived stop"
-        );
-
-        let _ = fs::remove_dir_all(&temp_dir);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn stop_kills_term_trapping_group_members() {
-        let temp_dir = temp_workdir("term-trap");
-
-        let registry = ManagedProcessRegistry::default();
-        let started = registry
-            .start(
-                temp_dir.display().to_string(),
-                // The backgrounded member ignores TERM while the foreground
-                // leader dies to it quickly, exercising the graceful-return
-                // stop path that must still sweep the group.
-                "sh -c 'trap \"\" TERM; sleep 40' & sleep 40".to_string(),
-                None,
-                None,
-                false,
-                None,
-            )
-            .expect("process should start");
-        let pid = started.process.pid;
-        assert!(process_group_exists(pid));
-
-        let stopped = registry
-            .stop(started.process.id.clone())
-            .expect("stop should work");
-        assert!(stopped.stopped);
-        assert!(
-            wait_until(|| !process_group_exists(pid)),
-            "TERM-trapping group member survived stop"
-        );
-
-        let _ = fs::remove_dir_all(&temp_dir);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn leader_exit_sweeps_stray_group_members() {
-        let temp_dir = temp_workdir("group-sweep");
-
-        let registry = ManagedProcessRegistry::default();
-        let started = registry
-            .start(
-                temp_dir.display().to_string(),
-                // Shell leader exits immediately; the backgrounded sleep
-                // stays behind in the same process group.
-                "sleep 40 & true".to_string(),
-                None,
-                None,
-                false,
-                None,
-            )
-            .expect("process should start");
-        let pid = started.process.pid;
-
-        assert!(wait_until(|| {
-            let status = registry.status(None).expect("status should work");
-            !status.processes[0].running
-        }));
-        assert!(
-            wait_until(|| !process_group_exists(pid)),
-            "stray group member survived leader exit"
-        );
-
-        let _ = fs::remove_dir_all(&temp_dir);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn shutdown_cleanup_kills_non_isolated_and_spares_isolated() {
-        let temp_dir = temp_workdir("shutdown");
-
-        let registry = ManagedProcessRegistry::default();
-        let plain = registry
-            .start(
-                temp_dir.display().to_string(),
-                "sleep 40".to_string(),
-                None,
-                None,
-                false,
-                None,
-            )
-            .expect("plain process should start");
-        let isolated = registry
-            .start(
-                temp_dir.display().to_string(),
-                "sleep 40".to_string(),
-                None,
-                None,
-                true,
-                None,
-            )
-            .expect("isolated process should start");
-
-        registry.shutdown_cleanup();
-
-        assert!(wait_until(|| !process_exists(plain.process.pid)));
-        assert!(process_exists(isolated.process.pid));
-
-        // Clean up the intentionally surviving isolated process.
-        signal_process_tree_by_pid(isolated.process.pid, true);
-        let _ = fs::remove_dir_all(&temp_dir);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn crash_residue_is_reaped_and_isolated_processes_are_restored() {
-        let temp_dir = temp_workdir("reconcile");
-        let db_path = temp_dir.join("journal.sqlite");
-
-        let open_conn = || Connection::open(&db_path).expect("journal db should open");
-
-        // Simulate a crashed previous run: start both flavors, then leak the
-        // registry so neither Drop nor shutdown cleanup runs.
-        let (plain_pid, isolated_id, isolated_pid) = {
-            let registry = ManagedProcessRegistry::with_journal_conn(open_conn());
-            let plain = registry
-                .start(
-                    temp_dir.display().to_string(),
-                    "sleep 40".to_string(),
-                    None,
-                    None,
-                    false,
-                    None,
-                )
-                .expect("plain process should start");
-            let isolated = registry
-                .start(
-                    temp_dir.display().to_string(),
-                    "sleep 40".to_string(),
-                    None,
-                    Some("isolated service".to_string()),
-                    true,
-                    None,
-                )
-                .expect("isolated process should start");
-            let ids = (
-                plain.process.pid,
-                isolated.process.id.clone(),
-                isolated.process.pid,
-            );
-            std::mem::forget(registry);
-            ids
-        };
-        assert!(process_alive(plain_pid));
-        assert!(process_alive(isolated_pid));
-
-        // Next launch.
-        let registry = ManagedProcessRegistry::with_journal_conn(open_conn());
-        registry.startup_reconcile().expect("reconcile should work");
-
-        assert!(
-            wait_until(|| !process_alive(plain_pid)),
-            "crash residue survived reconcile"
-        );
-        assert!(process_alive(isolated_pid), "isolated process was killed");
-
-        let snapshot = registry.snapshot().expect("snapshot should work");
-        assert_eq!(snapshot.processes.len(), 1);
-        let record = &snapshot.processes[0];
-        assert_eq!(record.id, isolated_id);
-        assert!(record.running && record.isolated && record.restored);
-
-        // The restored entry is manageable without a Child handle.
-        let stopped = registry
-            .stop(isolated_id)
-            .expect("restored process should stop");
-        assert!(stopped.stopped);
-        assert!(wait_until(|| !process_alive(isolated_pid)));
-
-        // Journal must be empty afterwards.
-        let conn = open_conn();
-        let rows = journal::read_rows(&conn).expect("rows should read");
-        assert!(rows.is_empty());
-
-        let _ = fs::remove_dir_all(&temp_dir);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn clear_drops_finished_records_only() {
-        let temp_dir = temp_workdir("clear");
-
-        let registry = ManagedProcessRegistry::default();
-        let finished = registry
-            .start(
-                temp_dir.display().to_string(),
-                "true".to_string(),
-                None,
-                None,
-                false,
-                None,
-            )
-            .expect("short process should start");
-        let running = registry
-            .start(
-                temp_dir.display().to_string(),
-                "sleep 40".to_string(),
-                None,
-                None,
-                false,
-                None,
-            )
-            .expect("long process should start");
-
-        assert!(wait_until(|| {
-            registry
-                .status(Some(finished.process.id.clone()))
-                .is_ok_and(|status| !status.processes[0].running)
-        }));
-
-        assert!(registry.clear(Some(running.process.id.clone())).is_err());
-
-        let snapshot = registry.clear(None).expect("clear should work");
-        assert_eq!(snapshot.processes.len(), 1);
-        assert_eq!(snapshot.processes[0].id, running.process.id);
-
-        let _ = registry.stop(running.process.id);
-        let _ = fs::remove_dir_all(&temp_dir);
-    }
-}
+#[path = "managed_process_tests.rs"]
+mod tests;
