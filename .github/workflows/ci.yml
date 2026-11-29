@@ -41,3 +41,5 @@ jobs:
         run: node --test --test-concurrency=2 crates/agent-gui/test/settings/disabled-provider-resources.test.mjs crates/agent-gui/test/ui/touch-targets.test.mjs crates/agent-gui/test/i18n/no-cjk-ui-literals.test.mjs
       - name: Test live conversation approval changes
         run: node --test --test-concurrency=2 crates/agent-gui/test/chat/live-permission-mode.test.mjs crates/agent-gui/test/chat/kbrain-approval-remember.test.mjs crates/agent-gui/test/chat/permission-modes.test.mjs
+      - name: Test startup window and workbench defaults
+        run: node --test crates/agent-gui/test/startup/openagent-window-defaults.test.mjs

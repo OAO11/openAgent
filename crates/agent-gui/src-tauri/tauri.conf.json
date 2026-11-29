@@ -14,8 +14,8 @@
     "windows": [
       {
         "title": "openAgent",
-        "width": 1159,
-        "height": 857,
+        "width": 1385,
+        "height": 933,
         "minWidth": 480,
         "minHeight": 600,
         "visible": false,

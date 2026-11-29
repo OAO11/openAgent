@@ -6,7 +6,7 @@ export function useApplicationViewState<TResourceProject>() {
   const [projectSettingsProject, setProjectSettingsProject] = useState<TResourceProject | null>(
     null,
   );
-  const [rightDockOpen, setRightDockOpen] = useState(false);
+  const [rightDockOpen, setRightDockOpen] = useState(true);
 
   return {
     activeView,
