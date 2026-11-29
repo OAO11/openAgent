@@ -1,0 +1,628 @@
+diff --git a/internal/ai/anthropic.go b/internal/ai/anthropic.go
+index 2d66872..b90fe38 100644
+--- a/internal/ai/anthropic.go
++++ b/internal/ai/anthropic.go
+@@ -230,6 +230,10 @@ func anthropicXHigh(model string) bool {
+ 	return major >= 5 || (major == 4 && minor >= 7 && strings.Contains(strings.ToLower(model), "opus"))
+ }
+ func anthropicMessages(msgs []Message) ([]any, error) {
++	msgs, err := openAgentImageMessages(msgs)
++	if err != nil {
++		return nil, err
++	}
+ 	out := []any{}
+ 	var results []any
+ 	flush := func() {
+diff --git a/internal/ai/attachments_test.go b/internal/ai/attachments_test.go
+index 92d85aa..b290e73 100644
+--- a/internal/ai/attachments_test.go
++++ b/internal/ai/attachments_test.go
+@@ -22,7 +22,7 @@ func TestAttachmentDataValidatesAndPreservesFiles(t *testing.T) {
+ }
+ 
+ func TestResponsesHTTPPreservesFileAndToolImages(t *testing.T) {
+-	image := ImagePart("png", []byte("png"))
++	image := ImagePart("png", pngFixture(t, 2, 2))
+ 	file := FilePart("application/pdf", "report.pdf", []byte("pdf"))
+ 	call := ToolCall{ID: "call-1", Type: "function"}
+ 	call.Function.Name = "screenshot"
+diff --git a/internal/ai/content.go b/internal/ai/content.go
+index ebf80ca..55d49a4 100644
+--- a/internal/ai/content.go
++++ b/internal/ai/content.go
+@@ -92,6 +92,10 @@ func anthropicContent(m Message) ([]any, error) {
+ }
+ 
+ func chatMessages(messages []Message) ([]Message, error) {
++	messages, err := openAgentImageMessages(messages)
++	if err != nil {
++		return nil, err
++	}
+ 	out := make([]Message, 0, len(messages))
+ 	var toolImages []ContentPart
+ 	flush := func() {
+diff --git a/internal/ai/gemini.go b/internal/ai/gemini.go
+index 18f658c..7da0776 100644
+--- a/internal/ai/gemini.go
++++ b/internal/ai/gemini.go
+@@ -551,6 +551,11 @@ func (c *Gemini) signature(model, id string) string {
+ 
+ func (c *Gemini) do(ctx context.Context, req Request, stream bool) (*http.Response, error) {
+ 	req.Messages = prepareRequestHistory(req.Messages, APIGemini, c.Endpoint(), req.Model)
++	messages, imageErr := openAgentImageMessages(req.Messages)
++	if imageErr != nil {
++		return nil, imageErr
++	}
++	req.Messages = messages
+ 	if err := validateGeminiAttachments(req.Messages); err != nil {
+ 		return nil, err
+ 	}
+diff --git a/internal/ai/openagent_images.go b/internal/ai/openagent_images.go
+new file mode 100644
+index 0000000..cfb002c
+--- /dev/null
++++ b/internal/ai/openagent_images.go
+@@ -0,0 +1,236 @@
++package ai
++
++import (
++	"bytes"
++	"context"
++	"crypto/sha256"
++	"encoding/base64"
++	"encoding/xml"
++	"fmt"
++	"image"
++	"image/png"
++	"net/url"
++	"os"
++	"os/exec"
++	"strings"
++	"sync"
++	"time"
++
++	"github.com/Stack-Cairn/K-brain/internal/process"
++)
++
++const (
++	openAgentImageBytes        = 20 * 1024 * 1024
++	openAgentSVGBytes          = 5 * 1024 * 1024
++	openAgentImageCacheBytes   = 16 * 1024 * 1024
++	openAgentImageCacheEntries = 16
++	openAgentRasterPixels      = 16_000_000
++)
++
++type openAgentCachedImage struct {
++	key  [32]byte
++	part ContentPart
++}
++
++type openAgentImageNormalizer struct {
++	mu     sync.Mutex
++	cache  []openAgentCachedImage
++	bytes  int
++	render func([]byte) ([]byte, error)
++}
++
++var openAgentImages = &openAgentImageNormalizer{render: openAgentRenderSVG}
++
++// Normalize only the outgoing copy. This covers persisted tool results and user
++// attachments on retries/provider switches without changing the original SVG.
++func openAgentImageMessages(messages []Message) ([]Message, error) {
++	out := append([]Message(nil), messages...)
++	for i, m := range out {
++		var parts []ContentPart
++		for j, p := range m.Parts {
++			if p.Type != "image_url" {
++				continue
++			}
++			normalized, err := openAgentImages.normalize(p)
++			if err != nil {
++				return nil, fmt.Errorf("image attachment in %s message %d: %w", m.Role, i+1, err)
++			}
++			if parts == nil {
++				parts = append([]ContentPart(nil), m.Parts...)
++			}
++			normalized.W, normalized.H = 0, 0 // local dimensions must never leak onto the wire
++			parts[j] = normalized
++		}
++		if parts != nil {
++			out[i].Parts = parts
++		}
++	}
++	return out, nil
++}
++
++func (n *openAgentImageNormalizer) normalize(p ContentPart) (ContentPart, error) {
++	if p.ImageURL == nil {
++		return ContentPart{}, fmt.Errorf("image_url is missing")
++	}
++	raw := p.ImageURL.URL
++	if !strings.HasPrefix(raw, "data:") {
++		mime, value, _, err := AttachmentData(p)
++		if err != nil {
++			return ContentPart{}, err
++		}
++		u, _ := url.Parse(value)
++		path := strings.ToLower(u.Path)
++		if strings.EqualFold(mime, "image/svg+xml") || strings.EqualFold(mime, "image/bmp") || strings.EqualFold(mime, "image/x-ms-bmp") || strings.HasSuffix(path, ".svg") || strings.HasSuffix(path, ".svgz") || strings.HasSuffix(path, ".bmp") {
++			return ContentPart{}, fmt.Errorf("remote SVG/BMP image requires conversion; save it locally and read it with Image, or attach a PNG")
++		}
++		return p, nil
++	}
++	if len(raw) > base64.StdEncoding.EncodedLen(openAgentImageBytes)+256 {
++		return ContentPart{}, fmt.Errorf("image exceeds the 20 MiB input limit")
++	}
++	key := sha256.Sum256([]byte(raw))
++	// Serialize conversion and bound retained images. Repeated history and
++	// concurrent turns reuse a result instead of starting more renderer processes.
++	n.mu.Lock()
++	defer n.mu.Unlock()
++	for i, cached := range n.cache {
++		if cached.key == key {
++			copy(n.cache[1:i+1], n.cache[:i])
++			n.cache[0] = cached
++			return openAgentCopyImagePart(p, cached.part), nil
++		}
++	}
++	mime, value, _, err := AttachmentData(p)
++	if err != nil {
++		return ContentPart{}, err
++	}
++	if !strings.HasPrefix(mime, "image/") {
++		return ContentPart{}, fmt.Errorf("image attachment requires an image media type")
++	}
++	data, err := base64.StdEncoding.DecodeString(value)
++	if err != nil {
++		return ContentPart{}, fmt.Errorf("invalid image base64")
++	}
++	var result ContentPart
++	if strings.EqualFold(mime, "image/svg+xml") || openAgentLooksSVG(data) {
++		if len(data) > openAgentSVGBytes {
++			return ContentPart{}, fmt.Errorf("SVG exceeds the 5 MiB input limit")
++		}
++		data, err = n.render(data)
++		if err != nil {
++			return ContentPart{}, err
++		}
++		cfg, format, decodeErr := image.DecodeConfig(bytes.NewReader(data))
++		if decodeErr != nil || format != "png" || cfg.Width > 2000 || cfg.Height > 2000 {
++			return ContentPart{}, fmt.Errorf("SVG renderer returned an invalid PNG")
++		}
++		result = ImagePart("png", data)
++	} else {
++		cfg, format, decodeErr := image.DecodeConfig(bytes.NewReader(data))
++		if decodeErr != nil {
++			return ContentPart{}, fmt.Errorf("invalid image bytes; attach a valid PNG, JPEG, GIF, WebP, SVG or BMP")
++		}
++		switch format {
++		case "png", "jpeg", "gif", "webp":
++			// Preserve original bytes, including animated GIF/WebP. The actual
++			// format determines the MIME, never a possibly incorrect extension.
++			if mime == "image/"+format {
++				result = p
++				result.MimeType, result.W, result.H = mime, cfg.Width, cfg.Height
++			} else {
++				result = ImagePart(format, data)
++			}
++		case "bmp":
++			if int64(cfg.Width)*int64(cfg.Height) > openAgentRasterPixels {
++				return ContentPart{}, fmt.Errorf("BMP image exceeds the 16 megapixel conversion limit")
++			}
++			decoded, _, decodeErr := image.Decode(bytes.NewReader(data))
++			if decodeErr != nil {
++				return ContentPart{}, fmt.Errorf("invalid BMP image")
++			}
++			var output bytes.Buffer
++			if err := png.Encode(&output, scaleToFit(decoded, NormalizeMaxDim, NormalizeMaxDim)); err != nil {
++				return ContentPart{}, fmt.Errorf("unable to convert BMP image")
++			}
++			result = ImagePart("png", output.Bytes())
++		default:
++			return ContentPart{}, fmt.Errorf("unsupported image format; export it as PNG first")
++		}
++	}
++	size := len(result.ImageURL.URL)
++	if size <= openAgentImageCacheBytes {
++		for len(n.cache) > 0 && (len(n.cache) >= openAgentImageCacheEntries || n.bytes+size > openAgentImageCacheBytes) {
++			last := len(n.cache) - 1
++			n.bytes -= len(n.cache[last].part.ImageURL.URL)
++			n.cache[last] = openAgentCachedImage{}
++			n.cache = n.cache[:last]
++		}
++		n.cache = append(n.cache, openAgentCachedImage{})
++		copy(n.cache[1:], n.cache[:len(n.cache)-1])
++		n.cache[0] = openAgentCachedImage{key: key, part: openAgentCopyImagePart(result, result)}
++		n.bytes += size
++	}
++	return openAgentCopyImagePart(p, result), nil
++}
++
++func openAgentCopyImagePart(original, normalized ContentPart) ContentPart {
++	// Do not share a mutable image_url pointer with the cache or caller history.
++	result := original
++	imageURL := *normalized.ImageURL
++	result.ImageURL = &imageURL
++	result.MimeType, result.W, result.H = normalized.MimeType, normalized.W, normalized.H
++	return result
++}
++
++func openAgentLooksSVG(data []byte) bool {
++	decoder := xml.NewDecoder(bytes.NewReader(data))
++	for {
++		token, err := decoder.Token()
++		if err != nil {
++			return false
++		}
++		if start, ok := token.(xml.StartElement); ok {
++			return start.Name.Local == "svg" && (start.Name.Space == "" || start.Name.Space == "http://www.w3.org/2000/svg")
++		}
++	}
++}
++
++type openAgentLimitedBuffer struct {
++	buffer bytes.Buffer
++	limit  int
++}
++
++func (b *openAgentLimitedBuffer) Write(p []byte) (int, error) {
++	if len(p) > b.limit-b.buffer.Len() {
++		return 0, fmt.Errorf("image renderer output exceeds limit")
++	}
++	return b.buffer.Write(p)
++}
++
++func openAgentRenderSVG(data []byte) ([]byte, error) {
++	executable := os.Getenv("OPENAGENT_IMAGE_RENDERER_EXE")
++	if executable == "" {
++		return nil, fmt.Errorf("SVG needs the openAgent desktop image converter; update/restart openAgent or export the image as PNG")
++	}
++	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
++	defer cancel()
++	command := exec.CommandContext(ctx, executable, "--openagent-rasterize-svg")
++	process.Configure(command, false)
++	command.WaitDelay = time.Second
++	command.Stdin = bytes.NewReader(data)
++	output := &openAgentLimitedBuffer{limit: openAgentImageBytes}
++	diagnostic := &openAgentLimitedBuffer{limit: 4096}
++	command.Stdout, command.Stderr = output, diagnostic
++	if err := command.Run(); err != nil {
++		if ctx.Err() != nil {
++			return nil, fmt.Errorf("SVG conversion timed out; export a simpler PNG image")
++		}
++		// Only the renderer's controlled diagnostic is surfaced, never SVG data.
++		message := strings.TrimSpace(diagnostic.buffer.String())
++		if message == "" {
++			message = "desktop converter unavailable; update/restart openAgent or export the image as PNG"
++		}
++		return nil, fmt.Errorf("SVG conversion failed: %s", message)
++	}
++	return output.buffer.Bytes(), nil
++}
+diff --git a/internal/ai/openagent_images_test.go b/internal/ai/openagent_images_test.go
+new file mode 100644
+index 0000000..402e399
+--- /dev/null
++++ b/internal/ai/openagent_images_test.go
+@@ -0,0 +1,306 @@
++package ai
++
++import (
++	"bytes"
++	"encoding/base64"
++	"encoding/json"
++	"fmt"
++	"golang.org/x/image/bmp"
++	"image"
++	"image/gif"
++	"image/jpeg"
++	"io"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"reflect"
++	"strings"
++	"sync"
++	"sync/atomic"
++	"testing"
++)
++
++func TestOpenAgentSVGHistoryNeverSentAsUnsupportedImage(t *testing.T) {
++	image := ImagePart("svg+xml", []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="20" height="10" fill="red"/></svg>`))
++	messages := []Message{
++		{Role: "tool", Name: "Image", ToolCallID: "old-svg-call", Parts: []ContentPart{image}},
++		{Role: "user", Content: "Continue after switching provider"},
++	}
++	original, _ := json.Marshal(messages)
++	input, err := responsesInput(messages)
++	// Without a desktop renderer, fail locally. With one, send actual PNG.
++	if err == nil {
++		encoded, _ := json.Marshal(input)
++		if strings.Contains(string(encoded), "data:image/svg+xml") || !strings.Contains(string(encoded), "data:image/png") {
++			t.Fatal("historic SVG was forwarded unchanged to the provider")
++		}
++	}
++	after, _ := json.Marshal(messages)
++	if string(original) != string(after) {
++		t.Fatal("request serialization mutated saved history")
++	}
++}
++
++func TestOpenAgentSVGHistoryAcrossProviders(t *testing.T) {
++	png := pngFixture(t, 20, 10)
++	svg := []byte(`<?xml version="1.0"?><!-- history --><svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="20" height="10"/></svg>`)
++	checkOpenAgentSVGHistoryAcrossProviders(t, svg, png, func([]byte) ([]byte, error) { return png, nil })
++}
++
++// Exercise the same serializers with both a deterministic unit fixture and the
++// real desktop converter, including a locally supplied saved-session SVG.
++func checkOpenAgentSVGHistoryAcrossProviders(t *testing.T, svg, png []byte, render func([]byte) ([]byte, error)) {
++	t.Helper()
++	var renders atomic.Int32
++	previous := openAgentImages
++	openAgentImages = &openAgentImageNormalizer{render: func(input []byte) ([]byte, error) {
++		renders.Add(1)
++		if !bytes.Equal(input, svg) {
++			t.Error("SVG bytes changed before conversion")
++		}
++		return render(input)
++	}}
++	t.Cleanup(func() { openAgentImages = previous })
++	call := ToolCall{ID: "historic-svg", Type: "function"}
++	call.Function.Name, call.Function.Arguments = "Image", "{}"
++	originalImage := ImagePart("svg+xml", svg)
++	messages := []Message{
++		{Role: "user", Content: "inspect", Parts: []ContentPart{originalImage}},
++		{Role: "assistant", ToolCalls: []ToolCall{call}},
++		{Role: "tool", Name: "Image", ToolCallID: call.ID, Parts: []ContentPart{{Type: "text", Text: "original SVG"}, originalImage}},
++		{Role: "user", Content: "retry using another provider"},
++	}
++	before, _ := json.Marshal(messages)
++	for _, protocol := range []string{"chat", "responses", "codex", "anthropic", "gemini"} {
++		for _, stream := range []bool{false, true} {
++			t.Run(fmt.Sprintf("%s/stream=%v", protocol, stream), func(t *testing.T) {
++				var sent atomic.Int32
++				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++					data, err := io.ReadAll(r.Body)
++					if err != nil {
++						t.Error(err)
++					}
++					body := string(data)
++					if strings.Contains(body, "image/svg+xml") || strings.Count(body, base64.StdEncoding.EncodeToString(png)) != 2 {
++						t.Error("new/historic SVG was not converted into PNG in outgoing request")
++					}
++					if !strings.Contains(body, "retry using another provider") {
++						t.Error("history text was lost")
++					}
++					sent.Add(1)
++					if protocol == "gemini" {
++						payload := `{"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}`
++						if stream {
++							w.Header().Set("Content-Type", "text/event-stream")
++							fmt.Fprintf(w, "data: %s\n\n", payload)
++						} else {
++							io.WriteString(w, payload)
++						}
++					} else {
++						responseProtocol := protocol
++						if protocol == "codex" {
++							responseProtocol = "responses"
++						}
++						contentResponse(w, responseProtocol, stream || protocol == "codex")
++					}
++				}))
++				defer server.Close()
++				var client Client
++				switch protocol {
++				case "gemini":
++					client = NewGemini(server.URL, "fixture-only")
++				case "codex":
++					client = &Responses{OpenAI: NewWithOptions(server.URL, "fixture-only", false, "", codexFixtureHeaders())}
++				default:
++					client = streamClient(protocol, server.URL)
++				}
++				request := Request{Model: "fixture", Messages: messages}
++				var err error
++				if stream {
++					_, _, err = client.Stream(t.Context(), request, nil, nil, nil)
++				} else {
++					_, _, err = client.Complete(t.Context(), request)
++				}
++				if err != nil {
++					t.Fatal(err)
++				}
++				if sent.Load() != 1 {
++					t.Fatalf("requests=%d", sent.Load())
++				}
++				after, _ := json.Marshal(messages)
++				if !bytes.Equal(before, after) {
++					t.Error("saved SVG/session history changed")
++				}
++			})
++		}
++	}
++	if renders.Load() != 1 {
++		t.Fatalf("rendered identical image %d times", renders.Load())
++	}
++}
++
++func TestOpenAgentImageNormalizationFormats(t *testing.T) {
++	png := pngFixture(t, 3, 2)
++	n := &openAgentImageNormalizer{render: func([]byte) ([]byte, error) { return png, nil }}
++	for _, ext := range []string{"png", "jpeg"} { // correct an incorrect MIME using real bytes
++		original := ImagePart(ext, png)
++		got, err := n.normalize(original)
++		if err != nil {
++			t.Fatal(err)
++		}
++		if got.MimeType != "image/png" || got.ImageURL.URL != ImagePart("png", png).ImageURL.URL {
++			t.Fatal("incorrect MIME correction")
++		}
++		got.ImageURL.URL = "changed by caller"
++		again, err := n.normalize(original)
++		if err != nil || again.ImageURL.URL == got.ImageURL.URL {
++			t.Fatal("caller mutated cache")
++		}
++	}
++	var bitmap bytes.Buffer
++	if err := bmp.Encode(&bitmap, image.NewRGBA(image.Rect(0, 0, 3, 2))); err != nil {
++		t.Fatal(err)
++	}
++	got, err := n.normalize(ImagePart("bmp", bitmap.Bytes()))
++	if err != nil || got.MimeType != "image/png" {
++		t.Fatalf("BMP conversion: %v", err)
++	}
++	_, encoded, _, _ := AttachmentData(got)
++	decoded, _ := base64.StdEncoding.DecodeString(encoded)
++	if _, _, err := image.Decode(bytes.NewReader(decoded)); err != nil {
++		t.Fatal("BMP was relabeled without conversion")
++	}
++	for _, part := range []ContentPart{ImagePart("png", []byte("bad image")), imageURLPart("data:image/png;base64,!!!"), imageURLPart("https://example.invalid/file.SVG?download=1")} {
++		if _, err := n.normalize(part); err == nil {
++			t.Error("invalid/unsupported image accepted")
++		}
++	}
++	remote := imageURLPart("https://example.invalid/image.png")
++	if got, err := n.normalize(remote); err != nil || !reflect.DeepEqual(got, remote) {
++		t.Fatal("normal remote image changed")
++	}
++	disguised := ImagePart("png", []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="3" height="2"/>`))
++	if got, err := n.normalize(disguised); err != nil || !strings.HasPrefix(got.ImageURL.URL, "data:image/png;base64,iVBOR") {
++		t.Fatal("SVG mislabeled as PNG was not rendered")
++	}
++}
++
++func TestOpenAgentImageCacheIsBoundedAndDeduplicatesConcurrentTurns(t *testing.T) {
++	var calls atomic.Int32
++	n := &openAgentImageNormalizer{render: func([]byte) ([]byte, error) { calls.Add(1); return pngFixture(t, 2, 2), nil }}
++	p := ImagePart("svg+xml", []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"/>`))
++	var group sync.WaitGroup
++	for range 12 {
++		group.Go(func() {
++			if _, err := n.normalize(p); err != nil {
++				t.Error(err)
++			}
++		})
++	}
++	group.Wait()
++	if calls.Load() != 1 {
++		t.Fatalf("duplicate renders: %d", calls.Load())
++	}
++	for i := 0; i < openAgentImageCacheEntries+4; i++ {
++		p := ImagePart("svg+xml", []byte(fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"><!--%d--></svg>`, i)))
++		if _, err := n.normalize(p); err != nil {
++			t.Fatal(err)
++		}
++	}
++	if len(n.cache) > openAgentImageCacheEntries || n.bytes > openAgentImageCacheBytes {
++		t.Fatal("unbounded image cache")
++	}
++}
++
++func TestOpenAgentInvalidImageNeverReachesProvider(t *testing.T) {
++	var requests atomic.Int32
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { requests.Add(1) }))
++	defer server.Close()
++	for _, client := range []Client{New(server.URL, "fixture"), NewResponses(server.URL, "fixture"), NewAnthropic(server.URL, "fixture"), NewGemini(server.URL, "fixture")} {
++		request := Request{Model: "fixture", Messages: []Message{{Role: "user", Parts: []ContentPart{ImagePart("png", []byte("not an image"))}}}}
++		if _, _, err := client.Complete(t.Context(), request); err == nil {
++			t.Error("invalid image accepted")
++		}
++		if _, _, err := client.Stream(t.Context(), request, nil, nil, nil); err == nil {
++			t.Error("invalid image accepted")
++		}
++	}
++	if requests.Load() != 0 {
++		t.Fatal("invalid image reached provider")
++	}
++}
++
++// Optional executable integration check, also used against the release binary.
++func TestOpenAgentDesktopImageRenderer(t *testing.T) {
++	executable := os.Getenv("OPENAGENT_TEST_IMAGE_RENDERER_EXE")
++	if executable == "" {
++		t.Skip("set OPENAGENT_TEST_IMAGE_RENDERER_EXE to test the desktop converter")
++	}
++	t.Setenv("OPENAGENT_IMAGE_RENDERER_EXE", executable)
++	svg := []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="20" height="10" fill="red"/></svg>`)
++	if path := os.Getenv("OPENAGENT_TEST_SVG_PATH"); path != "" {
++		var err error
++		svg, err = os.ReadFile(path)
++		if err != nil {
++			t.Fatal(err)
++		}
++	}
++	png, err := openAgentRenderSVG(svg)
++	if err != nil {
++		t.Fatal(err)
++	}
++	decoded, format, err := image.Decode(bytes.NewReader(png))
++	if err != nil || format != "png" {
++		t.Fatalf("not a real PNG: %v", err)
++	}
++	if decoded.Bounds().Dx() > 2000 || decoded.Bounds().Dy() > 2000 {
++		t.Fatal("unbounded output dimensions")
++	}
++	if path := os.Getenv("OPENAGENT_TEST_PNG_OUTPUT"); path != "" {
++		if err := os.WriteFile(path, png, 0600); err != nil {
++			t.Fatal(err)
++		}
++	}
++	t.Logf("converted %d SVG bytes into %d PNG bytes (%dx%d)", len(svg), len(png), decoded.Bounds().Dx(), decoded.Bounds().Dy())
++	checkOpenAgentSVGHistoryAcrossProviders(t, svg, png, openAgentRenderSVG)
++	if _, err := openAgentRenderSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><image width="20" height="10" href="file:///private.png"/></svg>`)); err == nil || !strings.Contains(err.Error(), "external") {
++		t.Fatalf("external resource rejection: %v", err)
++	}
++}
++
++func TestOpenAgentRendererOutputLimitCannotBeBypassedByCopy(t *testing.T) {
++	output := &openAgentLimitedBuffer{limit: 16}
++	if _, err := io.Copy(output, strings.NewReader(strings.Repeat("x", 32))); err == nil {
++		t.Fatal("renderer output limit bypassed")
++	}
++	if output.buffer.Len() > 16 {
++		t.Fatal("output retained beyond limit")
++	}
++}
++
++func TestOpenAgentSupportedRasterBytesArePreserved(t *testing.T) {
++	fixture := image.NewRGBA(image.Rect(0, 0, 3, 2))
++	var jpegBytes, gifBytes bytes.Buffer
++	if err := jpeg.Encode(&jpegBytes, fixture, nil); err != nil {
++		t.Fatal(err)
++	}
++	if err := gif.Encode(&gifBytes, fixture, nil); err != nil {
++		t.Fatal(err)
++	}
++	// A complete 1x1 lossless WebP fixture, independently checked by image.Decode.
++	webpBytes, err := base64.StdEncoding.DecodeString("UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=")
++	if err != nil {
++		t.Fatal(err)
++	}
++	if _, format, err := image.Decode(bytes.NewReader(webpBytes)); err != nil || format != "webp" {
++		t.Fatalf("invalid WebP fixture: %v", err)
++	}
++	n := &openAgentImageNormalizer{render: func([]byte) ([]byte, error) { t.Fatal("renderer used for supported raster"); return nil, nil }}
++	for ext, data := range map[string][]byte{"png": pngFixture(t, 3, 2), "jpeg": jpegBytes.Bytes(), "gif": gifBytes.Bytes(), "webp": webpBytes} {
++		p := ImagePart(ext, data)
++		got, err := n.normalize(p)
++		if err != nil || got.ImageURL.URL != p.ImageURL.URL {
++			t.Fatalf("%s changed: %v", ext, err)
++		}
++	}
++}
+diff --git a/internal/ai/responses.go b/internal/ai/responses.go
+index 3fc0141..5d59a93 100644
+--- a/internal/ai/responses.go
++++ b/internal/ai/responses.go
+@@ -127,6 +127,10 @@ func responsesPayload(req Request, stream bool) (map[string]any, error) {
+ }
+ 
+ func responsesInput(msgs []Message) ([]any, error) {
++	msgs, err := openAgentImageMessages(msgs)
++	if err != nil {
++		return nil, err
++	}
+ 	out := make([]any, 0, len(msgs))
+ 	for _, m := range msgs {
+ 		blocks, err := responsesContent(m)

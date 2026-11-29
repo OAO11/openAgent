@@ -172,6 +172,8 @@ impl KBrainBackendManager {
         let storage_id = backend_storage_id(&backend_dir)?;
         let token = uuid::Uuid::new_v4().to_string();
 
+        let image_renderer = std::env::current_exe()
+            .map_err(|_| "Unable to locate the openAgent image renderer".to_string())?;
         let mut command = Command::new(&binary);
         command
             .arg("backend")
@@ -184,6 +186,7 @@ impl KBrainBackendManager {
             .env("LIVEAGENT_HOME", &backend_dir)
             .env("OPENAGENT_DATA_DIR", crate::runtime::data_home::data_root().unwrap_or_else(|| backend_dir.clone()))
             .env("OPENAGENT_BUILTIN_PROMPTS", "1")
+            .env("OPENAGENT_IMAGE_RENDERER_EXE", image_renderer)
             // K-brain cannot discover the IANA system zone on Windows.
             .env(
                 "TZ",

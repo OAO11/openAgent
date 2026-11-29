@@ -127,6 +127,14 @@
     {
       "file": "openagent-live-permissions.patch",
       "sha256": "5ec1cb51e253b617cc6f75a72c0bfb0bd68f805bb1167579797f159720aa4cc0"
+    },
+    {
+      "file": "openagent-image-inputs.patch",
+      "sha256": "2fe1bc69eb7935e04a400367bdb282f2095be34a206ce4fe6ba48de33dd0bf59"
+    },
+    {
+      "file": "openagent-image-budget.patch",
+      "sha256": "01bde107ee6f54ba31e0af4f53f6b9dece7a553a4ed4bd591d773d429f45c02f"
     }
   ]
 }

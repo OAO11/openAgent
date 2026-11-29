@@ -1,0 +1,501 @@
+diff --git a/internal/ai/openagent_images.go b/internal/ai/openagent_images.go
+--- a/internal/ai/openagent_images.go
++++ b/internal/ai/openagent_images.go
+@@ -157,6 +157,10 @@
+ 			return ContentPart{}, fmt.Errorf("unsupported image format; export it as PNG first")
+ 		}
+ 	}
++	result, err = openAgentFitInlineImage(result)
++	if err != nil {
++		return ContentPart{}, err
++	}
+ 	size := len(result.ImageURL.URL)
+ 	if size <= openAgentImageCacheBytes {
+ 		for len(n.cache) > 0 && (len(n.cache) >= openAgentImageCacheEntries || n.bytes+size > openAgentImageCacheBytes) {
+diff --git a/internal/ai/openagent_image_budget.go b/internal/ai/openagent_image_budget.go
+new file mode 100644
+--- /dev/null
++++ b/internal/ai/openagent_image_budget.go
+@@ -0,0 +1,199 @@
++package ai
++
++import (
++	"bytes"
++	"encoding/base64"
++	"encoding/binary"
++	"fmt"
++	"image"
++	"image/jpeg"
++	"image/png"
++
++	"golang.org/x/image/draw"
++)
++
++// Leave room for Base64's 4/3 expansion and the data URL prefix under a 1 MiB
++// gateway limit. This also satisfies gateways that count decoded image bytes.
++// Apply to all provider serializers, including replayed user/tool history.
++const openAgentInlineImageBytes = 750 * 1024
++const openAgentImageDecodePixels = 40_000_000
++
++func openAgentFitInlineImage(part ContentPart) (ContentPart, error) {
++	if len(part.ImageURL.URL) <= base64.StdEncoding.EncodedLen(openAgentInlineImageBytes)+len("data:"+part.MimeType+";base64,") {
++		return part, nil
++	}
++	_, value, inline, err := AttachmentData(part)
++	if err != nil || !inline {
++		return ContentPart{}, fmt.Errorf("unable to inspect inline image size")
++	}
++	data, err := base64.StdEncoding.DecodeString(value)
++	if err != nil {
++		return ContentPart{}, fmt.Errorf("invalid image base64")
++	}
++	if len(data) <= openAgentInlineImageBytes {
++		return part, nil
++	}
++	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
++	if err != nil {
++		return ContentPart{}, fmt.Errorf("invalid image bytes")
++	}
++	if cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > openAgentImageDecodePixels {
++		return ContentPart{}, fmt.Errorf("image exceeds the 40 megapixel compression limit; resize the original image first")
++	}
++	// Never silently discard animation frames. Small animations remain unchanged.
++	if openAgentAnimatedImage(format, data) {
++		return ContentPart{}, fmt.Errorf("animated image exceeds the 750 KiB compatibility limit; attach a still PNG/JPEG or a smaller animation")
++	}
++	decoded, _, err := image.Decode(bytes.NewReader(data))
++	if err != nil {
++		return ContentPart{}, fmt.Errorf("unable to decode oversized image")
++	}
++	opaque := false
++	if v, ok := decoded.(interface{ Opaque() bool }); ok {
++		opaque = v.Opaque()
++	}
++	// Try lossless recompression before changing pixels in a PNG/transparent image.
++	tryPNG := format == "png" || !opaque
++	if tryPNG {
++		if result, ok := openAgentBudgetPNG(part, decoded); ok {
++			return result, nil
++		}
++	}
++	current := openAgentScaleImage(decoded, NormalizeMaxDim, NormalizeMaxDim)
++	for range 32 {
++		if opaque {
++			// Keep dimensions and readable detail before falling back to downscaling.
++			for _, quality := range []int{90, 80, 70} {
++				var encoded bytes.Buffer
++				if err := jpeg.Encode(&encoded, current, &jpeg.Options{Quality: quality}); err != nil {
++					return ContentPart{}, fmt.Errorf("unable to compress image")
++				}
++				if encoded.Len() <= openAgentInlineImageBytes {
++					return openAgentCopyImagePart(part, ImagePart("jpeg", encoded.Bytes())), nil
++				}
++			}
++		} else {
++			if result, ok := openAgentBudgetPNG(part, current); ok {
++				return result, nil
++			}
++		}
++		w, h := current.Bounds().Dx(), current.Bounds().Dy()
++		if w == 1 && h == 1 {
++			break
++		}
++		current = openAgentScaleImage(current, max(1, w*3/4), max(1, h*3/4))
++	}
++	return ContentPart{}, fmt.Errorf("unable to fit image within the 750 KiB compatibility limit; export a smaller PNG/JPEG")
++}
++
++func openAgentBudgetPNG(original ContentPart, im image.Image) (ContentPart, bool) {
++	var encoded bytes.Buffer
++	encoder := png.Encoder{CompressionLevel: png.BestCompression}
++	if err := encoder.Encode(&encoded, im); err == nil && encoded.Len() <= openAgentInlineImageBytes {
++		return openAgentCopyImagePart(original, ImagePart("png", encoded.Bytes())), true
++	}
++	return ContentPart{}, false
++}
++
++func openAgentScaleImage(src image.Image, maxW, maxH int) image.Image {
++	w, h := src.Bounds().Dx(), src.Bounds().Dy()
++	if w <= maxW && h <= maxH {
++		return src
++	}
++	scale := min(float64(maxW)/float64(w), float64(maxH)/float64(h))
++	dst := image.NewNRGBA(image.Rect(0, 0, max(1, int(float64(w)*scale)), max(1, int(float64(h)*scale))))
++	// Src retains transparency; scaleToFit's white background is unsuitable here.
++	draw.ApproxBiLinear.Scale(dst, dst.Bounds(), src, src.Bounds(), draw.Src, nil)
++	return dst
++}
++
++// Parse animation metadata without allocating decoded frames. All callers also
++// validate the image header and decode the selected raster before sending it.
++func openAgentAnimatedImage(format string, data []byte) bool {
++	switch format {
++	case "png":
++		for offset := 8; offset+12 <= len(data); {
++			size := int64(binary.BigEndian.Uint32(data[offset : offset+4]))
++			if size > int64(len(data)-offset-12) {
++				return true
++			}
++			if string(data[offset+4:offset+8]) == "acTL" {
++				return true
++			}
++			offset += int(size) + 12
++		}
++	case "webp":
++		for offset := 12; offset+8 <= len(data); {
++			size := int64(binary.LittleEndian.Uint32(data[offset+4 : offset+8]))
++			if size > int64(len(data)-offset-8) {
++				return true
++			}
++			if string(data[offset:offset+4]) == "ANIM" {
++				return true
++			}
++			offset += int(size+(size&1)) + 8
++		}
++	case "gif":
++		if len(data) < 13 {
++			return true
++		}
++		offset := 13
++		if data[10]&0x80 != 0 {
++			offset += 3 * (1 << ((data[10] & 7) + 1))
++		}
++		frames := 0
++		skipBlocks := func() bool {
++			for offset < len(data) {
++				size := int(data[offset])
++				offset++
++				if size == 0 {
++					return true
++				}
++				if size > len(data)-offset {
++					return false
++				}
++				offset += size
++			}
++			return false
++		}
++		for offset < len(data) {
++			marker := data[offset]
++			offset++
++			switch marker {
++			case 0x3b:
++				return false
++			case 0x21:
++				if offset >= len(data) {
++					return true
++				}
++				offset++
++				if !skipBlocks() {
++					return true
++				}
++			case 0x2c:
++				frames++
++				if frames > 1 {
++					return true
++				}
++				if len(data)-offset < 9 {
++					return true
++				}
++				packed := data[offset+8]
++				offset += 9
++				if packed&0x80 != 0 {
++					offset += 3 * (1 << ((packed & 7) + 1))
++				}
++				if offset >= len(data) {
++					return true
++				}
++				offset++
++				if !skipBlocks() {
++					return true
++				}
++			default:
++				return true
++			}
++		}
++	}
++	return false
++}
+diff --git a/internal/ai/openagent_image_budget_test.go b/internal/ai/openagent_image_budget_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/ai/openagent_image_budget_test.go
+@@ -0,0 +1,278 @@
++package ai
++
++import (
++	"bytes"
++	"encoding/base64"
++	"encoding/json"
++	"fmt"
++	"golang.org/x/image/bmp"
++	"image"
++	"image/color"
++	"image/gif"
++	"image/jpeg"
++	"image/png"
++	"io"
++	"math/rand/v2"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"testing"
++)
++
++func budgetNoisePNG(t *testing.T, transparent bool) []byte {
++	t.Helper()
++	im := image.NewNRGBA(image.Rect(0, 0, 800, 640))
++	random := rand.New(rand.NewPCG(42, 17))
++	for i := 0; i < len(im.Pix); i += 4 {
++		im.Pix[i], im.Pix[i+1], im.Pix[i+2], im.Pix[i+3] = byte(random.Uint32()), byte(random.Uint32()), byte(random.Uint32()), 255
++		if transparent {
++			im.Pix[i+3] = byte(random.Uint32())
++		}
++	}
++	var out bytes.Buffer
++	if err := png.Encode(&out, im); err != nil {
++		t.Fatal(err)
++	}
++	if out.Len() <= 1048576 {
++		t.Fatal("fixture must reproduce a rejected image")
++	}
++	return out.Bytes()
++}
++
++func assertBudgetImage(t *testing.T, part ContentPart) {
++	t.Helper()
++	mime, value, inline, err := AttachmentData(part)
++	if err != nil || !inline {
++		t.Fatalf("inline image: %v", err)
++	}
++	raw, err := base64.StdEncoding.DecodeString(value)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if len(raw) > 750*1024 || len(part.ImageURL.URL) >= 1048576 {
++		t.Fatalf("image still exceeds compatibility budget: raw=%d wire=%d", len(raw), len(part.ImageURL.URL))
++	}
++	decoded, format, err := image.Decode(bytes.NewReader(raw))
++	if err != nil || decoded.Bounds().Empty() || mime != "image/"+format {
++		t.Fatalf("invalid compressed image or MIME: %s %s %v", mime, format, err)
++	}
++}
++
++func TestOpenAgentImageBudgetAllInlineFormats(t *testing.T) {
++	raw := budgetNoisePNG(t, false)
++	decoded, _, _ := image.Decode(bytes.NewReader(raw))
++	var photo bytes.Buffer
++	if err := jpeg.Encode(&photo, decoded, &jpeg.Options{Quality: 100}); err != nil {
++		t.Fatal(err)
++	}
++	var bitmap bytes.Buffer
++	if err := bmp.Encode(&bitmap, decoded); err != nil {
++		t.Fatal(err)
++	}
++	n := &openAgentImageNormalizer{render: func([]byte) ([]byte, error) { return raw, nil }}
++	cases := map[string]ContentPart{
++		"bmp":             ImagePart("bmp", bitmap.Bytes()),
++		"png":             ImagePart("png", raw),
++		"jpeg":            ImagePart("jpeg", photo.Bytes()),
++		"wrong-mime":      ImagePart("jpeg", raw),
++		"svg-output":      ImagePart("svg+xml", []byte(`<svg xmlns="http://www.w3.org/2000/svg"/>`)),
++		"transparent-png": ImagePart("png", budgetNoisePNG(t, true)),
++	}
++	for name, original := range cases {
++		t.Run(name, func(t *testing.T) {
++			before, _ := json.Marshal(original)
++			result, err := n.normalize(original)
++			if err != nil {
++				t.Fatal(err)
++			}
++			assertBudgetImage(t, result)
++			after, _ := json.Marshal(original)
++			if !bytes.Equal(before, after) {
++				t.Fatal("original image was changed")
++			}
++			cached, err := n.normalize(original)
++			if err != nil || cached.ImageURL.URL != result.ImageURL.URL {
++				t.Fatal("cached image changed")
++			}
++			if name == "transparent-png" {
++				_, v, _, _ := AttachmentData(result)
++				b, _ := base64.StdEncoding.DecodeString(v)
++				im, _, _ := image.Decode(bytes.NewReader(b))
++				_, _, _, a := im.At(0, 0).RGBA()
++				if result.MimeType != "image/png" || a == 65535 {
++					t.Fatal("transparency was flattened")
++				}
++			}
++		})
++	}
++}
++
++func TestOpenAgentImageBudgetPreservesSmallAndTextOnly(t *testing.T) {
++	small := ImagePart("png", pngFixture(t, 20, 10))
++	messages := []Message{{Role: "user", Content: "continue without uploading an image"}}
++	before, _ := json.Marshal(messages)
++	result, err := openAgentImageMessages(messages)
++	after, _ := json.Marshal(result)
++	if err != nil || !bytes.Equal(before, after) {
++		t.Fatal("text-only request changed")
++	}
++	normalized, err := openAgentImages.normalize(small)
++	if err != nil || normalized.ImageURL.URL != small.ImageURL.URL {
++		t.Fatal("small image unnecessarily recompressed")
++	}
++}
++
++func TestOpenAgentTextOnlyFollowupCompressesHistoricalImagesAcrossProviders(t *testing.T) {
++	raw := budgetNoisePNG(t, false)
++	previous := openAgentImages
++	openAgentImages = &openAgentImageNormalizer{}
++	t.Cleanup(func() { openAgentImages = previous })
++	call := ToolCall{ID: "old-image", Type: "function"}
++	call.Function.Name, call.Function.Arguments = "Image", "{}"
++	messages := []Message{
++		{Role: "user", Content: "earlier upload", Parts: []ContentPart{ImagePart("png", raw)}},
++		{Role: "assistant", ToolCalls: []ToolCall{call}},
++		{Role: "tool", Name: "Image", ToolCallID: call.ID, Parts: []ContentPart{ImagePart("png", raw)}},
++		{Role: "user", Content: "continue without uploading an image"},
++	}
++	before, _ := json.Marshal(messages)
++	for _, protocol := range []string{"chat", "responses", "codex", "anthropic", "gemini"} {
++		for _, stream := range []bool{false, true} {
++			t.Run(fmt.Sprintf("%s/stream=%v", protocol, stream), func(t *testing.T) {
++				sent := 0
++				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++					body, _ := io.ReadAll(r.Body)
++					if !bytes.Contains(body, []byte("continue without uploading an image")) {
++						t.Error("latest text lost")
++					}
++					var payload any
++					if err := json.Unmarshal(body, &payload); err != nil {
++						t.Error(err)
++					}
++					count := 0
++					var walk func(any)
++					check := func(rawURL string) {
++						count++
++						assertBudgetImage(t, imageURLPart(rawURL))
++					}
++					walk = func(value any) {
++						switch v := value.(type) {
++						case string:
++							if strings.HasPrefix(v, "data:image/") {
++								check(v)
++							}
++						case []any:
++							for _, item := range v {
++								walk(item)
++							}
++						case map[string]any:
++							mime, _ := v["mime_type"].(string)
++							if snake, _ := v["media_type"].(string); mime == "" {
++								mime = snake
++							}
++							if camel, _ := v["mimeType"].(string); mime == "" {
++								mime = camel
++							}
++							if data, ok := v["data"].(string); ok && strings.HasPrefix(mime, "image/") {
++								check("data:" + mime + ";base64," + data)
++							}
++							for _, item := range v {
++								walk(item)
++							}
++						}
++					}
++					walk(payload)
++					if count != 2 {
++						t.Errorf("historic image count=%d", count)
++					}
++					sent++
++					if protocol == "gemini" {
++						response := `{"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}`
++						if stream {
++							w.Header().Set("Content-Type", "text/event-stream")
++							fmt.Fprintf(w, "data: %s\n\n", response)
++						} else {
++							io.WriteString(w, response)
++						}
++					} else {
++						wire := protocol
++						if wire == "codex" {
++							wire = "responses"
++						}
++						contentResponse(w, wire, stream || protocol == "codex")
++					}
++				}))
++				defer server.Close()
++				var client Client
++				switch protocol {
++				case "gemini":
++					client = NewGemini(server.URL, "fixture-only")
++				case "codex":
++					client = &Responses{OpenAI: NewWithOptions(server.URL, "fixture-only", false, "", codexFixtureHeaders())}
++				default:
++					client = streamClient(protocol, server.URL)
++				}
++				req := Request{Model: "fixture", Messages: messages}
++				var err error
++				if stream {
++					_, _, err = client.Stream(t.Context(), req, nil, nil, nil)
++				} else {
++					_, _, err = client.Complete(t.Context(), req)
++				}
++				if err != nil {
++					t.Fatal(err)
++				}
++				if sent != 1 {
++					t.Fatalf("requests=%d", sent)
++				}
++				after, _ := json.Marshal(messages)
++				if !bytes.Equal(before, after) {
++					t.Fatal("persisted history changed")
++				}
++			})
++		}
++	}
++}
++
++func TestOpenAgentImageBudgetAnimationAndInvalidRaster(t *testing.T) {
++	palette := color.Palette{color.Black, color.White}
++	frame := image.NewPaletted(image.Rect(0, 0, 2, 2), palette)
++	var still, animated bytes.Buffer
++	if err := gif.Encode(&still, frame, nil); err != nil {
++		t.Fatal(err)
++	}
++	if err := gif.EncodeAll(&animated, &gif.GIF{Image: []*image.Paletted{frame, frame}, Delay: []int{1, 1}}); err != nil {
++		t.Fatal(err)
++	}
++	if openAgentAnimatedImage("gif", still.Bytes()) {
++		t.Fatal("still GIF marked animated")
++	}
++	if !openAgentAnimatedImage("gif", animated.Bytes()) {
++		t.Fatal("animation frames not detected")
++	}
++	n := &openAgentImageNormalizer{}
++	small := ImagePart("gif", animated.Bytes())
++	got, err := n.normalize(small)
++	if err != nil || got.ImageURL.URL != small.ImageURL.URL {
++		t.Fatal("small animation changed")
++	}
++	// A valid comment block can grow an animation past the compatibility limit
++	// without allocating huge frame buffers in either this test or production.
++	data := append([]byte(nil), animated.Bytes()[:animated.Len()-1]...)
++	data = append(data, 0x21, 0xfe)
++	for len(data) < 800*1024 {
++		data = append(data, 255)
++		data = append(data, bytes.Repeat([]byte{'a'}, 255)...)
++	}
++	data = append(data, 0, 0x3b)
++	if _, err = n.normalize(ImagePart("gif", data)); err == nil || !strings.Contains(err.Error(), "animated image") {
++		t.Fatalf("large animation silently flattened: %v", err)
++	}
++	// DecodeConfig accepts a valid PNG header, but actual truncated pixels must
++	// fail locally when compression is required.
++	raw := budgetNoisePNG(t, false)
++	raw = raw[:800*1024]
++	if _, err = n.normalize(ImagePart("png", raw)); err == nil {
++		t.Fatal("truncated large image accepted")
++	}
++}

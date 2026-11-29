@@ -39,6 +39,12 @@ cargo check --workspace --tests --locked
 node scripts/generate-builtin-skills.mjs --check
 ```
 
+## 图片输入兼容
+
+发送请求时，当前附件、历史附件和工具返回的图片统一处理，切换供应商或只发送文字的后续请求也会检查历史图片。SVG 在本机离线渲染为 PNG，BMP 转为 PNG；超限图片先尝试无损压缩，再按需调整编码质量或尺寸。每张内联图片控制在 750 KiB 以内，留出 Base64 编码空间，兼容按原始图片或编码内容统计的 1 MiB 网关限制。原始图片和会话记录不被改写，符合限制的图片保留原始字节。
+
+透明图片压缩后保留透明通道；超限动画会提示改用静态图，避免静默丢失动画帧。远程 SVG/BMP 应先保存到本地再使用 Image 读取；包含外部资源或 HTML 的 SVG 应先导出为自包含 PNG。远程图片 URL 仍由供应商获取，客户端不保证其大小。
+
 ## 安装包与在线更新
 
 从本仓库 Releases 下载安装包。正式版数据位于 `<安装目录>\data`，开发预览默认使用 `%USERPROFILE%\.openagent`。安装目录应允许当前用户写入；升级及默认卸载保留数据，卸载时明确选择删除数据才清理。
@@ -59,6 +65,7 @@ node scripts/generate-builtin-skills.mjs --check
 
 - LiveAgent：MIT，原始版权声明保留在根目录 `LICENSE`。
 - K-brain：Apache-2.0，完整文本位于 `resources/licenses/K-brain-LICENSE`，随安装包分发。
+- resvg：MIT，负责离线 SVG 渲染，许可证位于 `resources/licenses/resvg-LICENSE-MIT`，随安装包分发。
 - 提示词：`msitarzewski/agency-agents`；原文、固定版本及摘要见 `resources/prompts`，MIT 许可见 `LICENSE.agency-agents`。
 - 内置 Skills：来源、固定版本和文件摘要见 `crates/agent-gui/src-tauri/prompt/skills/catalog.json`，原始内容与许可证保留在各技能目录；Hooks 的来源和许可随脚本嵌入。
 - 主题：Catppuccin palette 1.8.0（`07d02aa110ef9eb7e7427afca5c73ba9cf7f8ebd`）和 `panxiaoan/falcon-jetbrains-themes`（`c3ddba2d8c71137e5191033df8e882b2936f8f7d`）。来源记录保存在主题源码中，完整 MIT 许可证位于 `crates/agent-gui/public/third-party`。
