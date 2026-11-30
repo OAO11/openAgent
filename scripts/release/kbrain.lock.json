@@ -147,6 +147,10 @@
     {
       "file": "openagent-turn-completion.patch",
       "sha256": "8126ef626e691771b304e956dbb8dc9ad169c55119d83ea0d1ebbe78aeb87574"
+    },
+    {
+      "file": "openagent-required-subagent-role.patch",
+      "sha256": "952fd72a16d9e685c15b39f74882c34a0708b517a9378535cc672e852cb433e0"
     }
   ]
 }

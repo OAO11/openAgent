@@ -1,0 +1,517 @@
+diff --git a/cmd/kn/backend.go b/cmd/kn/backend.go
+index 8ab32a8..c4725dd 100644
+--- a/cmd/kn/backend.go
++++ b/cmd/kn/backend.go
+@@ -147,17 +147,16 @@ func backendCLI(args []string) error {
+ 		if promptResolveErr != nil {
+ 			return nil, promptResolveErr
+ 		}
+-		ag := agent.New(route.Client, route.APIModel, route.MaxOutput, resolvedPrompt, agent.WithExperimental(current.Experimental), agent.WithSystemPromptResolver(resolvePrompt), agent.WithTurnTimeContext(), agent.WithOutputLimitContinuation(), withToolAvailability(current))
++		ag := agent.New(route.Client, route.APIModel, route.MaxOutput, resolvedPrompt, agent.WithExperimental(current.Experimental), agent.WithSystemPromptResolver(resolvePrompt), agent.WithTurnTimeContext(), agent.WithOutputLimitContinuation(), withToolAvailability(current), agent.WithRequiredSubagentRole(promptStore.RequiresSubagentRole()))
+ 		ag.ResolveModel = func(model, provider string) (agent.SubModel, error) {
+ 			return routing.SubModelForContext(context.Background(), settings.Snapshot(), model, provider)
+ 		}
+ 		ag.ResolveRole = func(id string) (agent.SubagentRole, error) {
+-			for _, item := range promptStore.Snapshot().Templates {
+-				if item.ID == id && item.RoleEnabled {
+-					return agent.SubagentRole{Name: item.Name, Prompt: item.Prompt, Model: item.RoleModelID, Provider: item.RoleProviderID, Reasoning: item.RoleReasoning}, nil
+-				}
++			item, err := promptStore.EnabledSubagentRole(id)
++			if err != nil {
++				return agent.SubagentRole{}, err
+ 			}
+-			return agent.SubagentRole{}, fmt.Errorf("subagent role %q is disabled or unavailable", id)
++			return agent.SubagentRole{Name: item.Name, Prompt: item.Prompt, Model: item.RoleModelID, Provider: item.RoleProviderID, Reasoning: item.RoleReasoning}, nil
+ 		}
+ 		ag.ModelName, ag.Provider = route.ModelName, route.ProviderName
+ 		ag.ContextLimit, ag.Vision, ag.WorkingDir = route.ContextLimit, route.Vision, cwd
+diff --git a/internal/agent/agent.go b/internal/agent/agent.go
+index 6c7aa3c..ce431c3 100644
+--- a/internal/agent/agent.go
++++ b/internal/agent/agent.go
+@@ -144,8 +144,9 @@ type Agent struct {
+ 
+ 	TaskDefault SubModel
+ 
+-	ResolveModel func(model, provider string) (SubModel, error)
+-	ResolveRole  func(id string) (SubagentRole, error)
++	ResolveModel        func(model, provider string) (SubModel, error)
++	ResolveRole         func(id string) (SubagentRole, error)
++	requireSubagentRole bool
+ 	// Identity captured when the role instructions were installed on this child.
+ 	RoleID   string
+ 	RoleName string
+diff --git a/internal/agent/openagent_roles_test.go b/internal/agent/openagent_roles_test.go
+index 8b38d83..359a344 100644
+--- a/internal/agent/openagent_roles_test.go
++++ b/internal/agent/openagent_roles_test.go
+@@ -4,7 +4,11 @@ import (
+ 	"context"
+ 	"encoding/json"
+ 	"errors"
++	"fmt"
++	"slices"
++
+ 	"github.com/Stack-Cairn/K-brain/internal/ai"
++	"github.com/Stack-Cairn/K-brain/internal/workflow"
+ 	"strings"
+ 	"testing"
+ )
+@@ -90,3 +94,59 @@ func TestOpenAgentRoleIdentitySurvivesModelInheritance(t *testing.T) {
+ 		t.Fatal("unselected nested child incorrectly inherited its parent's role")
+ 	}
+ }
++
++func TestOpenAgentRoleCreationContract(t *testing.T) {
++	server, requests := modelRecorder(t, "report")
++	defer server.Close()
++	for _, required := range []bool{false, true} {
++		a := New(ai.New(server.URL, "fixture"), "parent", 100, "parent", WithRequiredSubagentRole(required))
++		a.ResolveRole = func(id string) (SubagentRole, error) {
++			if id == "unknown" {
++				return SubagentRole{}, errors.New("disabled or unavailable")
++			}
++			// Even a permissive resolver cannot turn a blank ID into an explicit selection.
++			return SubagentRole{Name: "Reviewer", Prompt: "review"}, nil
++		}
++		tool := findTool(t, a, "subagent")
++		var schema struct {
++			Required   []string
++			Properties map[string]struct {
++				MinLength int
++				Pattern   string
++			}
++		}
++		if err := json.Unmarshal(tool.Def.Function.Parameters, &schema); err != nil {
++			t.Fatal(err)
++		}
++		if !slices.Contains(schema.Required, "prompt") || slices.Contains(schema.Required, "role") != required || (schema.Properties["role"].MinLength == 1) != required {
++			t.Fatalf("required=%v schema=%s", required, tool.Def.Function.Parameters)
++		}
++		if !required {
++			out, err := tool.Run(t.Context(), json.RawMessage(`{"prompt":"legacy"}`))
++			if err != nil || out != "report" {
++				t.Fatalf("legacy create: %q %v", out, err)
++			}
++			continue
++		}
++		before := len(requests())
++		for _, role := range []string{"", `,"role":null`, `,"role":""`, `,"role":" \t"`, `,"role":"unknown"`} {
++			for _, bg := range []bool{false, true} {
++				args := fmt.Sprintf(`{"prompt":"test","background":%t%s}`, bg, role)
++				out, err := tool.Run(t.Context(), json.RawMessage(args))
++				if err != nil || !strings.HasPrefix(out, "Error: subagent configuration:") {
++					t.Fatalf("%s: %q %v", args, out, err)
++				}
++			}
++		}
++		if _, _, err := a.runWorkflowAgent(t.Context(), workflow.AgentRequest{Prompt: "new"}); err == nil {
++			t.Fatal("workflow accepted missing role")
++		}
++		if len(requests()) != before || len(a.Tasks().List()) != 0 {
++			t.Fatal("rejected creation started a child")
++		}
++		out, _, err := a.runWorkflowAgent(t.Context(), workflow.AgentRequest{Prompt: "new", Options: workflow.AgentOptions{Role: "review"}})
++		if err != nil || out != "report" {
++			t.Fatalf("workflow with role: %v %v", out, err)
++		}
++	}
++}
+diff --git a/internal/agent/subagent.go b/internal/agent/subagent.go
+index 6c5fc25..659c55c 100644
+--- a/internal/agent/subagent.go
++++ b/internal/agent/subagent.go
+@@ -174,11 +174,23 @@ func (a *Agent) resolveSub(model, provider string) (SubModel, error) {
+ 	return a.ResolveModel(model, provider)
+ }
+ 
++func WithRequiredSubagentRole(required bool) Option {
++	return func(a *Agent) { a.requireSubagentRole = required }
++}
++
+ func taskTool(parent *Agent) tools.Tool {
++	role := `"role":{"type":"string","description":"Optional enabled role ID from the available subagent roles. Applies its instructions and configured model and reasoning; omit model/provider/effort when selecting a role."}`
++	required := `["prompt"]`
++	routing := "Subagents use the configured task model, or inherit your model when no task model is configured; set model (and optionally effort) only when the task needs a specific reasoning pass."
++	if parent.requireSubagentRole {
++		role = `"role":{"type":"string","minLength":1,"pattern":"\\S","description":"Required enabled role ID from the role catalog. Omit model/provider/effort to use the role settings."}`
++		required = `["prompt","role"]`
++		routing = "Pass an explicit enabled role ID for every new subagent. If none are enabled, work directly or enable a role in Settings."
++	}
+ 	return tools.Tool{
+ 		Def: ai.NewTool("subagent",
+-			"Launch a subagent to handle a self-contained task with its own fresh context. It inherits your available execution tools, including custom, MCP, and plugin tools, but not parent-session tools for questions, task orchestration, todos, or memory. It returns only its final report. Use it for context-heavy exploration or work that can be described completely up front. To investigate several things in parallel, emit MULTIPLE subagent calls in one message — they run concurrently and all reports come back together in one turn. background=true runs concurrently while you keep working and the report arrives automatically as a message when it finishes, starting a new turn if yours has already ended (do NOT poll or wait for it; subagent_steer can send mid-course corrections). Subagents use the configured task model, or inherit your model when no task model is configured; set model (and optionally effort) only when the task needs a specific reasoning pass.",
+-			`{"type":"object","properties":{"role":{"type":"string","description":"Optional enabled role ID from the available subagent roles. Applies its instructions and configured model and reasoning; omit model/provider/effort when selecting a role."},"description":{"type":"string","description":"Short 3-8 word summary of the task"},"prompt":{"type":"string","description":"Complete instructions for the subagent; it cannot ask follow-up questions"},"background":{"type":"boolean","description":"Run concurrently and get notified on completion (default false = block until done)"},"model":{"type":"string","description":"Optional model to run the subagent on (a configured model name or catalog id); omit for the default"},"provider":{"type":"string","description":"Optional provider for the model override; omit for its default routing"},"effort":{"type":"string","description":"Optional reasoning effort for THIS subagent (e.g. \"low\", \"medium\", \"high\", \"xhigh\"); omit to inherit yours. Raise it for a deep-reasoning verification pass on a stronger model."},"worktree":{"type":"boolean","description":"Run the subagent in its own git worktree so its file edits stay isolated from yours and from other subagents (default: the session's worktreeSubagents setting). Use true for parallel EDITING subagents; leave false for read-only/exploration tasks (worktree is wasted) or when the subagent needs the parent's uncommitted changes."}},"required":["prompt"]}`),
++			"Launch a subagent to handle a self-contained task with its own fresh context. It inherits your available execution tools, including custom, MCP, and plugin tools, but not parent-session tools for questions, task orchestration, todos, or memory. It returns only its final report. Use it for context-heavy exploration or work that can be described completely up front. To investigate several things in parallel, emit MULTIPLE subagent calls in one message — they run concurrently and all reports come back together in one turn. background=true runs concurrently while you keep working and the report arrives automatically as a message when it finishes, starting a new turn if yours has already ended (do NOT poll or wait for it; subagent_steer can send mid-course corrections). "+routing,
++			`{"type":"object","properties":{`+role+`,"description":{"type":"string","description":"Short 3-8 word summary of the task"},"prompt":{"type":"string","description":"Complete instructions for the subagent; it cannot ask follow-up questions"},"background":{"type":"boolean","description":"Run concurrently and get notified on completion (default false = block until done)"},"model":{"type":"string","description":"Optional model to run the subagent on (a configured model name or catalog id); omit for the default"},"provider":{"type":"string","description":"Optional provider for the model override; omit for its default routing"},"effort":{"type":"string","description":"Optional reasoning effort for THIS subagent (e.g. \"low\", \"medium\", \"high\", \"xhigh\"); omit to inherit yours. Raise it for a deep-reasoning verification pass on a stronger model."},"worktree":{"type":"boolean","description":"Run the subagent in its own git worktree so its file edits stay isolated from yours and from other subagents (default: the session's worktreeSubagents setting). Use true for parallel EDITING subagents; leave false for read-only/exploration tasks (worktree is wasted) or when the subagent needs the parent's uncommitted changes."}},"required":`+required+`}`),
+ 		Run: func(ctx context.Context, args json.RawMessage) (string, error) {
+ 			var a struct {
+ 				Role        string `json:"role"`
+@@ -395,7 +407,7 @@ func (a *Agent) FollowupTask(ctx context.Context, id, text string, ev Events) (s
+ // unavailable models fail explicitly; they never silently switch providers.
+ func (a *Agent) resolveSubagentRole(id, model, provider, effort string) (SubModel, error) {
+ 	var role SubagentRole
+-	if id != "" {
++	if id != "" || a.requireSubagentRole {
+ 		if a.ResolveRole == nil {
+ 			return SubModel{}, errors.New("subagent roles are unavailable")
+ 		}
+@@ -404,6 +416,9 @@ func (a *Agent) resolveSubagentRole(id, model, provider, effort string) (SubMode
+ 		if err != nil {
+ 			return SubModel{}, err
+ 		}
++		if a.requireSubagentRole && strings.TrimSpace(id) == "" {
++			return SubModel{}, errors.New("subagent role is required; pass an enabled role ID from the catalog")
++		}
+ 		if role.Model != "" {
+ 			model, provider = role.Model, role.Provider
+ 		}
+diff --git a/internal/agent/subagent_control_test.go b/internal/agent/subagent_control_test.go
+index 98ffae9..75aff4a 100644
+--- a/internal/agent/subagent_control_test.go
++++ b/internal/agent/subagent_control_test.go
+@@ -15,7 +15,8 @@ import (
+ func TestSubagentControlFollowupRetainsContextAndIdentity(t *testing.T) {
+ 	srv, requests := modelRecorder(t, "reply")
+ 	defer srv.Close()
+-	a := New(ai.New(srv.URL, "k"), "m", 100, "sys")
++	// Simulate a live, roleless task created before roles became mandatory.
++	a := New(ai.New(srv.URL, "k"), "m", 100, "sys", WithRequiredSubagentRole(true))
+ 	task := a.StartBackground("control test", "original prompt", SubModel{})
+ 	select {
+ 	case <-task.Done:
+diff --git a/internal/agent/workflowtool.go b/internal/agent/workflowtool.go
+index f0272e9..3a76748 100644
+--- a/internal/agent/workflowtool.go
++++ b/internal/agent/workflowtool.go
+@@ -15,8 +15,12 @@ import (
+ )
+ 
+ func workflowTool(parent *Agent) tools.Tool {
++	description := workflowDescription
++	if parent.requireSubagentRole {
++		description += "\n\nFor each new agent(prompt, opts) call, opts.role is required: pass an enabled role ID from the catalog."
++	}
+ 	return tools.Tool{
+-		Def: ai.NewTool("workflow", workflowDescription, workflowSchema),
++		Def: ai.NewTool("workflow", description, workflowSchema),
+ 		Run: func(ctx context.Context, args json.RawMessage) (string, error) {
+ 			var a struct {
+ 				Script          string          `json:"script"`
+@@ -84,17 +88,24 @@ func (a *Agent) Workflows() *workflow.Manager {
+ 	defer a.wfMu.Unlock()
+ 	if a.wf == nil {
+ 		a.wf = workflow.NewManager(a.runWorkflowAgent, "")
++		a.wf.UseRoles = a.requireSubagentRole
+ 		a.wf.OnSettle = a.onWorkflowSettle
+ 	}
+ 	return a.wf
+ }
+ 
+ func (a *Agent) runWorkflowAgent(ctx context.Context, req workflow.AgentRequest) (any, workflow.Usage, error) {
+-	o, err := a.resolveSub(req.Model, "")
++	var o SubModel
++	var err error
++	if a.requireSubagentRole {
++		o, err = a.resolveSubagentRole(req.Options.Role, req.Model, "", req.Effort)
++	} else {
++		o, err = a.resolveSub(req.Model, "")
++		o.Effort = req.Effort
++	}
+ 	if err != nil {
+-		return nil, workflow.Usage{}, fmt.Errorf("model override: %w", err)
++		return nil, workflow.Usage{}, err
+ 	}
+-	o.Effort = req.Effort
+ 	sub := a.newSub(o)
+ 
+ 	if len(req.Options.Schema) > 0 {
+diff --git a/internal/backend/openagent_subagent_roles_test.go b/internal/backend/openagent_subagent_roles_test.go
+index 79de226..baba4de 100644
+--- a/internal/backend/openagent_subagent_roles_test.go
++++ b/internal/backend/openagent_subagent_roles_test.go
+@@ -51,7 +51,7 @@ func TestOpenAgentRoleEvidenceSurvivesRestart(t *testing.T) {
+ 				t.Fatal(err)
+ 			}
+ 			factory := func(_ context.Context, _ string, model protocol.ModelRef) (*agent.Agent, error) {
+-				ag := agent.New(ai.New(upstream.URL, "fixture"), model.Model, 1024, "parent")
++				ag := agent.New(ai.New(upstream.URL, "fixture"), model.Model, 1024, "parent", agent.WithRequiredSubagentRole(true))
+ 				ag.ResolveRole = func(id string) (agent.SubagentRole, error) {
+ 					return agent.SubagentRole{Name: "Original reviewer", Prompt: "ROLE_BODY_ACTUALLY_APPLIED"}, nil
+ 				}
+diff --git a/internal/prompts/openagent_roles_test.go b/internal/prompts/openagent_roles_test.go
+index 01954f8..05b4f7e 100644
+--- a/internal/prompts/openagent_roles_test.go
++++ b/internal/prompts/openagent_roles_test.go
+@@ -26,3 +26,43 @@ func TestOpenAgentRoleCatalogWithoutGlobalPrompt(t *testing.T) {
+ 		t.Fatalf("catalog: %s", prompt)
+ 	}
+ }
++
++func TestOpenAgentRoleCatalogTracksEnabledRoles(t *testing.T) {
++	for _, mode := range []string{"", "1"} {
++		t.Setenv("OPENAGENT_BUILTIN_PROMPTS", mode)
++		store, err := resources.OpenPrompts(t.TempDir())
++		if err != nil {
++			t.Fatal(err)
++		}
++		role := resources.AgentTemplate{ID: "review", Name: "Reviewer", Prompt: "instructions", RoleEnabled: true}
++		if _, err := store.Replace([]resources.AgentTemplate{role}, nil); err != nil {
++			t.Fatal(err)
++		}
++		check := func(wantRequired, wantEmpty bool) {
++			t.Helper()
++			prompt, err := WithResources("base", "", store)
++			if err != nil || strings.Contains(prompt, "requires an explicit enabled role ID") != wantRequired || strings.Contains(prompt, "enable 'Use as a subagent role'") != wantEmpty {
++				t.Fatalf("%s: %v", prompt, err)
++			}
++		}
++		check(mode == "1", false)
++		if _, err := store.EnabledSubagentRole("review"); err != nil {
++			t.Fatal(err)
++		}
++		for _, id := range []string{"", " \t", "Reviewer", "unknown"} {
++			if _, err := store.EnabledSubagentRole(id); err == nil {
++				t.Fatalf("accepted %q", id)
++			}
++		}
++		role.RoleEnabled, role.Enabled = false, true // global prompt is not a subagent role
++		if _, err := store.Replace([]resources.AgentTemplate{role}, nil); err != nil {
++			t.Fatal(err)
++		}
++		check(false, mode == "1")
++		for _, id := range []string{"review", ""} {
++			if _, err := store.EnabledSubagentRole(id); err == nil || (mode == "1" && !strings.Contains(err.Error(), "Settings")) {
++				t.Fatalf("disabled %q: %v", id, err)
++			}
++		}
++	}
++}
+diff --git a/internal/prompts/resources.go b/internal/prompts/resources.go
+index f13dca9..9fd3369 100644
+--- a/internal/prompts/resources.go
++++ b/internal/prompts/resources.go
+@@ -18,7 +18,11 @@ func WithResources(base, workdir string, store *resources.PromptStore) (string,
+ 			fmt.Fprintf(&catalog, "\n- role=%q: %s — %s", item.ID, item.Name, item.Description)
+ 		}
+ 	}
+-	if catalog.Len() > 0 {
++	if store.RequiresSubagentRole() && catalog.Len() == 0 {
++		base += "\n\nNo subagent roles are enabled. Work directly; to delegate, first enable 'Use as a subagent role' on a template in Settings."
++	} else if store.RequiresSubagentRole() {
++		base += "\n\nAvailable subagent roles (every new subagent requires an explicit enabled role ID; use the role's instructions, model and reasoning). Delegate only when useful:" + catalog.String()
++	} else if catalog.Len() > 0 {
+ 		base += "\n\nAvailable subagent roles (use the subagent tool's role parameter to select one by ID; the backend applies its instructions, model and reasoning settings). Delegate only when useful for the user's task:" + catalog.String()
+ 	}
+ 	global, project, selected, err := store.Resolve(workdir, nil)
+diff --git a/internal/resources/prompts.go b/internal/resources/prompts.go
+index 6d4e1c9..a41a6d5 100644
+--- a/internal/resources/prompts.go
++++ b/internal/resources/prompts.go
+@@ -63,11 +63,14 @@ type projectDiskState struct {
+ 
+ // PromptStore is independent of provider settings and directory instruction files.
+ type PromptStore struct {
+-	mu    sync.Mutex
+-	root  string
+-	state PromptState
++	mu          sync.Mutex
++	root        string
++	requireRole bool
++	state       PromptState
+ }
+ 
++func (s *PromptStore) RequiresSubagentRole() bool { return s.requireRole }
++
+ func OpenPrompts(root string) (*PromptStore, error) {
+ 	if root == "" {
+ 		return nil, errors.New("prompt root is required")
+@@ -118,7 +121,8 @@ func OpenPrompts(root string) (*PromptStore, error) {
+ 			return nil, err
+ 		}
+ 	}
+-	if os.Getenv("OPENAGENT_BUILTIN_PROMPTS") == "1" {
++	s.requireRole = os.Getenv("OPENAGENT_BUILTIN_PROMPTS") == "1"
++	if s.requireRole {
+ 		if err := s.seedOpenAgentPresets(); err != nil {
+ 			return nil, err
+ 		}
+@@ -195,6 +199,28 @@ func cloneState(in PromptState) PromptState {
+ 	return out
+ }
+ 
++// EnabledSubagentRole checks the current switches, not the catalog from the start of the turn.
++func (s *PromptStore) EnabledSubagentRole(id string) (AgentTemplate, error) {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	anyEnabled := false
++	for _, item := range s.state.Templates {
++		if item.RoleEnabled {
++			anyEnabled = true
++			if item.ID == id {
++				return item, nil
++			}
++		}
++	}
++	if s.requireRole && !anyEnabled {
++		return AgentTemplate{}, errors.New("no subagent roles are enabled; enable 'Use as a subagent role' on a template in Settings before delegating")
++	}
++	if s.requireRole && strings.TrimSpace(id) == "" {
++		return AgentTemplate{}, errors.New("subagent role is required; pass an enabled role ID from the catalog")
++	}
++	return AgentTemplate{}, fmt.Errorf("subagent role %q is disabled or unavailable", id)
++}
++
+ func (s *PromptStore) Snapshot() PromptState {
+ 	s.mu.Lock()
+ 	defer s.mu.Unlock()
+@@ -411,6 +437,7 @@ func (s *PromptStore) Resolve(workdir string, override *ProjectPrompt) (global s
+ var openAgentPresets []byte
+ 
+ // The old bodies identify untouched presets without overwriting user edits.
++//
+ //go:embed openagent-presets-v1.json
+ var openAgentPresetsV1 []byte
+ 
+diff --git a/internal/workflow/manager.go b/internal/workflow/manager.go
+index d474698..ed29589 100644
+--- a/internal/workflow/manager.go
++++ b/internal/workflow/manager.go
+@@ -77,6 +77,7 @@ type Manager struct {
+ 	mu   sync.Mutex
+ 	runs map[string]*ManagedRun
+ 
++	UseRoles bool
+ 	OnSettle func(run RunSummary)
+ }
+ 
+@@ -182,6 +183,7 @@ func (m *Manager) execute(run *ManagedRun, script string, args any, persisted *P
+ 	result, err := Run(run.ctx, script, Options{
+ 		RunID: runID(run), Cwd: m.cwd, Args: args,
+ 		Run: m.runner, Events: events, ResumeJournal: resume,
++		UseRoles: m.UseRoles,
+ 	})
+ 
+ 	run.mu.Lock()
+diff --git a/internal/workflow/runtime.go b/internal/workflow/runtime.go
+index 63a4bb3..7829690 100644
+--- a/internal/workflow/runtime.go
++++ b/internal/workflow/runtime.go
+@@ -27,6 +27,7 @@ const (
+ )
+ 
+ type AgentOptions struct {
++	Role      string          `json:"role,omitempty"`
+ 	Label     string          `json:"label,omitempty"`
+ 	Phase     string          `json:"phase,omitempty"`
+ 	Schema    json.RawMessage `json:"schema,omitempty"`
+@@ -69,10 +70,11 @@ type Result struct {
+ }
+ 
+ type Options struct {
+-	RunID string
+-	Cwd   string
+-	Args  any
+-	Run   Runner
++	UseRoles bool
++	RunID    string
++	Cwd      string
++	Args     any
++	Run      Runner
+ 
+ 	ResumeJournal map[int]JournalEntry
+ 	Events        Events
+@@ -396,6 +398,16 @@ func (s *scheduler) agentFunc(ctx context.Context, st *runState, opts Options, s
+ 				Label: od.Label, Phase: od.Phase, Model: od.Model,
+ 				Effort: od.Effort, TimeoutMs: od.TimeoutMs,
+ 			}
++			if opts.UseRoles && !goja.IsNull(call.Argument(1)) && !goja.IsUndefined(call.Argument(1)) {
++				v := call.Argument(1).ToObject(vm).Get("role")
++				if v != nil && !goja.IsNull(v) && !goja.IsUndefined(v) {
++					var ok bool
++					ao.Role, ok = v.Export().(string)
++					if !ok {
++						panic(vm.ToValue("agent(prompt, opts): role must be an enabled role ID string"))
++					}
++				}
++			}
+ 			if od.Schema != nil {
+ 				b, err := json.Marshal(od.Schema)
+ 				if err != nil {
+@@ -429,7 +441,7 @@ func (s *scheduler) agentFunc(ctx context.Context, st *runState, opts Options, s
+ 		} else {
+ 			st.callSeq++
+ 		}
+-		callHash := callKey(prompt, model, effort, assignedPhase, ao.Schema)
++		callHash := callKey(prompt, model, effort, assignedPhase, ao.Schema, ao.Role)
+ 
+ 		n, ok := shared.reserveAgent(maxAgents)
+ 		if !ok {
+@@ -526,10 +538,15 @@ func (s *scheduler) runAgent(ctx context.Context, st *runState, opts Options, sh
+ 	})
+ }
+ 
+-func callKey(prompt, model, effort, phase string, schema json.RawMessage) string {
++func callKey(prompt, model, effort, phase string, schema json.RawMessage, role string) string {
+ 	var b strings.Builder
+ 	b.WriteString(`{"prompt":`)
+ 	writeJSONString(&b, prompt)
++	// Keep legacy journal keys byte-for-byte when no role was selected.
++	if role != "" {
++		b.WriteString(`,"role":`)
++		writeJSONString(&b, role)
++	}
+ 	b.WriteString(`,"model":`)
+ 	writeJSONString(&b, model)
+ 	b.WriteString(`,"effort":`)
+@@ -756,12 +773,13 @@ func (s *scheduler) nestedWorkflowFunc(ctx context.Context, opts Options, shared
+ 				childEvents.OnLog = onLog
+ 			}
+ 			child, err := Run(ctx, string(data), Options{
+-				RunID:  opts.RunID + ".nested",
+-				Cwd:    opts.Cwd,
+-				Args:   childArgs,
+-				Run:    opts.Run,
+-				Events: childEvents,
+-				shared: shared.child(),
++				RunID:    opts.RunID + ".nested",
++				Cwd:      opts.Cwd,
++				Args:     childArgs,
++				Run:      opts.Run,
++				Events:   childEvents,
++				UseRoles: opts.UseRoles,
++				shared:   shared.child(),
+ 			})
+ 			if err != nil {
+ 				s.enqueue(func() { _ = reject(err.Error()) })
+diff --git a/internal/workflow/runtime_test.go b/internal/workflow/runtime_test.go
+index 5908bf3..c9c2d54 100644
+--- a/internal/workflow/runtime_test.go
++++ b/internal/workflow/runtime_test.go
+@@ -23,6 +23,26 @@ func echoRunner(calls *atomic.Int64) Runner {
+ 
+ const metaHeader = "export const meta = { name: 't', description: 'd' }\n"
+ 
++func TestOpenAgentRoleJournalIdentity(t *testing.T) {
++	run := func(product bool, opts string) JournalEntry {
++		t.Helper()
++		res, err := Run(t.Context(), metaHeader+`return await agent('x', `+opts+`)`, Options{UseRoles: product, Run: func(_ context.Context, req AgentRequest) (any, Usage, error) { return req.Options.Role, Usage{}, nil }})
++		if err != nil || len(res.Journal) != 1 {
++			t.Fatalf("opts=%s: %v", opts, err)
++		}
++		return res.Journal[0]
++	}
++	legacy := run(false, `{role:'ignored'}`)
++	empty := run(true, `{}`)
++	if legacy.Result != "" || empty.Hash != legacy.Hash || empty.Hash != HashString(`{"prompt":"x","model":null,"effort":null,"phase":null,"schema":null}`) {
++		t.Fatal("legacy replay key changed")
++	}
++	a, b := run(true, `{role:'review'}`), run(true, `{role:'audit'}`)
++	if a.Result != "review" || a.Hash == b.Hash || a.Hash == legacy.Hash {
++		t.Fatal("role not bound to workflow call")
++	}
++}
++
+ func TestRunSimpleAgent(t *testing.T) {
+ 	res, err := Run(context.Background(), metaHeader+`return await agent('do thing')`, Options{Run: echoRunner(nil)})
+ 	if err != nil {
