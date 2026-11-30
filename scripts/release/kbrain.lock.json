@@ -151,6 +151,10 @@
     {
       "file": "openagent-required-subagent-role.patch",
       "sha256": "952fd72a16d9e685c15b39f74882c34a0708b517a9378535cc672e852cb433e0"
+    },
+    {
+      "file": "openagent-checkpoint-unique-id.patch",
+      "sha256": "47944e680e12fa8609a3c0481436139ecd552094b0c93e9430c956670e8faa69"
     }
   ]
 }

@@ -1,0 +1,41 @@
+diff --git a/internal/backend/checkpoint.go b/internal/backend/checkpoint.go
+index 6840fed..f662287 100644
+--- a/internal/backend/checkpoint.go
++++ b/internal/backend/checkpoint.go
+@@ -2,6 +2,7 @@ package backend
+ 
+ import (
+ 	"context"
++	"crypto/rand"
+ 	"crypto/sha256"
+ 	"encoding/hex"
+ 	"encoding/json"
+@@ -141,7 +142,8 @@ func (c *checkpointCapture) commit(turnSeq int) (checkpointRecord, error) {
+ 		entries = append(entries, entry)
+ 	}
+ 	sort.Slice(entries, func(i, j int) bool { return entries[i].Path < entries[j].Path })
+-	record := checkpointRecord{ID: fmt.Sprintf("cp-%d", time.Now().UnixNano()), SessionID: c.sessionID, RunID: c.runID, TurnID: c.turnID, TurnSeq: turnSeq, FirstCapturedAt: c.firstCapturedAt, Incomplete: c.captureErrors > 0, CaptureErrors: c.captureErrors, Entries: entries}
++	// A clock tick can be shared by several commits; the random suffix keeps their manifests distinct.
++	record := checkpointRecord{ID: fmt.Sprintf("cp-%d-%s", time.Now().UnixNano(), rand.Text()), SessionID: c.sessionID, RunID: c.runID, TurnID: c.turnID, TurnSeq: turnSeq, FirstCapturedAt: c.firstCapturedAt, Incomplete: c.captureErrors > 0, CaptureErrors: c.captureErrors, Entries: entries}
+ 	c.mu.Unlock()
+ 	if record.FirstCapturedAt.IsZero() {
+ 		record.FirstCapturedAt = time.Now().UTC()
+diff --git a/internal/backend/openagent_checkpoint_history_test.go b/internal/backend/openagent_checkpoint_history_test.go
+index 7c3906b..121fa37 100644
+--- a/internal/backend/openagent_checkpoint_history_test.go
++++ b/internal/backend/openagent_checkpoint_history_test.go
+@@ -7,9 +7,14 @@ import (
+ 	"os"
+ 	"path/filepath"
+ 	"testing"
++	"testing/synctest"
+ )
+ 
+ func TestOpenAgentCheckpointHistorySummariesDoNotRetainPreimages(t *testing.T) {
++	synctest.Test(t, verifyCheckpointHistorySummaries)
++}
++
++func verifyCheckpointHistorySummaries(t *testing.T) {
+ 	dir := t.TempDir()
+ 	s := &Server{eventDir: dir}
+ 	for seq := 1; seq <= 3; seq++ {
