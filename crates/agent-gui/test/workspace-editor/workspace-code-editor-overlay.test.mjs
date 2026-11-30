@@ -535,6 +535,14 @@ test("discarding a snapshot does not discard edits arriving during the exit anim
   assert.equal(model.disposed, false);
 });
 
+test("workspace editor follows mouse-wheel input without an animated scroll queue", async t => {
+  const h = await setup(t);
+  await h.open("/work/package.json", JSON.stringify({ name: "openAgent", files: Array.from({ length: 68 }, (_, i) => `file${i}`) }, null, 2));
+  assert.equal(h.monaco.createCalls[0].smoothScrolling, false);
+  await h.open("/work/long.ts", "x".repeat(10_001));
+  assert.equal(h.monaco.effectiveOptions.smoothScrolling, false);
+});
+
 test("large and long-line tabs use lightweight options and small tabs restore language features", async t => {
   const h = await setup(t);
   assert.equal(h.monaco.createCalls.length, 0, "an empty overlay must not allocate an editor");

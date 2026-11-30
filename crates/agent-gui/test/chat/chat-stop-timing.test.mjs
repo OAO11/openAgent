@@ -183,6 +183,29 @@ test("a stop intent aborts a controller and handler registered later", () => {
   assert.equal(runtime.consumeConversationStop("conversation-1", 1), false);
   assert.equal(runtime.isConversationStopRequested("conversation-1"), true);
   assert.equal(runtime.consumeConversationStop("conversation-1", 2), true);
+
+  // A manual send can start as soon as the old run releases its sending state.
+  const { releaseChatRunUi } = loader.loadModule("src/pages/chat/runtime/chatRunFinalization.ts");
+  runtime.requestConversationStop("conversation-1");
+  const oldStop = runtime.getConversationStopRequestVersion("conversation-1");
+  runtime.requestConversationStop("other-conversation");
+  const nextController = new AbortController();
+  releaseChatRunUi({
+    acknowledgeStop: () => {
+      assert.equal(runtime.consumeConversationStop("conversation-1", oldStop), true);
+    },
+    clearAbortController: () => runtime.setConversationAbortController("conversation-1", null),
+    clearSendingState: () => {
+      assert.equal(runtime.isConversationStopRequested("conversation-1"), false);
+      runtime.setConversationAbortController("conversation-1", nextController);
+    },
+    clearToolStatus: noop,
+  });
+  assert.equal(nextController.signal.aborted, false);
+  assert.equal(runtime.isConversationStopRequested("other-conversation"), true);
+  runtime.requestConversationStop("conversation-1");
+  assert.equal(runtime.consumeConversationStop("conversation-1", oldStop), false);
+  assert.equal(runtime.isConversationStopRequested("conversation-1"), true);
   hookHarness.cleanup();
 });
 

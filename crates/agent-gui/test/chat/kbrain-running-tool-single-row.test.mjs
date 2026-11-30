@@ -27,9 +27,6 @@ const env = await createDomTestEnv({
     "@liveagent/ui/components/chat/AssistantStatus": {
       AssistantStatus: ({ children }) => children,
     },
-    "@liveagent/ui/components/chat/LazyCollapse": {
-      LazyCollapse: ({ children, open }) => (open ? children() : null),
-    },
     "@liveagent/adapters/assistantBubble": {
       readAskUserQuestionDeadline: () => undefined,
       useAskUserQuestionPending: () => false,
@@ -225,6 +222,46 @@ function renderRound(round, { approvalPending = false, detailedProgress = true }
     pendingApprovals.delete("bash-1");
   }
 }
+
+test("opening a settled batch does not read a folded row's result", () => {
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  let reads = 0;
+  const item = {
+    toolCall: { id: "probe", name: "Example", arguments: {} },
+    toolResult: {
+      toolCallId: "probe", toolName: "Example", isError: false,
+      content: [{ type: "text", get text() { reads++; return "result body"; } }],
+    },
+  };
+  const panelFor = (button) => document.getElementById(button.getAttribute("aria-controls"));
+  try {
+    act(() => root.render(React.createElement(ProcessDisclosureProvider,
+      { expandByDefault: false, detailedProgress: false },
+      React.createElement(ToolTraceGroup, { items: [item] }),
+    )));
+    const group = host.querySelector("button[aria-expanded]");
+    assert.equal(group.getAttribute("aria-expanded"), "false");
+    assert.equal(panelFor(group).hidden, true);
+    assert.equal(host.querySelector("[data-tool-trace-scroll]"), null);
+    act(() => group.click());
+    const row = panelFor(group).querySelector("button[aria-expanded]");
+    assert.equal(row.getAttribute("aria-expanded"), "false");
+    assert.equal(panelFor(row).hidden, true);
+    assert.equal(reads, 0);
+    act(() => row.click());
+    assert.equal(row.getAttribute("aria-expanded"), "true");
+    assert.ok(panelFor(row).textContent.includes("result body"));
+    assert.ok(reads > 0);
+    act(() => row.click());
+    assert.equal(panelFor(row).childElementCount, 0);
+    act(() => group.click());
+    assert.equal(panelFor(group).childElementCount, 0);
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
+});
 
 test.after(() => env.cleanup());
 

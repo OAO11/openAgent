@@ -1,8 +1,13 @@
 import { lstatSync, mkdirSync, mkdtempSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const buildTempRoot = fileURLToPath(new URL("../tmp", import.meta.url));
+const repo = resolve(fileURLToPath(new URL("..", import.meta.url)));
+const workspace = process.env.OPENAGENT_BUILD_WORKSPACE || repo;
+if (!isAbsolute(workspace) || (relative(repo, workspace) && relative(dirname(repo), workspace))) {
+  throw new Error("Build workspace must be the absolute path of the repository or its parent");
+}
+export const buildTempRoot = join(resolve(workspace), "tmp");
 
 export function ensureBuildTemp() {
   try { mkdirSync(buildTempRoot, { mode: 0o700 }); }

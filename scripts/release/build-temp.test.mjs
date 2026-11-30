@@ -14,7 +14,9 @@ function fixture(t) {
   return dir;
 }
 function run(command, args, cwd, extra = {}) {
-  const result = spawnSync(command, args, { cwd, env: { ...buildTempEnvironment(process.env, cwd), ...extra }, encoding: "utf8", timeout: 15000 });
+  const env = buildTempEnvironment(process.env, cwd);
+  delete env.OPENAGENT_BUILD_WORKSPACE; // Fixtures own their checkout unless the test explicitly overrides it.
+  const result = spawnSync(command, args, { cwd, env: { ...env, ...extra }, encoding: "utf8", timeout: 15000 });
   assert.ifError(result.error);
   return result;
 }
@@ -36,6 +38,27 @@ test("workspace build forwards arguments and refuses a redirected tmp", (t) => {
   const refused = build();
   assert.notEqual(refused.status, 0);
   assert.match(refused.stderr, /Expected a real directory/);
+});
+
+test("a nested checkout can use its containing workspace's tmp", (t) => {
+  const dir = fixture(t);
+  const checkout = join(dir, "repo");
+  mkdirSync(join(checkout, "scripts", "release"), { recursive: true });
+  const script = join(checkout, "scripts", "build-temp.mjs");
+  copyFileSync(join(root, "scripts/build-temp.mjs"), script);
+  const check = (workspace) => run(process.execPath, ["--input-type=module", "-e", "import {ensureBuildTemp} from './scripts/build-temp.mjs'; console.log(ensureBuildTemp())"], checkout, { OPENAGENT_BUILD_WORKSPACE: workspace });
+  const accepted = check(dir);
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.equal(accepted.stdout.trim(), join(dir, "tmp"));
+  for (const invalid of ["..", join(checkout, "elsewhere")]) assert.notEqual(check(invalid).status, 0);
+  if (process.platform === "win32") {
+    const ps = join(checkout, "scripts/release/new-windows-build-temp.ps1");
+    copyFileSync(join(root, "scripts/release/new-windows-build-temp.ps1"), ps);
+    const result = run("pwsh", ["-NoProfile", "-NonInteractive", "-File", ps], checkout, { OPENAGENT_BUILD_WORKSPACE: dir });
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(result.stdout.trim().startsWith(join(dir, "tmp", "w-")));
+  }
+  assert.equal(existsSync(join(checkout, "tmp")), false);
 });
 
 test("Windows release sets tmp before version checking and restores the caller on failure", { skip: process.platform !== "win32" }, (t) => {

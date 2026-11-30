@@ -838,6 +838,11 @@ export function useSendChatTurn(params: UseSendChatTurnParams) {
       if (!conversationRunStarted || conversationUiReleased) return;
       conversationUiReleased = true;
       releaseChatRunUi({
+        acknowledgeStop: () => {
+          if (runStopRequestVersion !== null) {
+            consumeConversationStop(conversationId, runStopRequestVersion);
+          }
+        },
         clearAbortController: () => setConversationAbortController(conversationId, null),
         clearSendingState: () => setConversationSendingState(conversationId, false),
         clearToolStatus: () => updateToolStatus(null, transcriptStore),
@@ -949,7 +954,6 @@ export function useSendChatTurn(params: UseSendChatTurnParams) {
       clearAbortSnapshot(transcriptStore);
       await finalizeConversationRun("cancelled");
       clearConversationStopHandler(conversationId, handleConversationStop);
-      consumeConversationStop(conversationId, runStopRequestVersion);
       pruneIdleConversationCaches([conversationId]);
       return true;
     }
@@ -1694,13 +1698,7 @@ export function useSendChatTurn(params: UseSendChatTurnParams) {
       await finalizeConversationRun(gatewayRuntimeFinalState);
       clearConversationStopHandler(conversationId, handleConversationStop);
       pruneIdleConversationCaches([conversationId]);
-      if (stopped) {
-        if (runStopRequestVersion !== null) {
-          consumeConversationStop(conversationId, runStopRequestVersion);
-        }
-      } else {
-        requestQueuedChatTurnProcessing(conversationId);
-      }
+      if (!stopped) requestQueuedChatTurnProcessing(conversationId);
     }
     return true;
   }

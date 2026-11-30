@@ -899,7 +899,7 @@ export function WorkspaceCodeEditorOverlay(props: WorkspaceCodeEditorOverlayProp
       model: null,
       contextmenu: false,
       scrollBeyondLastLine: false,
-      smoothScrolling: true,
+      smoothScrolling: false,
       tabSize: 2,
       theme: resolveEditorTheme(monaco.editor, colorTheme, theme),
     });

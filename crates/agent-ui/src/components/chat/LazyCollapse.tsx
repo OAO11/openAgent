@@ -74,12 +74,35 @@ const CollapseMotionShell = memo(function CollapseMotionShell(props: {
 
 // 内容首次展开时才挂载；AnimatePresence 负责等退出动画完成后再卸载。
 // 运行中的内容可在收起后继续保留内部状态。
-export function LazyCollapse(props: {
+type LazyCollapseProps = {
   open: boolean;
   retainWhileClosed?: boolean;
+  instant?: boolean;
+  id?: string;
   className?: string;
   children: () => ReactNode;
-}) {
+};
+
+// A retained instant body keeps its last visible children. No height measurement,
+// motion context, or hidden render callback is needed for nested tool disclosures.
+const InstantBody = memo(
+  function InstantBody({ render }: { render: (() => ReactNode) | null }) {
+    return render?.() ?? null;
+  },
+  (previous, next) => next.render === null || previous.render === next.render,
+);
+
+export function LazyCollapse(props: LazyCollapseProps) {
+  if (!props.instant) return <AnimatedCollapse {...props} />;
+  const { open, retainWhileClosed, children, className, id } = props;
+  return (
+    <div id={id} hidden={!open} aria-hidden={!open} className={cn("-mx-3 px-3", className)}>
+      {open || retainWhileClosed ? <InstantBody render={open ? children : null} /> : null}
+    </div>
+  );
+}
+
+function AnimatedCollapse(props: LazyCollapseProps) {
   const { open, retainWhileClosed = false, className, children } = props;
   const [hasOpened, setHasOpened] = useState(open);
   const prefersReducedMotion = useReducedMotion();
@@ -97,6 +120,7 @@ export function LazyCollapse(props: {
 
   return (
     <div
+      id={props.id}
       aria-hidden={!open}
       className={cn(
         // -mx-3/px-3: the collapse clips (overflow-hidden below, plus

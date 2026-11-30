@@ -5,10 +5,13 @@ export const TERMINAL_HISTORY_PERSIST_MAX_ATTEMPTS = 3;
 export const TERMINAL_HISTORY_PERSIST_RETRY_DELAY_MS = 150;
 
 export function releaseChatRunUi(params: {
+  acknowledgeStop?: () => void;
   clearAbortController: () => void;
   clearSendingState: () => void;
   clearToolStatus: () => void;
 }) {
+  // A new send must not observe the stop intent owned by the outgoing run.
+  params.acknowledgeStop?.();
   params.clearAbortController();
   params.clearSendingState();
   params.clearToolStatus();

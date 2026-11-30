@@ -63,6 +63,38 @@ test("active content remains mounted after the close animation", async () => {
   act(() => root.unmount());
 });
 
+test("instant disclosure freezes a hidden running body and releases settled content immediately", () => {
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const renders = [];
+  function render(open, retainWhileClosed, text) {
+    act(() => root.render(React.createElement(LazyCollapse, {
+      open, retainWhileClosed, instant: true, id: "trace-body",
+    }, () => {
+      renders.push(text);
+      return React.createElement("button", null, text);
+    })));
+  }
+  try {
+    render(false, true, "not opened");
+    assert.deepEqual(renders, []);
+    render(true, true, "first");
+    const button = container.querySelector("button");
+    assert.equal(button.textContent, "first");
+    render(false, true, "hidden");
+    render(false, true, "another flush");
+    assert.equal(container.querySelector("#trace-body").hidden, true);
+    assert.deepEqual(renders, ["first"]);
+    render(true, true, "latest");
+    assert.ok(container.querySelector("button") === button);
+    assert.equal(button.textContent, "latest");
+    render(false, false, "settled");
+    assert.equal(container.querySelector("button"), null);
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
 test.after(() => env.cleanup());
 
 function renderBody(root, { open, retainWhileClosed = true, text, onShellRender }) {

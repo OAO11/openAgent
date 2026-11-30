@@ -49,7 +49,7 @@ import {
 } from "@liveagent/ui/lib/chat/subagentControlTools";
 import { isPermissionDeniedToolResult } from "@liveagent/ui/lib/chat/toolPermissionDenied";
 import { cn } from "@liveagent/ui/lib/shared/utils";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { ChevronRight } from "../../IconSet";
 import {
   areStableValuesEqual,
@@ -143,6 +143,7 @@ function ToolCallItem({
   /** The subagent a status / steer / cancel / follow-up call is about, when known. */
   subagentLabel?: string;
 }) {
+  const bodyId = useId();
   const { t } = useLocale();
   const result = item.toolResult;
   const builtinResultKind = getBuiltinResultKind(result);
@@ -545,6 +546,7 @@ function ToolCallItem({
     </>
   );
   const resultContent =
+    effectiveOpen &&
     result &&
     !isShellSessionTool &&
     (!isAskUser || !askDetails) &&
@@ -553,9 +555,9 @@ function ToolCallItem({
         <ToolResultDisplay item={item} result={result} readOnly={readOnly} />
 
         {(() => {
+          if (builtinResultKind && builtinResultKind !== "read_image") return null;
           const resultText = toolResultMessageToText(result);
           if (!/\S/.test(resultText)) return null;
-          if (builtinResultKind && builtinResultKind !== "read_image") return null;
           // Exec output and SFTP transfers already render in full above.
           if (hasSshManagerResultView(item.toolCall.name, resultText, result.isError)) return null;
 
@@ -604,6 +606,8 @@ function ToolCallItem({
     ) : null;
   const body = (
     <LazyCollapse
+      instant
+      id={bodyId}
       open={effectiveOpen}
       retainWhileClosed={retainRunningToolContent && displayIsRunning}
     >
@@ -736,6 +740,7 @@ function ToolCallItem({
       <button
         type="button"
         aria-expanded={effectiveOpen}
+        aria-controls={bodyId}
         className={summaryClassName}
         onClick={() => {
           userInteractedRef.current = true;

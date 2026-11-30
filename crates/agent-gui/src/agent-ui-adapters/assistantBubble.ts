@@ -44,7 +44,7 @@ import {
   subscribeToolApprovals,
 } from "../lib/tools/toolApproval";
 
-export const deferLargeToolImages = false;
+export const deferLargeToolImages = true;
 export const retainRunningToolContent = true;
 
 export function usePendingToolApproval(

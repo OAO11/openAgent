@@ -9,7 +9,7 @@ import type { ToolTraceItem } from "@liveagent/ui/lib/chat/assistantBubbleAdapte
 import type { ChatFileLink } from "@liveagent/ui/lib/chat/chatFileLinks";
 import { isPermissionDeniedToolResult } from "@liveagent/ui/lib/chat/toolPermissionDenied";
 import { cn } from "@liveagent/ui/lib/shared/utils";
-import { memo, useMemo } from "react";
+import { memo, useId, useMemo } from "react";
 import {
   AppWindow,
   Bot,
@@ -179,6 +179,7 @@ function ToolTraceGroupInner(props: {
     onOpenFileLink,
     showTurnStatus = false,
   } = props;
+  const bodyId = useId();
   const { locale, t } = useLocale();
   const detailedProgress = useDetailedProgress();
   const counts = useMemo(
@@ -268,6 +269,7 @@ function ToolTraceGroupInner(props: {
       <button
         type="button"
         aria-expanded={open}
+        aria-controls={bodyId}
         aria-label={open ? t("chat.tool.collapseActivity") : t("chat.tool.expandActivity")}
         className={cn(
           "-mx-1.5 flex w-fit max-w-bleed-0p75rem cursor-pointer select-none items-center gap-1.5",
@@ -292,7 +294,12 @@ function ToolTraceGroupInner(props: {
         ) : null}
       </button>
 
-      <LazyCollapse open={open} retainWhileClosed={retainRunningToolContent && counts.running > 0}>
+      <LazyCollapse
+        instant
+        id={bodyId}
+        open={open}
+        retainWhileClosed={retainRunningToolContent && counts.running > 0}
+      >
         {() => (
           // 横向内缩与折叠头按钮同口径（外扩量恒等于内补量），组内每行的图标
           // 才和组头图标落在同一条竖线上；12px 的外扩给行内 6px 的悬停底色和

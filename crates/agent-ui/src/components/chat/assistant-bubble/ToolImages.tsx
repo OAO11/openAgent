@@ -332,43 +332,10 @@ export function ToolResultImagePreview(props: {
   const estimatedBytes = sizeBytes ?? estimateBase64Bytes(image.data);
   const shouldDeferImage =
     deferLargeToolImages && estimatedBytes > LARGE_TOOL_IMAGE_INLINE_THRESHOLD_BYTES;
-  const [shouldLoad, setShouldLoad] = useState(readOnly ? true : !shouldDeferImage);
-  const [previewOpen, setPreviewOpen] = useState(false);
-  const [actionError, setActionError] = useState<string | null>(null);
-  const [imageStatus, setImageStatus] = useState<ToolImageLoadState>("loading");
-  const imageRef = useRef<HTMLImageElement | null>(null);
-  const src = getImageDataUrl(image);
-  const imageDetail = `${alt} · ${formatToolResultBytes(estimatedBytes)}`;
-  const slides = useMemo<ImagePreviewSlide[]>(
-    () => [
-      {
-        src,
-        alt,
-        title: alt,
-        dataBase64: image.data,
-        mimeType: image.mimeType,
-        sizeBytes: estimatedBytes,
-        fileName: `tool-image-${id}.${imageFileExtension(image.mimeType)}`,
-      },
-    ],
-    [alt, estimatedBytes, id, image, src],
-  );
-
-  useEffect(() => {
-    setShouldLoad(readOnly ? true : !shouldDeferImage);
-    setImageStatus(src ? "loading" : "error");
-    setPreviewOpen(false);
-  }, [readOnly, shouldDeferImage, src]);
-
-  useEffect(() => {
-    if (!shouldLoad || !src) return;
-    const completedState = getCompletedImageLoadState(imageRef.current);
-    if (completedState) {
-      setImageStatus(completedState);
-    }
-  }, [shouldLoad, src]);
-
+  const [requestedImage, setRequestedImage] = useState<ImageContent | null>(null);
+  const shouldLoad = readOnly || !shouldDeferImage || requestedImage === image;
   if (!shouldLoad) {
+    const imageDetail = `${alt} · ${formatToolResultBytes(estimatedBytes)}`;
     return (
       <button
         type="button"
@@ -378,7 +345,7 @@ export function ToolResultImagePreview(props: {
           "text-center text-muted-foreground transition-colors",
           "hover:border-glass-border-strong hover:bg-glass-fill/75 hover:text-foreground",
         )}
-        onClick={() => setShouldLoad(true)}
+        onClick={() => setRequestedImage(image)}
         title={alt}
         aria-label={`${t("chat.image.load")} ${alt}`}
       >
@@ -400,6 +367,42 @@ export function ToolResultImagePreview(props: {
       </button>
     );
   }
+
+  return (
+    <LoadedToolResultImage image={image} alt={alt} id={id} sizeBytes={estimatedBytes} />
+  );
+}
+
+function LoadedToolResultImage({ image, alt, id, sizeBytes }: {
+  image: ImageContent;
+  alt: string;
+  id: string;
+  sizeBytes: number;
+}) {
+  const { t } = useLocale();
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [imageStatus, setImageStatus] = useState<ToolImageLoadState>("loading");
+  const imageRef = useRef<HTMLImageElement | null>(null);
+  const src = getImageDataUrl(image);
+  const imageDetail = `${alt} · ${formatToolResultBytes(sizeBytes)}`;
+  const slides = useMemo<ImagePreviewSlide[]>(
+    () => [{
+      src,
+      alt,
+      title: alt,
+      dataBase64: image.data,
+      mimeType: image.mimeType,
+      sizeBytes,
+      fileName: `tool-image-${id}.${imageFileExtension(image.mimeType)}`,
+    }],
+    [alt, id, image, sizeBytes, src],
+  );
+
+  useEffect(() => {
+    setImageStatus(getCompletedImageLoadState(imageRef.current) ?? "loading");
+    setPreviewOpen(false);
+  }, [src]);
 
   const canPreview = imageStatus === "loaded";
   const imageFrame = (

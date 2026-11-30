@@ -16,6 +16,7 @@
   },
   "bundle": {
     "createUpdaterArtifacts": true,
+    "useLocalToolsDir": true,
     "targets": [
       "nsis"
     ],

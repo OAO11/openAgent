@@ -45,6 +45,8 @@ node scripts/generate-builtin-skills.mjs --check
 
 Linux、Windows 的根目录 `pnpm build`、`preview:build`、`build:gui`、`build:e2e:desktop` 和 K-brain 源码构建会将 `TEMP`、`TMP`、`TMPDIR`、`GOTMPDIR` 指向仓库根目录 `tmp/` 或其专用子目录，不依赖启动时的工作目录。Windows 本地发布和 CI 也使用这个目录；本地发布脚本退出时恢复调用者的环境。不要将 `tmp/` 链接到系统临时目录或安装目录。
 
+Windows 本地发布时，可以在启动工具前把 `OPENAGENT_BUILD_WORKSPACE` 设置为当前工作目录的绝对路径（仓库本身或直接上级）。Windows 打包脚本和 Node 构建入口将共用该目录下的 `tmp/`。此设置不控制命令宿主自身的日志或已运行的浏览器进程。
+
 `tmp/` 不提交，也不作为发布制品。源码构建和冒烟测试仅回收各自新建的工作目录；稳定性测试保留本次目录供诊断。Go 测试继续使用独立的应用数据目录和 Git 搜索边界。`target/`、`dist/releases/`、后端制品和工具链持久缓存的位置不变；临时目录设置不等同于重定向用户配置或缓存。
 
 桌面端启动的 K-brain 使用应用数据目录下的 `tmp/` 存放命令日志和运行时临时文件。更新并重启后生效；不会修改 Windows 系统环境变量，也不会迁移或删除旧日志。
