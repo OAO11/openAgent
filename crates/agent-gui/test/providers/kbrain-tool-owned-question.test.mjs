@@ -55,7 +55,7 @@ test("an SSHManager host-key question stays on the SSHManager call and its resul
         appendMessagesToConversation: (state, messages) => ({ ...state, messages }),
       },
       "../../../lib/chat/history/chatHistory": { buildConversationStateFromWindow: (window) => window },
-      "../../../lib/kbrain/history": { getKBrainHistoryWindow: async () => ({ messages: [] }) },
+      "../../../lib/kbrain/history": { getKBrainHistoryWindow: async () => ({ segments: [], transcript: { items: [] } }) },
       "../../../lib/kbrain/runtimeConnection": {
         getConfiguredKBrainConnection: () => ({ baseUrl: "http://ssh-question.test" }),
       },
@@ -152,6 +152,7 @@ test("an SSHManager host-key question stays on the SSHManager call and its resul
           answers: body.answers.map((answer) => ({ ...answer, prompt: request.questions[0].prompt })),
         });
         emit("tool.result", { tool_result: { id: "call-ssh", name: "SSHManager", output: EXEC_OUTPUT } });
+        emit("assistant.text.delta", { text: "The host reports Linux web 6.1.0." });
         emit("run.completed", {});
         controller.close();
       });

@@ -664,6 +664,7 @@ export async function runKBrainConversationTurn(params: Params): Promise<void> {
         const restored = restoreUnpersistedReply(
           await getKBrainHistoryWindow(params.conversationId),
           projected,
+          !attachClientRequestId ? localInput?.id : undefined,
         );
         // A stopped reply with no stored message is added back by the merge.
         state = mergeUnacceptedKBrainInputs(

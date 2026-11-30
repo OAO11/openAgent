@@ -46,7 +46,7 @@ function loadProduction() {
     "../../../lib/chat/messages/uiMessages": ui,
     "../../../lib/chat/conversation/conversationState": { appendMessagesToConversation: (state, messages) => ({ ...state, messages }) },
     "../../../lib/chat/history/chatHistory": { buildConversationStateFromWindow: (window) => window },
-    "../../../lib/kbrain/history": { getKBrainHistoryWindow: async () => ({ messages: [] }) },
+    "../../../lib/kbrain/history": { getKBrainHistoryWindow: async () => ({ segments: [], transcript: { items: [] } }) },
     "../../../lib/kbrain/runtimeConnection": { getConfiguredKBrainConnection: () => ({ baseUrl: "http://elicit.test" }) },
     "./runtimeConnection": {
       getConfiguredKBrainConnection: () => ({ baseUrl: "http://elicit.test" }),
@@ -85,6 +85,7 @@ async function runTurn({ mode, capability = true }) {
     emit("elicitation.requested", request);
     emit("elicitation.resolved", record);
     emit("tool.result", { tool_result: { id: "call-1", name: "mcp__deploy__ship", output: "done", elicitations: [{ ...record, fields: request.fields }] } });
+    emit("assistant.text.delta", { text: "The requested interaction has finished." });
     emit("run.completed", {});
     controller.close();
   };
@@ -125,7 +126,8 @@ async function runTurn({ mode, capability = true }) {
       } else {
         // Without the option K-brain declines on its own and records it on the call.
         emit("tool.result", { tool_result: { id: "call-1", name: "mcp__deploy__ship", output: "declined", elicitations: [{ server: "deploy", message: request.message, fields: request.fields, action: "decline", reason: "no_client" }] } });
-        emit("run.completed", {});
+        emit("assistant.text.delta", { text: "The requested interaction has finished." });
+    emit("run.completed", {});
         controller.close();
       }
     } }), { headers: { "content-type": "text/event-stream" } });

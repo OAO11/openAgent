@@ -25,8 +25,14 @@ export function backendStabilityCommands({ full = false, build = false, artifact
 }
 
 export function backendStabilityEnvironment(parent, caches, state, home) {
+  const clean = Object.fromEntries(Object.entries(parent).filter(([key]) =>
+    !/^(LIVEAGENT_|OPENAGENT_|K_BRAIN_)/i.test(key)));
   return {
-    ...parent, ...caches, GOMAXPROCS: "2", HOME: home, USERPROFILE: home,
+    ...clean, ...caches, GOMAXPROCS: "2", HOME: home, USERPROFILE: home,
+    APPDATA: path.join(home, "AppData", "Roaming"),
+    LOCALAPPDATA: path.join(home, "AppData", "Local"),
+    XDG_CONFIG_HOME: path.join(home, ".config"), XDG_DATA_HOME: path.join(home, ".local", "share"),
+    CODEX_HOME: path.join(home, ".codex"), CLAUDE_CONFIG_DIR: path.join(home, ".claude"),
     // The upstream test guard accepts only descendants of the OS temp root.
     // Clear inherited overrides so tests' own t.Setenv(K_BRAIN_HOME, ...) wins.
     TMP: state, TEMP: state, TMPDIR: state,

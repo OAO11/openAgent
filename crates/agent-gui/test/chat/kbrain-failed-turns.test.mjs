@@ -297,9 +297,16 @@ for (const mode of ["drop", "auth", "stop-before-output"]) {
       assert.equal(turnErrorOf(reply.rounds), "unexpected EOF");
       // Reopening the conversation later in this app session reads the same history.
       const { getKBrainHistoryWindow } = turnLoader.loadModule("src/lib/kbrain/history.ts");
-      const reread = (await getKBrainHistoryWindow(`failed-${mode}`)).segments.at(-1).messages.at(-1);
-      assert.deepEqual(reread.content, [{ type: "text", text: "Here is the first part " }]);
+      const window = await getKBrainHistoryWindow(`failed-${mode}`);
+      const reread = window.segments.at(-1).messages.at(-1);
+      assert.deepEqual(reread.content, [], "uncommitted text never enters authoritative history/model context");
       assert.equal(reread.errorMessage, "unexpected EOF");
+      const { buildConversationStateFromWindow } = turnLoader.loadModule("src/lib/chat/history/chatHistory.ts");
+      const { mergeUnacceptedKBrainInputs } = turnLoader.loadModule("src/lib/kbrain/historySync.ts");
+      const reopened = mergeUnacceptedKBrainInputs(`failed-${mode}`, buildConversationStateFromWindow(window));
+      const restored = reopened.transcript.items.at(-1);
+      assert.equal(restored.rounds.flatMap((round) => round.blocks).filter((block) => block.kind === "text").map((block) => block.text).join(""), "Here is the first part ");
+      assert.equal(turnErrorOf(restored.rounds), "unexpected EOF");
     } else if (mode === "auth") {
       assert.equal(text, "", "the raw error is not reply markdown");
       assert.equal(turnErrorOf(reply.rounds), AUTH_ERROR);

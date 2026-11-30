@@ -55,6 +55,12 @@ node scripts/generate-builtin-skills.mjs --check
 
 本地 Markdown 图片仅在接近可见区域时加载，共享最多 2 个读取任务、单图 25 MiB 和 64 MiB Blob/URL 保留预算；离屏和关闭时释放资源。此预算不包含浏览器解码像素或整个进程内存。远程图片代理在读取过程中执行 25 MiB 限额，并限制并发下载。
 
+## 回复完整性
+
+聊天正文按模型回复和工具调用的顺序保留；最终快照补齐对应回复，不覆盖前面的工具记录。历史读取暂未包含结论时，当前应用会话保留只用于显示的恢复内容，不把它重新写入模型上下文；历史到达后不重复显示。未落盘正文的恢复缓存不会跨应用重启保存。
+
+工具执行后若模型只返回空白或思考内容，后端记录失败，界面显示错误及重试入口，而不是显示为正常完成；不会自动重放已经执行的工具。输出长度到达上限会明确提示继续生成，主动停止仍显示为停止。成功交付图片或提交计划等无需额外正文的情况单独处理。
+
 ## 安装包与在线更新
 
 从本仓库 Releases 下载安装包。正式版数据位于 `<安装目录>\data`，开发预览默认使用 `%USERPROFILE%\.openagent`。安装目录应允许当前用户写入；升级及默认卸载保留数据，卸载时明确选择删除数据才清理。
@@ -70,6 +76,8 @@ node scripts/generate-builtin-skills.mjs --check
 将 `dist/releases/<tag>` 中的 Setup、`.sig`、`latest.json` 和 `SHA256SUMS.txt` 发布到对应 Release。CI 通过仓库 Secrets 提供 `TAURI_SIGNING_PRIVATE_KEY` 和 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`；不覆盖已有 Release。发布说明由 GitHub 根据提交生成，不依赖仓库文档。
 
 应用从 `OAO11/openAgent` Releases 检查更新，使用项目公钥验证安装包。Git 提交不会直接更新客户端，需发布更高版本的签名安装包。Setup 使用 NSIS 和系统 WebView2，缺少 WebView2 时联网安装运行时；更新签名不等同于 Windows 发布者证书。
+
+`Follow stable K-brain releases` 工作流每小时检查上游稳定版；只有补丁应用、测试、构建和签名校验通过才发布新版 openAgent。补丁冲突或验证失败时停止，不覆盖已有安装。K-brain 随 openAgent 升级，需要用户安装新版并重启，不会在对话运行中独立替换后端。
 
 ## 来源与许可证
 

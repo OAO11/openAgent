@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { defaultArtifact, platformFor, readLock, resolveTarget, root } from "./prepare-kbrain.mjs";
+import { backendStabilityEnvironment } from "./test-kbrain-backend-stability.mjs";
 
 // Build a detached checkout, never the developer's uncommitted working tree.
 export async function buildSource(options = {}) {
@@ -32,11 +33,15 @@ export async function buildSource(options = {}) {
     }
     const env = { ...process.env, CGO_ENABLED: "0", GOOS: platform.goos, GOARCH: platform.goarch };
     if (options.test) {
+      const home = join(temporary, "test-home");
+      await mkdir(home, { recursive: true });
+      const caches = JSON.parse(run("go", ["env", "-json", "GOPATH", "GOCACHE", "GOMODCACHE"], { cwd: source, env, encoding: "utf8" }));
+      const testEnv = backendStabilityEnvironment(env, caches, temporary, home);
       // These permission cases cover the upstream alias change without invoking
       // Linux /proc shell fixtures through Windows' optional WSL bash.
-      run("go", ["test", "./internal/permissions", "-run", "^(TestSystemPathAliases|TestPathRuleMatchesMacOSPrivateSpelling)$"], { cwd: source, env, stdio: "inherit" });
-      run("go", ["test", "./internal/protocol"], { cwd: source, env, stdio: "inherit" });
-      run("go", ["test", "./internal/ai", "./internal/config", "./internal/routing", "./internal/agent", "./internal/backend", "./internal/resources", "./internal/prompts", "./internal/skills", "-run", "OpenAgent"], { cwd: source, env, stdio: "inherit" });
+      run("go", ["test", "./internal/permissions", "-run", "^(TestSystemPathAliases|TestPathRuleMatchesMacOSPrivateSpelling)$"], { cwd: source, env: testEnv, stdio: "inherit" });
+      run("go", ["test", "./internal/protocol"], { cwd: source, env: testEnv, stdio: "inherit" });
+      run("go", ["test", "./internal/ai", "./internal/config", "./internal/routing", "./internal/agent", "./internal/backend", "./internal/resources", "./internal/prompts", "./internal/skills", "-run", "OpenAgent"], { cwd: source, env: testEnv, stdio: "inherit" });
     }
     const sha256 = {};
     for (const [kind, command] of [["backend", "./cmd/kn"], ["computer", "./cmd/k-brain-computer"]]) {

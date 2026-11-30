@@ -1,11 +1,16 @@
 import {
+  GenerationLimitNotice,
   GenerationStoppedNotice,
   isInterruptedByShutdown,
   isStoppedReply,
 } from "@liveagent/ui/components/chat/AssistantStatus";
 import { ChangedFilesCard } from "@liveagent/ui/components/chat/ChangedFilesCard";
 import { TurnErrorNotice } from "@liveagent/ui/components/chat/TurnErrorNotice";
-import { turnErrorDetailOf, turnErrorOf } from "@liveagent/ui/lib/chat/assistantStatus";
+import {
+  isLengthLimitedReply,
+  turnErrorDetailOf,
+  turnErrorOf,
+} from "@liveagent/ui/lib/chat/assistantStatus";
 import { collectChangedFiles } from "@liveagent/ui/lib/chat/changedFiles";
 import type { ChatFileLink } from "@liveagent/ui/lib/chat/chatFileLinks";
 import type { ConversationMentionReference } from "@liveagent/ui/lib/chat/mentionReferences";
@@ -74,6 +79,7 @@ const AssistantFooterUnit = memo(function AssistantFooterUnit(props: {
       data-assistant-row
       className={cn("group/assistant w-full max-w-full", compacted && "opacity-70")}
     >
+      {isLengthLimitedReply(unit.rounds) ? <GenerationLimitNotice className="mb-1" /> : null}
       {isStoppedReply(unit.rounds) ? (
         <GenerationStoppedNotice
           className="mb-1"

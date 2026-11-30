@@ -23,6 +23,7 @@ registerTranslations({
     "chat.turnError.badRequest.title": "请求被拒绝",
     "chat.turnError.badRequest.body":
       "供应商拒绝了这次请求。请检查模型和供应商设置，或展开详情查看原因。",
+    "chat.turnStopped.length": "已达到输出长度上限，回复可能尚未完成。可发送“继续”请求补全。",
     "chat.turnStopped.shutdown": "已中断（后端已重启）",
     "chat.turnError.unknown.title": "请求失败",
     "chat.turnError.unknown.body": "这一轮没有完成。可以重试，或展开详情查看原始错误。",
@@ -55,6 +56,8 @@ registerTranslations({
     "chat.turnError.badRequest.title": "Request rejected",
     "chat.turnError.badRequest.body":
       "The provider rejected this request. Check the model and provider settings, or open the details for the reason.",
+    "chat.turnStopped.length":
+      "The output limit was reached; this reply may be incomplete. Ask to continue to finish it.",
     "chat.turnStopped.shutdown": "Interrupted (the backend restarted)",
     "chat.turnError.unknown.title": "Request failed",
     "chat.turnError.unknown.body":

@@ -1,0 +1,531 @@
+diff --git a/internal/agent/agent.go b/internal/agent/agent.go
+index f4eceeb..6c7aa3c 100644
+--- a/internal/agent/agent.go
++++ b/internal/agent/agent.go
+@@ -993,6 +993,9 @@ func (a *Agent) turnPending(ctx context.Context, input string, parts []ai.Conten
+ 				continue
+ 			}
+ 
++			if err := a.checkTurnCompletion(ctx); err != nil {
++				return "", err
++			}
+ 			if !a.compacted {
+ 				if cerr := a.maybeCompact(ctx, ev); cerr != nil {
+ 					return "", cerr
+@@ -1588,5 +1591,8 @@ func (a *Agent) finalAnswer(ctx context.Context, ev Events) (string, error) {
+ 	}
+ 	a.appendResponse(msg, usage)
+ 	a.compacted = false
++	if err := a.checkTurnCompletion(ctx); err != nil {
++		return "", err
++	}
+ 	return msg.Content, nil
+ }
+diff --git a/internal/agent/openagent_turn_completion.go b/internal/agent/openagent_turn_completion.go
+new file mode 100644
+index 0000000..e211df6
+--- /dev/null
++++ b/internal/agent/openagent_turn_completion.go
+@@ -0,0 +1,85 @@
++package agent
++
++import (
++	"context"
++	"errors"
++	"strings"
++
++	"github.com/Stack-Cairn/K-brain/internal/ai"
++)
++
++// ErrEmptyFinalAnswer is a failed delivery, not permission to rerun a turn or
++// its tools. In particular, earlier commentary is not a final answer after a
++// tool round. Do not retry here: tools may already have had external effects.
++var ErrEmptyFinalAnswer = &ai.EmptyResponseError{}
++
++var errFinalAnswerToolCalls = errors.New("provider requested tools in the final-answer-only response; tools were not executed")
++
++// checkTurnCompletion runs only at a real turn exit, after steering, output
++// limit continuation and stop hooks have had their normal opportunity to run.
++// The response has just been appended; mark that same record failed so backend
++// persistence publishes one failed assistant message and a run.failed terminal.
++func (a *Agent) checkTurnCompletion(ctx context.Context) error {
++	if err := ctx.Err(); err != nil {
++		return err
++	}
++	a.msgsMu.Lock()
++	defer a.msgsMu.Unlock()
++	if len(a.Messages) == 0 {
++		return ErrEmptyFinalAnswer
++	}
++	last := &a.Messages[len(a.Messages)-1]
++	var err error
++	switch {
++	case len(last.ToolCalls) > 0:
++		err = errFinalAnswerToolCalls
++	case last.StopReason == ai.StopReasonLength:
++		// Preserve the explicit budget outcome even for clients that do not
++		// append a visible truncation note. Never accept dangling calls above.
++		return nil
++	case strings.TrimSpace(last.TextContent()) != "" || completionImage(last.Parts):
++		return nil
++	case completionImageTools(a.Messages[:len(a.Messages)-1]):
++		return nil
++	default:
++		err = ErrEmptyFinalAnswer
++	}
++	last.Role = "assistant"
++	last.StopReason, last.Error = ai.StopReasonError, err.Error()
++	// A final-answer-only response must never leave dangling tool calls in
++	// request history. Neither they nor provider replay data were executed.
++	last.ToolCalls, last.Replay = nil, nil
++	return err
++}
++
++func completionImage(parts []ai.ContentPart) bool {
++	for _, part := range parts {
++		if part.Type == "image_url" && part.ImageURL != nil && strings.TrimSpace(part.ImageURL.URL) != "" {
++			return true
++		}
++	}
++	return false
++}
++
++// Only the immediately preceding tool round may satisfy image-only delivery.
++// Old images/user attachments and screenshots accompanying a textual inspection
++// result are not a final answer. Image succeeds even for non-vision models: its
++// UI delivery is independent of model-facing attachments. Failed/cancelled tools
++// and mixed rounds still need a final answer.
++func completionImageTools(messages []ai.Message) bool {
++	found := false
++	for i := len(messages) - 1; i >= 0 && messages[i].Role == "tool"; i-- {
++		msg := messages[i]
++		if msg.StopReason == ai.StopReasonError || msg.StopReason == ai.StopReasonCancelled {
++			return false
++		}
++		// tools.ExecuteResult normalizes an empty tool text to this placeholder.
++		text := strings.TrimSpace(msg.TextContent())
++		imageOnly := (text == "" || text == "(no output)") && completionImage(msg.Parts)
++		if msg.Name != "Image" && !imageOnly {
++			return false
++		}
++		found = true
++	}
++	return found
++}
+diff --git a/internal/agent/openagent_turn_completion_boundaries_test.go b/internal/agent/openagent_turn_completion_boundaries_test.go
+new file mode 100644
+index 0000000..0675d31
+--- /dev/null
++++ b/internal/agent/openagent_turn_completion_boundaries_test.go
+@@ -0,0 +1,67 @@
++package agent
++
++import (
++	"context"
++	"errors"
++	"testing"
++
++	"github.com/Stack-Cairn/K-brain/internal/ai"
++)
++
++func TestOpenAgentTurnCompletionBoundaries(t *testing.T) {
++	image := ai.ImagePart("png", toolImageFixture("image"))
++	for _, tc := range []struct {
++		name   string
++		before []ai.Message
++		reply  ai.Message
++		ok     bool
++	}{
++		{name: "assistant image", reply: ai.Message{Parts: []ai.ContentPart{image}}, ok: true},
++		{name: "text part", reply: ai.Message{Parts: []ai.ContentPart{{Type: "text", Text: "好"}}}, ok: true},
++		{name: "user image is not delivery", before: []ai.Message{{Role: "user", Parts: []ai.ContentPart{image}}}},
++		{name: "old image is not delivery", before: []ai.Message{{Role: "tool", Name: "Image"}, {Role: "user", Content: "next"}}},
++		{name: "failed image", before: []ai.Message{{Role: "tool", Name: "Image", StopReason: ai.StopReasonError}}},
++		{name: "cancelled image", before: []ai.Message{{Role: "tool", Name: "Image", StopReason: ai.StopReasonCancelled}}},
++		{name: "mixed round", before: []ai.Message{{Role: "tool", Name: "echo", Content: "work"}, {Role: "tool", Name: "Image"}}},
++		{name: "placeholder without image", before: []ai.Message{{Role: "tool", Content: "(no output)"}}},
++		{name: "explicit empty length", reply: ai.Message{StopReason: ai.StopReasonLength}, ok: true},
++		{name: "reasoning length", reply: ai.Message{Reasoning: "thinking", StopReason: ai.StopReasonLength}, ok: true},
++		{name: "later tool round invalidates image", before: []ai.Message{{Role: "tool", Name: "Image"}, {Role: "assistant"}, {Role: "tool", Name: "echo", Content: "work"}}},
++		{name: "budget note", reply: ai.Message{Content: "\n[response truncated by output limit]", StopReason: ai.StopReasonLength}, ok: true},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			tc.reply.Role = "assistant"
++			ag := &Agent{Messages: append(tc.before, tc.reply)}
++			err := ag.checkTurnCompletion(t.Context())
++			if (err == nil) != tc.ok {
++				t.Fatalf("error=%v", err)
++			}
++			if tc.ok && ag.LastStopReason() != tc.reply.StopReason {
++				t.Fatal("changed successful stop reason")
++			}
++			if !tc.ok && !errors.Is(err, ErrEmptyFinalAnswer) {
++				t.Fatalf("wrong failure=%v", err)
++			}
++		})
++	}
++	// Invalid tool calls must fail before either budget or image exemptions.
++	for _, stop := range []ai.StopReason{ai.StopReasonStop, ai.StopReasonLength} {
++		ag := &Agent{Messages: []ai.Message{{Role: "tool", Name: "Image"}, {Role: "assistant", StopReason: stop, ToolCalls: []ai.ToolCall{{ID: "unexecuted"}}, Replay: &ai.ProviderReplay{}}}}
++		if err := ag.checkTurnCompletion(t.Context()); !errors.Is(err, errFinalAnswerToolCalls) {
++			t.Fatalf("dangling call: %v", err)
++		}
++		last := ag.Messages[1]
++		if last.StopReason != ai.StopReasonError || len(last.ToolCalls) != 0 || last.Replay != nil {
++			t.Fatalf("dangling call retained: %+v", last)
++		}
++	}
++	ctx, cancel := context.WithCancel(t.Context())
++	cancel()
++	ag := &Agent{Messages: []ai.Message{{Role: "assistant"}}}
++	if err := ag.checkTurnCompletion(ctx); !errors.Is(err, context.Canceled) {
++		t.Fatalf("cancel=%v", err)
++	}
++	if ag.LastStopReason() == ai.StopReasonError {
++		t.Fatal("cancellation rewritten to provider failure")
++	}
++}
+diff --git a/internal/agent/openagent_turn_completion_test.go b/internal/agent/openagent_turn_completion_test.go
+new file mode 100644
+index 0000000..d3304ee
+--- /dev/null
++++ b/internal/agent/openagent_turn_completion_test.go
+@@ -0,0 +1,151 @@
++package agent
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"sync/atomic"
++	"testing"
++
++	"github.com/Stack-Cairn/K-brain/internal/ai"
++	"github.com/Stack-Cairn/K-brain/internal/tools"
++)
++
++func TestOpenAgentTurnCompletion(t *testing.T) {
++	for _, tc := range []struct {
++		name, final, tool string
++		wantError, budget bool
++	}{
++		{name: "empty", final: `{"content":""}`, wantError: true},
++		{name: "whitespace", final: `{"content":" \n\t"}`, wantError: true},
++		{name: "reasoning only", final: `{"reasoning_content":"thinking"}`, wantError: true},
++		{name: "after tool", tool: "echo", final: `{"content":""}`, wantError: true},
++		{name: "reasoning after tool", tool: "echo", final: `{"reasoning_content":"thinking"}`, wantError: true},
++		{name: "budget final", tool: "echo", final: `{"content":""}`, wantError: true, budget: true},
++		{name: "budget unexpected tool", tool: "echo", final: `{"tool_calls":[{"index":0,"id":"extra","type":"function","function":{"name":"echo","arguments":"{}"}}]}`, wantError: true, budget: true},
++		{name: "short no tool", final: `{"content":"好"}`},
++		{name: "short after tool", tool: "echo", final: `{"content":"OK"}`},
++		{name: "image delivery", tool: "Image", final: `{"content":""}`},
++		{name: "image delivery without vision", tool: "Image", final: `{"content":""}`},
++		{name: "image delivery without vision at budget", tool: "Image", final: `{"content":""}`, budget: true},
++		{name: "image only tool result", tool: "picture", final: `{"content":""}`},
++		{name: "screenshot is not final delivery", tool: "capture", final: `{"content":""}`, wantError: true},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			var requests, executions atomic.Int32
++			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++				n := requests.Add(1)
++				var request ai.Request
++				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
++					t.Error(err)
++				}
++				w.Header().Set("Content-Type", "text/event-stream")
++				if tc.tool != "" && n == 1 {
++					fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Working on it\",\"tool_calls\":[{\"index\":0,\"id\":\"once\",\"type\":\"function\",\"function\":{\"name\":%q,\"arguments\":\"{}\"}}]}}]}\n\n", tc.tool)
++				} else {
++					if tc.budget && len(request.Tools) != 0 {
++						t.Error("budget final request offered tools")
++					}
++					fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":%s,\"finish_reason\":\"stop\"}]}\n\n", tc.final)
++				}
++				fmt.Fprint(w, "data: [DONE]\n\n")
++			}))
++			defer srv.Close()
++			ag := New(ai.New(srv.URL, "key"), "model", 100, "sys")
++			ag.Vision = !strings.Contains(tc.name, "without vision")
++			if tc.budget {
++				ag.MaxTurns = 1
++			}
++			if tc.tool != "" {
++				ag.Tools = []tools.Tool{{Def: ai.NewTool(tc.tool, "fixture", `{"type":"object"}`), Run: func(ctx context.Context, _ json.RawMessage) (string, error) {
++					executions.Add(1)
++					if tc.tool == "picture" || tc.tool == "capture" {
++						tools.AttachImage(ctx, "png", toolImageFixture("delivery"))
++					}
++					if tc.tool == "picture" {
++						return "", nil
++					}
++					return "delivered", nil
++				}}}
++			}
++			_, err := ag.Turn(t.Context(), "test", Events{})
++			if (err != nil) != tc.wantError {
++				t.Fatalf("error=%v, want failure=%v", err, tc.wantError)
++			}
++			if tc.wantError {
++				history := ag.MessagesSnapshot()
++				last := history[len(history)-1]
++				if last.StopReason != ai.StopReasonError || last.Error == "" {
++					t.Fatalf("failure not recorded: %+v", last)
++				}
++				if strings.Contains(tc.name, "reasoning") && last.Reasoning != "thinking" {
++					t.Fatalf("lost reasoning: %+v", last)
++				}
++				if tc.tool != "" && history[len(history)-2].Role != "tool" {
++					t.Fatal("lost the completed tool result")
++				}
++				if len(last.ToolCalls) != 0 {
++					t.Fatal("unexecuted final calls persisted as executable history")
++				}
++			}
++			wantRequests, wantTools := int32(1), int32(0)
++			if tc.tool != "" {
++				wantRequests, wantTools = 2, 1
++			}
++			if requests.Load() != wantRequests || executions.Load() != wantTools {
++				t.Fatalf("unexpected replay: requests=%d tools=%d", requests.Load(), executions.Load())
++			}
++		})
++	}
++}
++
++func TestOpenAgentTurnMissingTerminal(t *testing.T) {
++	for _, body := range []string{
++		"data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n",
++		"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"thinking\"}}]}\n\n",
++		"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":1}}\n\n",
++	} {
++		t.Run(body, func(t *testing.T) {
++			var requests atomic.Int32
++			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++				requests.Add(1)
++				w.Header().Set("Content-Type", "text/event-stream")
++				fmt.Fprint(w, body)
++			}))
++			defer srv.Close()
++			client := ai.New(srv.URL, "key")
++			client.MaxRetries = 1
++			ag := New(client, "model", 100, "sys")
++			_, err := ag.Turn(t.Context(), "test", Events{})
++			if err == nil || !strings.Contains(err.Error(), "completion event") {
++				t.Fatalf("error=%v", err)
++			}
++			if requests.Load() != 1 {
++				t.Fatal("stream replayed")
++			}
++		})
++	}
++}
++
++func TestOpenAgentTurnCompletionCancellation(t *testing.T) {
++	ctx, cancel := context.WithCancel(t.Context())
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		w.Header().Set("Content-Type", "text/event-stream")
++		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"thinking\"}}]}\n\n")
++		w.(http.Flusher).Flush()
++		<-r.Context().Done()
++	}))
++	defer srv.Close()
++	ag := New(ai.New(srv.URL, "key"), "model", 100, "sys")
++	_, err := ag.Turn(ctx, "test", Events{OnThink: func(string) { cancel() }})
++	if !errors.Is(err, context.Canceled) {
++		t.Fatalf("error=%v", err)
++	}
++	if ag.LastStopReason() != ai.StopReasonCancelled {
++		t.Fatalf("stop=%s", ag.LastStopReason())
++	}
++}
+diff --git a/internal/ai/failure.go b/internal/ai/failure.go
+index d295aad..9d11bf6 100644
+--- a/internal/ai/failure.go
++++ b/internal/ai/failure.go
+@@ -74,6 +74,9 @@ func ClassifyError(err error, secrets ...string) ErrorDetail {
+ 		}
+ 		return out
+ 	}
++	if _, ok := errors.AsType[*EmptyResponseError](err); ok {
++		return ErrorDetail{Kind: FailureProviderError}
++	}
+ 	if se, ok := errors.AsType[*ProviderStreamError](err); ok {
+ 		return ErrorDetail{Kind: streamFailureKind(se.Code, se.Message), ProviderMessage: RedactProviderMessage(se.Message, secrets...)}
+ 	}
+diff --git a/internal/ai/openagent_empty_response.go b/internal/ai/openagent_empty_response.go
+new file mode 100644
+index 0000000..f5a44f3
+--- /dev/null
++++ b/internal/ai/openagent_empty_response.go
+@@ -0,0 +1,10 @@
++package ai
++
++// EmptyResponseError means a completed turn delivered no final answer. It is
++// detected by the agent after tool execution, not inside provider retry loops.
++// Callers must not interpret it as permission to replay the turn's tools.
++type EmptyResponseError struct{}
++
++func (*EmptyResponseError) Error() string {
++	return "provider ended the turn without a final answer; tools were not replayed"
++}
+diff --git a/internal/ai/openagent_empty_response_test.go b/internal/ai/openagent_empty_response_test.go
+new file mode 100644
+index 0000000..a7b2cee
+--- /dev/null
++++ b/internal/ai/openagent_empty_response_test.go
+@@ -0,0 +1,14 @@
++package ai
++
++import (
++	"fmt"
++	"testing"
++)
++
++func TestOpenAgentEmptyResponseClassification(t *testing.T) {
++	err := fmt.Errorf("turn: %w", &EmptyResponseError{})
++	got := ClassifyError(err)
++	if got.Kind != FailureProviderError || got.UpstreamStatus != 0 || got.ProviderMessage != "" {
++		t.Fatalf("empty response classification=%+v", got)
++	}
++}
+diff --git a/internal/backend/openagent_turn_completion_test.go b/internal/backend/openagent_turn_completion_test.go
+new file mode 100644
+index 0000000..57f0fef
+--- /dev/null
++++ b/internal/backend/openagent_turn_completion_test.go
+@@ -0,0 +1,131 @@
++package backend
++
++import (
++	"context"
++	"encoding/json"
++	"fmt"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"sync/atomic"
++	"testing"
++
++	"github.com/Stack-Cairn/K-brain/internal/agent"
++	"github.com/Stack-Cairn/K-brain/internal/ai"
++	"github.com/Stack-Cairn/K-brain/internal/protocol"
++	"github.com/Stack-Cairn/K-brain/internal/session"
++	"github.com/Stack-Cairn/K-brain/internal/tools"
++)
++
++// Check durable history after reopening storage and the failed terminal, not
++// just streamed text. Missing SSE terminals already fail upstream; lock down
++// that existing boundary too, including a stream that produced no visible text.
++func TestOpenAgentTurnCompletionPersistence(t *testing.T) {
++	const empty = "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
++	const thinking = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"thinking\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
++	const dropped = "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n"
++	for _, tc := range []struct {
++		name, body string
++		tool       bool
++	}{
++		{"empty", empty, false}, {"reasoning", thinking, false},
++		{"after tool empty", empty, true}, {"after tool reasoning", thinking, true},
++		{"missing terminal", dropped, false}, {"after tool missing terminal", dropped, true},
++		{"missing terminal without text", "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":1}}\n\n", false},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			var requests, executions atomic.Int32
++			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++				n := requests.Add(1)
++				w.Header().Set("Content-Type", "text/event-stream")
++				if tc.tool && n == 1 {
++					fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Working\",\"tool_calls\":[{\"index\":0,\"id\":\"once\",\"type\":\"function\",\"function\":{\"name\":\"echo\",\"arguments\":\"{}\"}}]}}]}\n\ndata: [DONE]\n\n")
++					return
++				}
++				fmt.Fprint(w, tc.body)
++			}))
++			defer upstream.Close()
++			client := ai.New(upstream.URL, "key")
++			client.MaxRetries = 1
++			sessionsDir, eventDir, workDir := t.TempDir(), t.TempDir(), t.TempDir()
++			store, err := session.Open(sessionsDir)
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer func() { _ = store.Close() }()
++			start := func() (*Server, *httptest.Server) {
++				server, err := New(Options{
++					Store: store, EventDir: eventDir, DefaultCWD: workDir,
++					Models: []protocol.ModelRef{{Provider: "fixture", Model: "fixture-model"}},
++					Factory: func(_ context.Context, _ string, selected protocol.ModelRef) (*agent.Agent, error) {
++						ag := agent.New(client, selected.Model, 1024, "system")
++						ag.Provider = selected.Provider
++						ag.Tools = []tools.Tool{{Def: ai.NewTool("echo", "fixture", `{"type":"object"}`), Run: func(context.Context, json.RawMessage) (string, error) {
++							executions.Add(1)
++							return "side effect already happened", nil
++						}}}
++						return ag, nil
++					},
++				})
++				if err != nil {
++					t.Fatal(err)
++				}
++				return server, httptest.NewServer(server)
++			}
++			server, httpServer := start()
++			defer func() { httpServer.Close(); _ = server.Close() }()
++			sess := createTestSession(t, httpServer.URL)
++			terminal, created := runFailure(t, httpServer.URL, sess.ID, "empty-final")
++			if terminal.Error == "" || len(created) != 1 || created[0].StopReason != string(ai.StopReasonError) {
++				t.Fatalf("terminal=%+v created=%+v", terminal, created)
++			}
++			wantKind := ai.FailureProviderError
++			if strings.Contains(tc.name, "missing terminal") {
++				wantKind = ai.FailureConnectionLost
++			}
++			if terminal.ErrorDetail == nil || terminal.ErrorDetail.Kind != wantKind {
++				t.Fatalf("terminal detail=%+v", terminal.ErrorDetail)
++			}
++			checkHistory := func() {
++				history := getSession(t, httpServer.URL, sess.ID).Messages
++				last := history[len(history)-1]
++				if last.ID != created[0].ID || last.StopReason != string(ai.StopReasonError) || last.ErrorDetail == nil || last.ErrorDetail.Kind != wantKind {
++					t.Fatalf("failure not persisted: %+v", last)
++				}
++				if wantKind == ai.FailureProviderError && last.Error != terminal.Error {
++					t.Fatalf("lost failure reason: %+v", last)
++				}
++				results := 0
++				for _, msg := range history {
++					if msg.Role == "tool" {
++						results++
++					}
++				}
++				if tc.tool && results != 1 {
++					t.Fatalf("tool result lost/duplicated: %+v", history)
++				}
++			}
++			checkHistory()
++			httpServer.Close()
++			if err := server.Close(); err != nil {
++				t.Fatal(err)
++			}
++			if err := store.Close(); err != nil {
++				t.Fatal(err)
++			}
++			store, err = session.Open(sessionsDir)
++			if err != nil {
++				t.Fatal(err)
++			}
++			server, httpServer = start()
++			checkHistory()
++			wantRequests, wantExecutions := int32(1), int32(0)
++			if tc.tool {
++				wantRequests, wantExecutions = 2, 1
++			}
++			if requests.Load() != wantRequests || executions.Load() != wantExecutions {
++				t.Fatalf("replayed: requests=%d tools=%d", requests.Load(), executions.Load())
++			}
++		})
++	}
++}

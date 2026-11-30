@@ -1,4 +1,5 @@
 import {
+  GenerationLimitNotice,
   GenerationStoppedNotice,
   LiveAssistantStatus,
 } from "@liveagent/ui/components/chat/AssistantStatus";
@@ -14,6 +15,7 @@ import { useLocale } from "@liveagent/ui/i18n/index";
 import type { UiRound } from "@liveagent/ui/lib/chat/assistantBubbleAdapter";
 import {
   isInterruptedByShutdown,
+  isLengthLimitedReply,
   isStoppedReply,
   normalizeLiveToolStatus,
 } from "@liveagent/ui/lib/chat/assistantStatus";
@@ -440,8 +442,15 @@ export const AssistantTurnContent = memo(function AssistantTurnContent(props: {
   });
   const showWorkTrace = running || layout.work.length > 0;
   const stopped = !running && isStoppedReply(rounds);
+  const limited = !running && isLengthLimitedReply(rounds);
 
-  if (!showWorkTrace && !stopped && layout.interaction.length === 0 && layout.answer.length === 0)
+  if (
+    !showWorkTrace &&
+    !stopped &&
+    !limited &&
+    layout.interaction.length === 0 &&
+    layout.answer.length === 0
+  )
     return null;
 
   const renderEntry = (entry: AssistantTurnLayoutEntry, liveInteraction: boolean) => (
@@ -481,6 +490,7 @@ export const AssistantTurnContent = memo(function AssistantTurnContent(props: {
 
       {layout.interaction.map((entry) => renderEntry(entry, true))}
       {layout.answer.map((entry) => renderEntry(entry, false))}
+      {limited ? <GenerationLimitNotice /> : null}
       {stopped ? <GenerationStoppedNotice interrupted={isInterruptedByShutdown(rounds)} /> : null}
       {/* The turn's one live status row: phase, elapsed time, nothing else. */}
       {running ? (

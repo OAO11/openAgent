@@ -32,7 +32,7 @@ jobs:
           node scripts/generate-builtin-skills.mjs --check
           if ($LASTEXITCODE -ne 0) { throw 'Desktop validation failed' }
       - name: Test release tooling
-        run: node --test scripts/release/release-version.test.mjs scripts/release/build-kbrain-source.test.mjs scripts/release/prepare-kbrain.test.mjs scripts/release/prepare-kbrain-cli.test.mjs scripts/release/verify-kbrain-packaging.test.mjs scripts/release/sync-kbrain-upstream.test.mjs scripts/release/build-kbrain-source-adversarial.test.mjs
+        run: node --test scripts/release/release-version.test.mjs scripts/release/build-kbrain-source.test.mjs scripts/release/prepare-kbrain.test.mjs scripts/release/prepare-kbrain-cli.test.mjs scripts/release/verify-kbrain-packaging.test.mjs scripts/release/sync-kbrain-upstream.test.mjs scripts/release/build-kbrain-source-adversarial.test.mjs scripts/release/kbrain-upstream-workflow.test.mjs scripts/release/test-kbrain-backend-stability.test.mjs
       - name: Test subagent lifecycle and memory retention
         run: node --test crates/agent-gui/test/providers/kbrain-subagents.test.mjs crates/agent-gui/test/chat/kbrain-subagent-control.test.mjs
       - name: Test provider controls and model parameters
@@ -41,5 +41,7 @@ jobs:
         run: node --test --test-concurrency=2 crates/agent-gui/test/settings/disabled-provider-resources.test.mjs crates/agent-gui/test/ui/touch-targets.test.mjs crates/agent-gui/test/i18n/no-cjk-ui-literals.test.mjs
       - name: Test live conversation approval changes
         run: node --test --test-concurrency=2 crates/agent-gui/test/chat/live-permission-mode.test.mjs crates/agent-gui/test/chat/kbrain-approval-remember.test.mjs crates/agent-gui/test/chat/permission-modes.test.mjs
+      - name: Test final conversation replies and history reconciliation
+        run: node --test --test-concurrency=2 crates/agent-gui/test/chat/kbrain-final-projection.test.mjs crates/agent-gui/test/chat/kbrain-final-projection-edge.test.mjs crates/agent-gui/test/chat/kbrain-final-projection-scope.test.mjs crates/agent-gui/test/chat/kbrain-final-projection-notice.test.mjs crates/agent-gui/test/chat/kbrain-failed-turns.test.mjs crates/agent-gui/test/chat/length-limit-notice.test.mjs
       - name: Test startup window and workbench defaults
         run: node --test crates/agent-gui/test/startup/openagent-window-defaults.test.mjs

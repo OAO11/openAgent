@@ -56,7 +56,7 @@ for (const mode of ["answered", "timeout", "cancelled", ...Object.keys(multiMode
       "../../../lib/chat/messages/uiMessages": ui,
       "../../../lib/chat/conversation/conversationState": { appendMessagesToConversation: (state, messages) => ({ ...state, messages }) },
       "../../../lib/chat/history/chatHistory": { buildConversationStateFromWindow: (window) => window },
-      "../../../lib/kbrain/history": { getKBrainHistoryWindow: async () => ({ messages: [] }) },
+      "../../../lib/kbrain/history": { getKBrainHistoryWindow: async () => ({ segments: [], transcript: { items: [] } }) },
       "../../../lib/kbrain/runtimeConnection": { getConfiguredKBrainConnection: () => ({ baseUrl: "http://question.test" }) },
       "./runtimeConnection": {
         getConfiguredKBrainConnection: () => ({ baseUrl: "http://question.test" }),

@@ -22,12 +22,20 @@ test("runner clears inherited application state and bounds git discovery", () =>
   const keys = ["OPENAGENT_DATA_DIR", "OPENAGENT_HOME", "OPENAGENT_DEV_HOME", "OPENAGENT_CONFIG_DIR"];
   const parent = Object.fromEntries(keys.map((key) => [key, "installed-profile"]));
   parent.K_BRAIN_HOME = parent.LIVEAGENT_HOME = "installed-profile";
+  parent.OPENAGENT_BUILTIN_PROMPTS = "installed-prompts";
+  parent.LIVEAGENT_BACKEND_TOKEN = "host-token";
+  parent.OPENAGENT_IMAGE_RENDERER_EXE = "installed-renderer";
+  parent.APPDATA = parent.LOCALAPPDATA = parent.XDG_CONFIG_HOME = "real-profile";
   const env = backendStabilityEnvironment(parent, { GOCACHE: "compiler-cache" }, "isolated-state", "isolated-home");
   for (const key of keys) assert.equal(env[key], "isolated-home");
   assert.equal(env.K_BRAIN_HOME, "");
   assert.equal(env.LIVEAGENT_HOME, "");
   assert.equal(env.GIT_CEILING_DIRECTORIES, "isolated-state");
   assert.equal(env.GOCACHE, "compiler-cache");
+  assert.equal(env.OPENAGENT_BUILTIN_PROMPTS, undefined);
+  assert.equal(env.LIVEAGENT_BACKEND_TOKEN, undefined);
+  assert.equal(env.OPENAGENT_IMAGE_RENDERER_EXE, "");
+  for (const key of ["APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME"]) assert.ok(env[key].startsWith("isolated-home"));
   assert.equal(parent.OPENAGENT_DATA_DIR, "installed-profile");
 });
 

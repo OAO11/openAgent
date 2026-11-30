@@ -96,6 +96,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'UI boundaries failed' }
           node --test scripts/release/build-kbrain-source.test.mjs scripts/release/prepare-kbrain.test.mjs scripts/release/sync-kbrain-upstream.test.mjs scripts/release/verify-kbrain-packaging.test.mjs crates/agent-gui/test/providers/kbrain-subagents.test.mjs crates/agent-gui/test/chat/kbrain-health-contract.test.mjs crates/agent-gui/test/settings/provider-controls.test.mjs crates/agent-gui/test/settings/provider-controls-modal.test.mjs crates/agent-gui/test/settings/provider-model-draft.test.mjs crates/agent-gui/test/providers/kbrain-provider-settings.test.mjs crates/agent-gui/test/chat/model-selection.test.mjs
           if ($LASTEXITCODE -ne 0) { throw 'Regression tests failed' }
+          node --test scripts/release/kbrain-upstream-workflow.test.mjs scripts/release/test-kbrain-backend-stability.test.mjs crates/agent-gui/test/chat/kbrain-final-projection.test.mjs crates/agent-gui/test/chat/kbrain-final-projection-edge.test.mjs crates/agent-gui/test/chat/kbrain-final-projection-scope.test.mjs crates/agent-gui/test/chat/kbrain-final-projection-notice.test.mjs crates/agent-gui/test/chat/kbrain-failed-turns.test.mjs crates/agent-gui/test/chat/length-limit-notice.test.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Release and final reply regression tests failed' }
       - name: Build and test patched backend
         run: node scripts/release/build-kbrain-source.mjs --test
       - name: Build signed Setup and verify runtime protocol

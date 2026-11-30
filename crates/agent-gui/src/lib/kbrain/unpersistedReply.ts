@@ -1,102 +1,132 @@
 import type { AssistantMessage, Message } from "@liveagent/app/lib/agentTypes";
-import { isKBrainErrorMessageId } from "@liveagent/ui/lib/chat/turnError";
 import type { ChatHistoryWindowRecord } from "../chat/history/chatHistory";
 
-/**
- * After a turn the transcript is replaced from K-brain's history, but K-brain
- * does not keep everything the turn showed:
- *
- * - a run whose model stream fails mid-reply (dropped connection, provider
- *   error after the first tokens) keeps only a synthetic error message; the
- *   streamed partial reply is dropped;
- * - a run stopped before the model produced anything keeps no assistant
- *   message at all, so the turn would lose its "stopped" state.
- *
- * This puts the live reply back for the turn's first model call: the partial
- * content replaces the synthetic error message's (empty) content in place,
- * keeping its id and offset, and a reply with no stored message at all comes
- * back as a render-only message (mergeUnacceptedKBrainInputs shows it after its
- * user message on every later history read in this app session). Later model calls
- * of a multi-step run are not restored, because the live reply also holds the
- * earlier steps K-brain already stored.
- */
-// Restored replies by their synthetic error message id (unique per run), so every
-// later read of the history in this app session (reopening the conversation, a
-// list refresh) shows them too. Bounded: only recent failures need it.
-const restoredReplies = new Map<string, AssistantMessage["content"]>();
-const RESTORED_REPLY_LIMIT = 64;
+// App-session recovery only: missing final/partial content from any model call
+// and terminal outcomes remain render-only, never history or model context.
+// Conversation + original user identity prevents cross-session or newer-user leaks.
+const pendingReplies = new Map<string, AssistantMessage>();
+const REPLY_LIMIT = 64;
+const replyKey = (conversationId: string, userMessageId: string) =>
+  JSON.stringify([conversationId, userMessageId]);
 
-// Stopped replies K-brain stored nothing for, by the id of the user message they
-// answer; shown after that message while it still ends the conversation.
-const stoppedReplies = new Map<string, AssistantMessage>();
-
-/** The stopped reply to show after this user message, if any. */
-export function stoppedReplyAfter(userMessageId: string): AssistantMessage | undefined {
-  return stoppedReplies.get(userMessageId);
+export function isAuthoredUserMessage(message: Message): boolean {
+  return (
+    message.role === "user" &&
+    !(message as Message & { liveAgentBackgroundNotice?: boolean }).liveAgentBackgroundNotice
+  );
 }
 
-function remember<T>(map: Map<string, T>, key: string, value: T) {
-  map.delete(key);
-  map.set(key, value);
-  if (map.size > RESTORED_REPLY_LIMIT) map.delete(map.keys().next().value as string);
+export function unpersistedReplyAfter(
+  conversationId: string,
+  userMessageId: string,
+  tail: Message[],
+): AssistantMessage | undefined {
+  const reply = pendingReplies.get(replyKey(conversationId, userMessageId));
+  return reply ? missingReply(tail, reply) : undefined;
 }
 
-/** The reply content restored for a synthetic error message, if any. */
-export function restoredReplyContent(messageId: string): AssistantMessage["content"] | undefined {
-  return restoredReplies.get(messageId);
+function missingReply(tail: Message[], reply: AssistantMessage): AssistantMessage | undefined {
+  const assistants = tail.filter(
+    (message): message is AssistantMessage => message.role === "assistant",
+  );
+  const persisted = assistants.flatMap((message) => message.content);
+  const storedCalls = new Set(
+    persisted.flatMap((part) => (part.type === "toolCall" ? [part.id] : [])),
+  );
+  // A stored call commits its preceding model message, even when that snapshot
+  // corrected the streamed commentary. Compare only the uncommitted suffix;
+  // a wording change before a tool must not erase the conclusion after it.
+  let liveStart = 0;
+  let storedStart = 0;
+  for (let index = 0; index < reply.content.length; index += 1) {
+    const part = reply.content[index];
+    if (part.type !== "toolCall") continue;
+    const storedIndex = persisted.findIndex(
+      (block) => block.type === "toolCall" && block.id === part.id,
+    );
+    if (storedIndex >= storedStart) {
+      liveStart = index + 1;
+      storedStart = storedIndex + 1;
+    }
+  }
+  const persistedSuffix = persisted.slice(storedStart);
+  let storedText = persistedSuffix
+    .filter((part) => part.type === "text")
+    .map((part) => part.text)
+    .join("");
+  let storedThinking = persistedSuffix
+    .filter((part) => part.type === "thinking")
+    .map((part) => part.thinking)
+    .join("");
+  const content: AssistantMessage["content"] = [];
+  for (const part of reply.content.slice(liveStart)) {
+    if (part.type === "toolCall") {
+      if (!storedCalls.has(part.id)) content.push(part);
+    } else if (part.type === "text" || part.type === "thinking") {
+      const value = part.type === "text" ? part.text : part.thinking;
+      const stored = part.type === "text" ? storedText : storedThinking;
+      let consumed = 0;
+      while (
+        consumed < value.length &&
+        consumed < stored.length &&
+        value[consumed] === stored[consumed]
+      )
+        consumed += 1;
+      // Different authoritative prose is not a stale prefix. Never replay the
+      // entire run on top of a corrected/persisted answer.
+      if (consumed < Math.min(value.length, stored.length)) return undefined;
+      if (part.type === "text") storedText = stored.slice(consumed);
+      else storedThinking = stored.slice(consumed);
+      const missing = value.slice(consumed);
+      if (missing)
+        content.push(
+          part.type === "text" ? { ...part, text: missing } : { ...part, thinking: missing },
+        );
+    } else if (
+      !assistants.some((message) =>
+        message.content.some((stored) => JSON.stringify(stored) === JSON.stringify(part)),
+      )
+    ) {
+      content.push(part);
+    }
+  }
+  if (storedText || storedThinking) return undefined;
+  const last = assistants.at(-1);
+  const hasOutcome =
+    last?.stopReason === reply.stopReason &&
+    (reply.stopReason !== "error" || last.errorMessage === reply.errorMessage);
+  const missingOutcome = ["error", "aborted", "length"].includes(reply.stopReason) && !hasOutcome;
+  return content.length || missingOutcome ? { ...reply, content } : undefined;
 }
 
 export function restoreUnpersistedReply(
   window: ChatHistoryWindowRecord,
   reply: AssistantMessage,
+  userMessageId?: string,
 ): { window: ChatHistoryWindowRecord; renderOnly: AssistantMessage | null } {
-  const unchanged = { window, renderOnly: null };
-  if (reply.stopReason !== "error" && reply.stopReason !== "aborted") return unchanged;
-  const messages = window.segments?.at(-1)?.messages ?? [];
+  // A visible page can start mid-turn; the active context still includes its user.
+  const messages =
+    window.activeSegment?.messages ?? window.segments.flatMap((segment) => segment.messages);
   let userIndex = messages.length - 1;
-  while (userIndex >= 0 && messages[userIndex]?.role !== "user") userIndex -= 1;
-  if (userIndex < 0) return unchanged;
-  const tail = messages.slice(userIndex + 1);
-  if (tail.length === 0) {
-    const userId = (messages[userIndex] as { id?: unknown }).id;
-    if (typeof userId === "string" && userId) remember(stoppedReplies, userId, reply);
-    return { window, renderOnly: reply };
+  while (userIndex >= 0) {
+    const message = messages[userIndex];
+    if (message.role === "user" && (!userMessageId || message.id === userMessageId)) break;
+    userIndex -= 1;
   }
-  const stored = tail[0];
-  if (
-    tail.length !== 1 ||
-    stored?.role !== "assistant" ||
-    !isKBrainErrorMessageId((stored as { id?: unknown }).id) ||
-    stored.content.length > 0 ||
-    reply.content.length === 0
-  ) {
-    return unchanged;
-  }
-  const restored: AssistantMessage = { ...stored, content: reply.content };
-  const storedId = (stored as { id?: unknown }).id as string;
-  remember(restoredReplies, storedId, reply.content);
-  const replace = (list: Message[]) =>
-    list.map((message) => (message === stored ? restored : message));
+  const user = messages[userIndex];
+  const id = userMessageId ?? (user?.role === "user" ? user.id : undefined);
+  const conversationId = window.conversation?.id;
+  if (!id || !conversationId) return { window, renderOnly: null };
+  const key = replyKey(conversationId, id);
+  pendingReplies.delete(key);
+  pendingReplies.set(key, reply);
+  if (pendingReplies.size > REPLY_LIMIT)
+    pendingReplies.delete(pendingReplies.keys().next().value as string);
+  // Keep the recovery even if this stale history has not reached our user yet.
+  const tail = userIndex < 0 ? [] : messages.slice(userIndex + 1);
+  const nextUser = tail.findIndex(isAuthoredUserMessage);
   return {
-    window: {
-      ...window,
-      segments: window.segments.map((segment) => ({
-        ...segment,
-        messages: replace(segment.messages),
-      })),
-      ...(window.activeSegment
-        ? {
-            activeSegment: {
-              ...window.activeSegment,
-              messages: window.activeSegment.messages.map((message) =>
-                message.role === "assistant" && (message as { id?: unknown }).id === storedId
-                  ? restored
-                  : message,
-              ),
-            },
-          }
-        : {}),
-    },
-    renderOnly: null,
+    window,
+    renderOnly: missingReply(nextUser < 0 ? tail : tail.slice(0, nextUser), reply) ?? null,
   };
 }

@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { once } from 'node:events';
 import { readLock, resolveTarget, defaultOutput } from './prepare-kbrain.mjs';
+import { backendStabilityEnvironment } from './test-kbrain-backend-stability.mjs';
 import { createTsModuleLoader } from '../../crates/agent-gui/test/helpers/load-ts-module.mjs';
 const { parseKBrainHealth } = createTsModuleLoader().loadModule('@liveagent/ui/lib/kbrain/health.ts');
 const lock = await readLock();
@@ -19,7 +20,7 @@ let child;
 try {
   child = spawn(binary, ['backend', '-listen', '127.0.0.1:0', '-data-dir', directory, '-parent-stdio'], {
     windowsHide: true, stdio: ['pipe','pipe','ignore'],
-    env: {...process.env, K_BRAIN_BACKEND_TOKEN:token, OPENAGENT_DATA_DIR:directory, OPENAGENT_BUILTIN_PROMPTS:'1'},
+    env: {...backendStabilityEnvironment(process.env, {}, directory, directory), K_BRAIN_BACKEND_TOKEN:token, OPENAGENT_DATA_DIR:directory, OPENAGENT_BUILTIN_PROMPTS:'1'},
   });
   const base = await new Promise((accept, reject) => {
     const timer = setTimeout(() => reject(new Error('K-brain startup timed out')), 30_000);

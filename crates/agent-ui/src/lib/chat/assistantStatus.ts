@@ -14,6 +14,11 @@ export function isStoppedReply(rounds: readonly { meta?: { stopReason?: string }
   return rounds.at(-1)?.meta?.stopReason === "aborted";
 }
 
+/** A terminal output budget, not a transport failure or a user cancellation. */
+export function isLengthLimitedReply(rounds: readonly { meta?: { stopReason?: string } }[]) {
+  return rounds.at(-1)?.meta?.stopReason === "length";
+}
+
 /** The stopped reply was cut off by a backend restart rather than by the user. */
 export function isInterruptedByShutdown(
   rounds: readonly { meta?: { stopReason?: string; cancelReason?: string } }[],

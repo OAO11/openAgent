@@ -42,6 +42,23 @@ export function GenerationStoppedNotice({
   );
 }
 
+export function GenerationLimitNotice({ className }: { className?: string }) {
+  const { t } = useLocale();
+  return (
+    <span
+      role="status"
+      className={cn(
+        "inline-flex min-h-5 min-w-0 max-w-full items-start gap-1.5 text-sm font-normal text-muted-foreground",
+        className,
+      )}
+      data-generation-limit=""
+    >
+      <Square aria-hidden="true" className="mt-1 size-3 shrink-0" />
+      <span className="min-w-0 whitespace-normal">{t("chat.turnStopped.length")}</span>
+    </span>
+  );
+}
+
 export function VibingText({ className }: { className?: string }) {
   return <AssistantStatus className={className}>{VIBING_STATUS}</AssistantStatus>;
 }

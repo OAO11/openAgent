@@ -39,6 +39,35 @@ test("failed build removes stale artifact receipt", async () => {
   } finally { await rm(output, { recursive: true, force: true }); }
 });
 
+test("source-build tests isolate application state while preserving compiler caches", async (t) => {
+  const output = await mkdtemp(join(tmpdir(), "kbrain-build-isolated-"));
+  const saved = process.env.LIVEAGENT_HOME;
+  process.env.LIVEAGENT_HOME = "installed-profile";
+  t.after(async () => {
+    if (saved === undefined) delete process.env.LIVEAGENT_HOME;
+    else process.env.LIVEAGENT_HOME = saved;
+    await rm(output, { recursive: true, force: true });
+  });
+  const lock = await readLock();
+  const tests = [];
+  await buildSource({ output, test: true, run(command, args, options) {
+    if (command === "git" && args.includes("rev-parse")) return lock.sourceRevision;
+    if (command === "go" && args[0] === "env") return JSON.stringify({ GOCACHE: "compiler-cache", GOPATH: "module-cache", GOMODCACHE: "module-cache/pkg/mod" });
+    if (command === "go" && args[0] === "test") tests.push(options.env);
+    if (command === "go" && args[0] === "build") writeFileSync(args[args.indexOf("-o") + 1], args.at(-1));
+  } });
+  assert.ok(tests.length >= 3);
+  for (const env of tests) {
+    assert.equal(env.LIVEAGENT_HOME, "");
+    assert.equal(env.K_BRAIN_HOME, "");
+    assert.equal(env.GOCACHE, "compiler-cache");
+    assert.notEqual(env.HOME, process.env.HOME);
+    assert.equal(env.HOME, env.USERPROFILE);
+    assert.equal(env.OPENAGENT_DATA_DIR, env.HOME);
+    assert.equal(env.OPENAGENT_IMAGE_RENDERER_EXE, "");
+  }
+});
+
 test("a mismatched source tag cannot claim a stable version", async () => {
   const output = await mkdtemp(join(tmpdir(), "kbrain-tag-mismatch-"));
   try {

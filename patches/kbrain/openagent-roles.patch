@@ -1473,7 +1473,7 @@ index cae50b0..62bcd4b 100644
  	"remember":              true,
  	"forget":                true,
 diff --git a/internal/backend/server.go b/internal/backend/server.go
-index a1f55db..7b6452e 100644
+index aeab7fc..ad9f480 100644
 --- a/internal/backend/server.go
 +++ b/internal/backend/server.go
 @@ -35,8 +35,6 @@ import (
@@ -1574,8 +1574,8 @@ index a1f55db..7b6452e 100644
  	progress := &runProgress{started: time.Now(), publish: rt.publish}
  	progress.phase("preparing")
  	rt.mu.Lock()
--	restoreRunOptions := applyRunOptionsWith(rt.agent, options, s.withSSHManagerTool(s.clientTools(rt, options.ClientTools), rt.agent.WorkingDir, options))
-+	restoreRunOptions := applyRunOptionsWith(rt.agent, options, s.clientTools(rt, options.ClientTools))
+-	restoreRunOptions := applyRunOptionsWith(rt.agent, options, s.withReadConversationTool(s.withSSHManagerTool(s.clientTools(rt, options.ClientTools), rt.agent.WorkingDir, options), options))
++	restoreRunOptions := applyRunOptionsWith(rt.agent, options, s.withReadConversationTool(s.clientTools(rt, options.ClientTools), options))
  	rt.mu.Unlock()
  	defer func() {
  		rt.mu.Lock()

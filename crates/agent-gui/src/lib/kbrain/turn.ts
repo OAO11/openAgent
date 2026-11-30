@@ -45,6 +45,7 @@ import {
 import type { Locale } from "../../i18n/config";
 import type { ConversationViewState } from "../chat/conversation/conversationState";
 import { appendMessagesToConversation } from "../chat/conversation/conversationState";
+import { createAssistantProjection } from "./assistantProjection";
 import { createKBrainClient } from "./client";
 import { hookWarningNotice, parseHookWarning } from "./hookWarning";
 import { getKBrainSessionId, setKBrainSessionId } from "./mapping";
@@ -432,44 +433,6 @@ function toolResult(
   };
 }
 
-function finalContent(
-  message: KBrainMessage | undefined,
-  text: string,
-  thinking: string,
-  calls: Map<string, ToolCall>,
-): AssistantMessage["content"] {
-  const content: AssistantMessage["content"] = [];
-  for (const block of message?.content ?? []) {
-    if (block.type === "text" && block.text) content.push({ type: "text", text: block.text });
-    else if (block.type === "thinking" && block.text)
-      content.push({ type: "thinking", thinking: block.text });
-  }
-  for (const search of message?.hosted_search ?? []) {
-    // K-brain（Go）把空切片序列化成 null，必须先归一化，否则渲染时崩溃（#1069）。
-    const block = normalizeHostedSearchBlock(search);
-    if (block) content.push(block);
-  }
-  for (const call of message?.tool_calls ?? []) content.push(toolCall(call));
-  const hasThinking = content.some(
-    (block) => block.type === "thinking" && block.thinking === thinking,
-  );
-  const finalText = content
-    .filter((block) => block.type === "text")
-    .map((block) => block.text)
-    .join("");
-  if (thinking && !hasThinking) content.unshift({ type: "thinking", thinking });
-  if (text && text !== finalText) {
-    const precedingText =
-      finalText && text.endsWith(finalText) ? text.slice(0, -finalText.length) : text;
-    content.unshift({ type: "text", text: precedingText });
-  }
-  const knownCalls = new Set(
-    content.filter((block): block is ToolCall => block.type === "toolCall").map((call) => call.id),
-  );
-  for (const call of calls.values()) if (!knownCalls.has(call.id)) content.push(call);
-  return content;
-}
-
 function eventPayload<T>(event: KBrainEvent): T | undefined {
   return event.payload as T | undefined;
 }
@@ -800,14 +763,15 @@ async function executeKBrainTurn(params: KBrainTurnParams): Promise<AssistantMes
   }
   reportProgress({ stage: "preparing" });
 
-  let text = "";
-  let thinking = "";
+  const projection = createAssistantProjection();
+  const imageDeliveries = new Set<string>();
+  let hasPlanHandoff = false;
   let finalMessage: KBrainMessage | undefined;
   const calls = new Map<string, ToolCall>();
   // 已出结果的调用：之后到达的运行中输出一律忽略。
   const settledCalls = new Set<string>();
   let afterSeq = accepted.accepted_seq;
-  let terminal: "stop" | "error" | "aborted" = "stop";
+  let terminal: "stop" | "length" | "error" | "aborted" = "stop";
   let errorMessage: string | undefined;
   let errorDetail: TurnErrorDetail | undefined;
   let cancelReason: string | undefined;
@@ -866,7 +830,7 @@ async function executeKBrainTurn(params: KBrainTurnParams): Promise<AssistantMes
       case "assistant.text.delta": {
         const delta = eventPayload<{ text?: string }>(event)?.text ?? "";
         if (delta) {
-          text += delta;
+          projection.appendText(delta);
           if (clientFirstText === undefined) {
             clientFirstText = performance.now() - started;
             reportProgress({ ...progress, stage: "responding" });
@@ -880,7 +844,7 @@ async function executeKBrainTurn(params: KBrainTurnParams): Promise<AssistantMes
       case "assistant.thinking.delta": {
         const delta = eventPayload<{ text?: string }>(event)?.text ?? "";
         if (delta) {
-          thinking += delta;
+          projection.appendThinking(delta);
           if (progress.stage !== "thinking") reportProgress({ ...progress, stage: "thinking" });
           params.onThinkingDelta(delta);
         }
@@ -898,6 +862,7 @@ async function executeKBrainTurn(params: KBrainTurnParams): Promise<AssistantMes
         const call = toolCall(payload.tool_call);
         reportProgress({ ...progress, stage: "tool" });
         calls.set(call.id, call);
+        projection.upsertCall(call);
         params.onToolCall(call);
         break;
       }
@@ -924,6 +889,20 @@ async function executeKBrainTurn(params: KBrainTurnParams): Promise<AssistantMes
           },
         );
         settledCalls.add(result.toolCallId);
+        // ExitPlanMode deliberately ends this run with its plan card, awaiting
+        // the user's next message rather than a redundant model conclusion.
+        if (call.name === "ExitPlanMode" && !result.isError) hasPlanHandoff = true;
+        const hasImage = kbrainToolImages(payload.tool_result.content).images.length > 0;
+        const output = payload.tool_result.output?.trim() ?? "";
+        if (
+          !result.isError &&
+          hasImage &&
+          (result.toolName === "Image" || !output || output === "(no output)")
+        ) {
+          imageDeliveries.add(result.toolCallId);
+        } else {
+          imageDeliveries.delete(result.toolCallId);
+        }
         params.onToolResult(call, result);
         break;
       }
@@ -934,7 +913,10 @@ async function executeKBrainTurn(params: KBrainTurnParams): Promise<AssistantMes
         if (created && isKBrainErrorMessageId(created.id)) {
           errorMessage ??= created.content?.find((block) => block.type === "text")?.text;
           finalMessage = { ...created, content: [] };
-        } else finalMessage = created;
+        } else {
+          finalMessage = created;
+          if (created) projection.snapshot(created, (created.tool_calls ?? []).map(toolCall));
+        }
         break;
       }
       case "trajectory.retry": {
@@ -962,6 +944,7 @@ async function executeKBrainTurn(params: KBrainTurnParams): Promise<AssistantMes
         // Replayed events after a reconnect arrive here again in order, so the latest
         // report always wins.
         const reported = eventPayload<KBrainUsage>(event);
+        projection.modelCompleted();
         if (hasKBrainUsage(reported)) params.onUsage?.(kbrainUsage(reported));
         break;
       }
@@ -1089,6 +1072,7 @@ async function executeKBrainTurn(params: KBrainTurnParams): Promise<AssistantMes
               },
             };
         calls.set(call.id, call);
+        projection.upsertCall(call);
         params.onToolCall(call);
         pendingQuestions.set(request.question_id, questionController);
         void Promise.resolve()
@@ -1397,15 +1381,39 @@ async function executeKBrainTurn(params: KBrainTurnParams): Promise<AssistantMes
     terminal = "error";
     errorMessage ??= "K-brain run ended without a terminal event";
   }
-  if (terminal === "stop" && !finalMessage && !text && !thinking && calls.size === 0) {
-    terminal = "error";
-    errorMessage ??= "K-brain run completed without an assistant message";
+  const content = projection.content;
+  if (terminal === "stop") {
+    const reason = finalMessage?.stop_reason;
+    if (
+      reason === "length" ||
+      reason === "error" ||
+      reason === "aborted" ||
+      reason === "cancelled"
+    ) {
+      terminal = reason === "cancelled" ? "aborted" : reason;
+      if (terminal === "error") {
+        errorMessage ??= finalMessage?.error;
+        errorDetail ??= readTurnErrorDetail(finalMessage?.error_detail);
+      }
+    }
   }
-
-  const content = finalContent(finalMessage, text, thinking, calls);
-  if (terminal === "stop" && content.length === 0) {
+  let lastToolIndex = -1;
+  for (let i = 0; i < content.length; i += 1)
+    if (content[i]?.type === "toolCall") lastToolIndex = i;
+  const hasFinalText = content
+    .slice(lastToolIndex + 1)
+    .some((part) => part.type === "text" && part.text.trim());
+  let firstToolIndex = lastToolIndex;
+  while (firstToolIndex > 0 && content[firstToolIndex - 1]?.type === "toolCall")
+    firstToolIndex -= 1;
+  const hasImageResult =
+    lastToolIndex >= 0 &&
+    content
+      .slice(firstToolIndex, lastToolIndex + 1)
+      .every((part) => part.type === "toolCall" && imageDeliveries.has(part.id));
+  if (terminal === "stop" && !hasFinalText && !hasImageResult && !hasPlanHandoff) {
     terminal = "error";
-    errorMessage ??= "K-brain run completed without an assistant result";
+    errorMessage ??= "K-brain run completed without a final assistant result";
   }
   // A stopped or failed turn keeps whatever it streamed; the transcript renders the
   // stopped state or the error (errorMessage) under it.

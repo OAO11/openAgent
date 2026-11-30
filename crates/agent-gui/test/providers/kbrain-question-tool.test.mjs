@@ -220,7 +220,8 @@ test("a live question tool asks on the card, settles from question.resolved and 
         sse(5, "tool.result", { tool_result: { id: "ask-1", name: "question", output: "The user answered:\n1. Which stack?\n   → Go\n2. Add what?\n   → Docs, CI" } }) +
         sse(6, "tool.call", { tool_call: { id: "sh-1", name: "Bash", arguments: { command: "make" } } }) +
         sse(7, "tool.result", { tool_result: { id: "sh-1", name: "Bash", output: "make: *** Error 2", failed: true, exit_code: 2, duration_ms: 1500 } }) +
-        sse(8, "run.completed", {}),
+        sse(8, "assistant.text.delta", { text: "The selected build command failed with exit code 2." }) +
+        sse(9, "run.completed", {}),
       ));
       controller.close();
       return new Response(JSON.stringify({ ok: true }));
@@ -473,7 +474,8 @@ for (const withResolved of [true, false]) test(`a live question sends selected_l
       controller.enqueue(new TextEncoder().encode(
         (withResolved ? sse(4, "question.resolved", { ...request, kind: "ask_user_question", answers }) : "") +
         sse(withResolved ? 5 : 4, "tool.result", { tool_result: { id: "ask-1", name: "question", output: "The user answered:\n1. Which stack?\n   → Go\n2. Add what?\n   → Search, filter", question_answers: answers } }) +
-        sse(withResolved ? 6 : 5, "run.completed", {}),
+        sse(withResolved ? 6 : 5, "assistant.text.delta", { text: "Your choices were received." }) +
+        sse(withResolved ? 7 : 6, "run.completed", {}),
       ));
       controller.close();
       return new Response(JSON.stringify({ ok: true }));
