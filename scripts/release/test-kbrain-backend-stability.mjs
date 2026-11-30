@@ -2,9 +2,9 @@
 // Run against a local checkout with the locked patch stack already applied.
 // No clone, network fetch, installation, deletion, or user profile is performed.
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import path from "node:path";
-import { tmpdir } from "node:os";
+import { buildTempEnvironment, newBuildTemp } from "../build-temp.mjs";
 import { fileURLToPath } from "node:url";
 
 export const skippedMemoryStressTests =
@@ -28,14 +28,12 @@ export function backendStabilityEnvironment(parent, caches, state, home) {
   const clean = Object.fromEntries(Object.entries(parent).filter(([key]) =>
     !/^(LIVEAGENT_|OPENAGENT_|K_BRAIN_)/i.test(key)));
   return {
-    ...clean, ...caches, GOMAXPROCS: "2", HOME: home, USERPROFILE: home,
+    ...buildTempEnvironment(clean, state), ...caches, GOMAXPROCS: "2", HOME: home, USERPROFILE: home,
     APPDATA: path.join(home, "AppData", "Roaming"),
     LOCALAPPDATA: path.join(home, "AppData", "Local"),
     XDG_CONFIG_HOME: path.join(home, ".config"), XDG_DATA_HOME: path.join(home, ".local", "share"),
     CODEX_HOME: path.join(home, ".codex"), CLAUDE_CONFIG_DIR: path.join(home, ".claude"),
-    // The upstream test guard accepts only descendants of the OS temp root.
     // Clear inherited overrides so tests' own t.Setenv(K_BRAIN_HOME, ...) wins.
-    TMP: state, TEMP: state, TMPDIR: state,
     // Temporary fixtures below this worktree must still behave as non-repos.
     GIT_CEILING_DIRECTORIES: state,
     K_BRAIN_HOME: "", LIVEAGENT_HOME: "",
@@ -51,7 +49,7 @@ export function runBackendStability(args = process.argv.slice(2)) {
   const source = path.resolve(sourceArg.slice("--source=".length));
   // A short private temp root also keeps Windows git-worktree fixtures below
   // MAX_PATH; nesting them below an already-long source checkout breaks Git.
-  const state = mkdtempSync(path.join(tmpdir(), "oa-go-"));
+  const state = newBuildTemp("oa-go-");
   const home = path.join(state, "home");
   const artifact = path.join(state, "artifact");
   mkdirSync(home, { recursive: true });
@@ -59,7 +57,7 @@ export function runBackendStability(args = process.argv.slice(2)) {
   // Preserve compiler/module caches before moving the test process's home away
   // from the real desktop profile. Application state goes to the private temp root.
   const caches = JSON.parse(execFileSync("go", ["env", "-json", "GOPATH", "GOCACHE", "GOMODCACHE"], {
-    cwd: source, encoding: "utf8",
+    cwd: source, env: buildTempEnvironment(process.env, state), encoding: "utf8",
   }));
   const env = backendStabilityEnvironment(process.env, caches, state, home);
   for (const command of backendStabilityCommands({ full: args.includes("--full"), build: args.includes("--build"), artifact })) {

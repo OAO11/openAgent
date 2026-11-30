@@ -6,6 +6,7 @@ pub mod host_bridge;
 mod image_proxy_body;
 pub mod kbrain_backend;
 pub mod kbrain_health;
+mod kbrain_temp;
 pub mod mcp_oauth;
 pub mod memory;
 pub mod planning;

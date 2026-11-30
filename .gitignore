@@ -68,6 +68,9 @@ workspace.zip
 !**/.env.example
 crates/agent-gui/src-tauri/tauri.version.generated.conf.json
 
+# Build scratch (only the project root)
+/tmp/
+
 # Generated diagnostics, test results and tooling caches
 .codegraph/
 coverage/

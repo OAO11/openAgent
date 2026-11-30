@@ -5,13 +5,18 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
-$versionOutput = & node (Join-Path $PSScriptRoot 'prepare-app-version-from-tag.mjs') $Tag --json
-if ($LASTEXITCODE -ne 0) { throw 'Invalid release tag' }
-$version = $versionOutput | ConvertFrom-Json
-if (!$env:TAURI_SIGNING_PRIVATE_KEY -and !$SigningKeyPath) { throw 'An openAgent updater signing key is required' }
-$previousKey = $env:TAURI_SIGNING_PRIVATE_KEY
-$previousPassword = $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+$tempKeys = 'TEMP','TMP','TMPDIR','GOTMPDIR'
+$previous = @{}
+foreach ($key in ($tempKeys + @('TAURI_SIGNING_PRIVATE_KEY','TAURI_SIGNING_PRIVATE_KEY_PASSWORD','LIVEAGENT_APP_VERSION','LIVEAGENT_KBRAIN_RELEASE','OPENAGENT_RELEASE_TAG','GITHUB_REPOSITORY','NODE_USE_ENV_PROXY'))) {
+    $previous[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
+}
 try {
+    $scratch = & (Join-Path $PSScriptRoot 'new-windows-build-temp.ps1')
+    foreach ($key in $tempKeys) { [Environment]::SetEnvironmentVariable($key, $scratch, 'Process') }
+    $versionOutput = & node (Join-Path $PSScriptRoot 'prepare-app-version-from-tag.mjs') $Tag --json
+    if ($LASTEXITCODE -ne 0) { throw 'Invalid release tag' }
+    $version = $versionOutput | ConvertFrom-Json
+    if (!$env:TAURI_SIGNING_PRIVATE_KEY -and !$SigningKeyPath) { throw 'An openAgent updater signing key is required' }
     if ($SigningKeyPath) { $env:TAURI_SIGNING_PRIVATE_KEY = (Get-Content -LiteralPath $SigningKeyPath -Raw).Trim() }
     if ($SigningPasswordPath) { $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = (Get-Content -LiteralPath $SigningPasswordPath -Raw).Trim() }
     $env:LIVEAGENT_APP_VERSION = $version.appVersion
@@ -49,8 +54,8 @@ try {
         Write-Output "Release artifacts: $output"
     } finally { Pop-Location }
 } finally {
-    $env:TAURI_SIGNING_PRIVATE_KEY = $previousKey
-    $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = $previousPassword
-    Remove-Item Env:LIVEAGENT_KBRAIN_RELEASE -ErrorAction SilentlyContinue
-    Remove-Item Env:LIVEAGENT_APP_VERSION -ErrorAction SilentlyContinue
+    foreach ($key in $previous.Keys) {
+        if ($null -eq $previous[$key]) { Remove-Item -LiteralPath "Env:$key" -ErrorAction SilentlyContinue }
+        else { [Environment]::SetEnvironmentVariable($key, $previous[$key], 'Process') }
+    }
 }

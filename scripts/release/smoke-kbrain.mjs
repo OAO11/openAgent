@@ -4,8 +4,8 @@ import { verifyProviderRouting } from './smoke-provider-routing.mjs';
 import { verifyCodexCompatibility } from './smoke-codex-compatibility.mjs';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { rm } from 'node:fs/promises';
+import { newBuildTemp } from '../build-temp.mjs';
 import { join, resolve } from 'node:path';
 import { once } from 'node:events';
 import { readLock, resolveTarget, defaultOutput } from './prepare-kbrain.mjs';
@@ -14,7 +14,7 @@ import { createTsModuleLoader } from '../../crates/agent-gui/test/helpers/load-t
 const { parseKBrainHealth } = createTsModuleLoader().loadModule('@liveagent/ui/lib/kbrain/health.ts');
 const lock = await readLock();
 const binary = resolve(process.argv[2] ?? join(defaultOutput, `k-brain-${resolveTarget()}${process.platform === 'win32' ? '.exe' : ''}`));
-const directory = await mkdtemp(join(tmpdir(), 'openagent-backend-smoke-'));
+const directory = newBuildTemp('smoke-');
 const token = randomUUID();
 let child;
 try {

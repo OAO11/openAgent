@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { buildTempEnvironment, newBuildTemp } from "../build-temp.mjs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
@@ -14,24 +14,25 @@ export async function buildSource(options = {}) {
   const target = resolveTarget(options.target);
   const platform = platformFor(lock, target);
   const output = resolve(options.output || defaultArtifact);
-  const temporary = await mkdtemp(join(tmpdir(), "liveagent-kbrain-"));
+  const temporary = newBuildTemp("kb-");
+  const buildEnv = buildTempEnvironment(process.env, temporary);
   const source = join(temporary, "source");
   const run = options.run || execFileSync;
   try {
     await mkdir(output, { recursive: true });
     await rm(join(output, "kbrain-artifact.json"), { force: true });
-    run("git", ["clone", "--no-checkout", "--no-hardlinks", "--", options.sourceDir ? resolve(options.sourceDir) : lock.repository, source], { stdio: "inherit" });
-    run("git", ["-C", source, "checkout", "--detach", lock.sourceRevision], { stdio: "inherit" });
+    run("git", ["clone", "--no-checkout", "--no-hardlinks", "--", options.sourceDir ? resolve(options.sourceDir) : lock.repository, source], { env: buildEnv, stdio: "inherit" });
+    run("git", ["-C", source, "checkout", "--detach", lock.sourceRevision], { env: buildEnv, stdio: "inherit" });
     for (const patch of lock.patches ?? []) {
       const path = join(root, "patches/kbrain", patch.file);
-      run("git", ["-C", source, "apply", "--check", path], { stdio: "inherit" });
-      run("git", ["-C", source, "apply", path], { stdio: "inherit" });
+      run("git", ["-C", source, "apply", "--check", path], { env: buildEnv, stdio: "inherit" });
+      run("git", ["-C", source, "apply", path], { env: buildEnv, stdio: "inherit" });
     }
     if (lock.releaseTag) {
-      const revision = String(run("git", ["-C", source, "rev-parse", `${lock.releaseTag}^{commit}`], { encoding: "utf8" })).trim();
+      const revision = String(run("git", ["-C", source, "rev-parse", `${lock.releaseTag}^{commit}`], { env: buildEnv, encoding: "utf8" })).trim();
       if (revision !== lock.sourceRevision) throw new Error("K-brain release tag does not match locked source revision");
     }
-    const env = { ...process.env, CGO_ENABLED: "0", GOOS: platform.goos, GOARCH: platform.goarch };
+    const env = { ...buildEnv, CGO_ENABLED: "0", GOOS: platform.goos, GOARCH: platform.goarch };
     if (options.test) {
       const home = join(temporary, "test-home");
       await mkdir(home, { recursive: true });

@@ -27,9 +27,16 @@ appimage_path="$(realpath "$1")"
 test -f "$appimage_path" || fail "AppImage not found: $appimage_path"
 test -x "$appimage_path" || fail "AppImage is not executable: $appimage_path"
 
-appimage_dir="$(dirname "$appimage_path")"
-work_dir="$(mktemp -d "$appimage_dir/.liveagent-appimage.XXXXXX")"
+repo_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+tmp_root="$repo_dir/tmp"
+[ ! -L "$tmp_root" ] || fail "expected a real directory: $tmp_root"
+mkdir -p -m 700 -- "$tmp_root"
+work_dir="$(mktemp -d "$tmp_root/appimage.XXXXXX")"
+export TEMP="$work_dir" TMP="$work_dir" TMPDIR="$work_dir" GOTMPDIR="$work_dir"
+# Publish atomically even when the final artifact is on a different filesystem.
+staged_path=''
 cleanup() {
+  if [ -n "$staged_path" ]; then rm -f -- "$staged_path"; fi
   rm -rf -- "$work_dir"
 }
 trap cleanup EXIT
@@ -108,6 +115,12 @@ if find "$verified_app_dir/usr/lib" \( -type f -o -type l \) \
   fail "repacked AppImage still contains bundled libwayland libraries"
 fi
 
+if [ "$(stat -c %d -- "$repacked_path")" != "$(stat -c %d -- "$appimage_path")" ]; then
+  staged_path="$(mktemp -- "$(dirname -- "$appimage_path")/.appimage-publish.XXXXXX")"
+  cp --preserve=mode -- "$repacked_path" "$staged_path"
+  repacked_path="$staged_path"
+fi
 mv -f -- "$repacked_path" "$appimage_path"
+staged_path=''
 rm -f -- "$appimage_path.sig"
 echo "Repacked AppImage without bundled Wayland libraries: $appimage_path"

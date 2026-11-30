@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { existsSync } from "node:fs";
+import { buildTempRoot } from "../build-temp.mjs";
 import { test } from "node:test";
 import { buildSource } from "./build-kbrain-source.mjs";
 import { readLock, resolveTarget } from "./prepare-kbrain.mjs";
@@ -50,12 +52,18 @@ test("source-build tests isolate application state while preserving compiler cac
   });
   const lock = await readLock();
   const tests = [];
+  let scratch;
   await buildSource({ output, test: true, run(command, args, options) {
+    if (!scratch) scratch = dirname(args.at(-1)); // git clone destination: <private>/source
+    assert.equal(dirname(scratch), buildTempRoot);
+    assert.ok(existsSync(scratch));
+    for (const key of ["TEMP", "TMP", "TMPDIR", "GOTMPDIR"]) assert.equal(options.env[key], scratch, `${command} ${args[0]}: ${key}`);
     if (command === "git" && args.includes("rev-parse")) return lock.sourceRevision;
     if (command === "go" && args[0] === "env") return JSON.stringify({ GOCACHE: "compiler-cache", GOPATH: "module-cache", GOMODCACHE: "module-cache/pkg/mod" });
     if (command === "go" && args[0] === "test") tests.push(options.env);
     if (command === "go" && args[0] === "build") writeFileSync(args[args.indexOf("-o") + 1], args.at(-1));
   } });
+  assert.equal(existsSync(scratch), false);
   assert.ok(tests.length >= 3);
   for (const env of tests) {
     assert.equal(env.LIVEAGENT_HOME, "");

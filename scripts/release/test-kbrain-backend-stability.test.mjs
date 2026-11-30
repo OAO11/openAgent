@@ -30,6 +30,7 @@ test("runner clears inherited application state and bounds git discovery", () =>
   for (const key of keys) assert.equal(env[key], "isolated-home");
   assert.equal(env.K_BRAIN_HOME, "");
   assert.equal(env.LIVEAGENT_HOME, "");
+  for (const key of ["TEMP", "TMP", "TMPDIR", "GOTMPDIR"]) assert.equal(env[key], "isolated-state");
   assert.equal(env.GIT_CEILING_DIRECTORIES, "isolated-state");
   assert.equal(env.GOCACHE, "compiler-cache");
   assert.equal(env.OPENAGENT_BUILTIN_PROMPTS, undefined);

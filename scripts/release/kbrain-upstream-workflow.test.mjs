@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { newBuildTemp } from '../build-temp.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const workflow = readFileSync(join(root, '.github/workflows/kbrain-upstream.yml'), 'utf8');
@@ -17,10 +18,8 @@ const runnerScript = `$ErrorActionPreference = 'stop'\n${body}\nif ((Test-Path -
 const tag = 'v0.1.2';
 const original = { releaseTag: 'v1.0.0', sourceRevision: 'a'.repeat(40) };
 const candidate = { releaseTag: 'v1.0.1', sourceRevision: 'b'.repeat(40) };
-// Keep isolated fixtures for failure diagnosis; callers can remove this directory after the run.
-const fixtureParent = join(root, '.liveagent', 'upstream-publish-tests');
-mkdirSync(fixtureParent, { recursive: true });
-const fixtures = mkdtempSync(join(fixtureParent, 'run-'));
+// Each run owns its fixtures. Keep them for failure diagnosis.
+const fixtures = newBuildTemp('publish-test-');
 
 function run(command, args, cwd, extraEnv = {}) {
   const env = { ...process.env };

@@ -8,6 +8,7 @@ const files = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "ut
 const forbidden = [
   /(^|\/)(?:node_modules|target|dist|dist-ssr|data|coverage|test-results|playwright-report|__pycache__|\.codex|\.claude|\.codex-artifacts|\.pnpm-store|\.openagent-validation|\.codegraph|\.liveagent|\.openagent|\.vscode|\.idea)(?:\/|$)/,
   /^crates\/agent-gateway\//,
+  /^tmp(?:\/|$)/,
   /^docs(?:\/|$)/,
   /^README\.zh-CN\.md$/,
   /^\.github\/(?!workflows\/)/,

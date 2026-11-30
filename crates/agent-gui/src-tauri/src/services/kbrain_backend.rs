@@ -175,6 +175,8 @@ impl KBrainBackendManager {
         let image_renderer = std::env::current_exe()
             .map_err(|_| "Unable to locate the openAgent image renderer".to_string())?;
         let mut command = Command::new(&binary);
+        super::kbrain_temp::configure(&mut command, &backend_dir)
+            .map_err(|e| format!("Unable to prepare K-brain temporary directory: {e}"))?;
         command
             .arg("backend")
             .arg("-listen")
