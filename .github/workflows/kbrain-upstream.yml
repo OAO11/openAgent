@@ -53,8 +53,9 @@ jobs:
       - name: Prepare candidate or resume an unpublished tag
         shell: pwsh
         run: |
-          git show-ref --verify --quiet "refs/tags/$env:RELEASE_TAG"
-          if ($LASTEXITCODE -eq 0) {
+          $existingTag = git tag --list -- $env:RELEASE_TAG
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot inspect release tag' }
+          if ($existingTag) {
             git checkout --detach $env:RELEASE_TAG
             if ($LASTEXITCODE -ne 0) { throw 'Cannot resume release tag' }
             node -e "const fs=require('fs'),assert=require('assert/strict');assert.deepEqual(JSON.parse(fs.readFileSync('candidate/kbrain.lock.json')),JSON.parse(fs.readFileSync('scripts/release/kbrain.lock.json')))"
