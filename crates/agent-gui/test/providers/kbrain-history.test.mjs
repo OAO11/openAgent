@@ -123,6 +123,62 @@ test("K-brain mapping keeps local and backend IDs bidirectionally without sessio
   assert.doesNotMatch([...globalThis.localStorage.getItem("kbrain-session-map:v1")].join(""), /host-session/);
 });
 
+test("clearing standalone legacy keys survives reload without affecting adjacent mappings", () => {
+  const storage = installStorage();
+  const scope = "https://legacy.example";
+  const local = "local:id";
+  const seed = (url, host, id, remote) => storage.set(
+    `kbrain-session:${encodeURIComponent(url)}:${host}:${encodeURIComponent(id)}`, remote,
+  );
+  seed(scope, "host1", local, "old-1");
+  seed(scope, "host2", local, "old-2");
+  seed(scope, "host1", "neighbor", "neighbor-id");
+  seed("https://other.example", "host1", local, "other-id");
+  assert.equal(mapping.getKBrainSessionId(local, scope), "old-1");
+  mapping.clearKBrainSessionId(local, scope);
+  const fresh = createTsModuleLoader().loadModule("src/lib/kbrain/mapping.ts");
+  assert.equal(fresh.getKBrainSessionId(local, scope), undefined);
+  assert.equal(fresh.getKBrainConversationId("old-1", scope), undefined);
+  assert.equal(fresh.getKBrainSessionId("neighbor", scope), "neighbor-id");
+  assert.equal(fresh.getKBrainSessionId(local, "https://other.example"), "other-id");
+});
+
+test("managed message positions survive port rotation but not storage changes or deletion", async (t) => {
+  installStorage();
+  const session = makeSession({ tasks: [] });
+  const local = "scoped-projection";
+  const connect = (port, storageId) => runtimeConnection.setKBrainRuntimeConnection({
+    baseUrl: `http://127.0.0.1:${port}`, token: "test", protocolVersion: "kbrain.agent.v1",
+    managedLocal: true, storageId,
+  });
+  t.after(() => runtimeConnection.clearKBrainRuntimeConnection());
+  t.mock.method(globalThis, "fetch", async (input, init) => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith("/history")) return Response.json({ session, revision: session.revision,
+      oldest_offset: 5, message_offsets: [5, 6], total_message_count: 7, active_messages: session.messages });
+    if (path.endsWith("/branch")) {
+      assert.equal(JSON.parse(init.body).message_ref.message_index, 5);
+      return Response.json({ ...session, id: "child" });
+    }
+    assert.equal(path, `/v1/sessions/${session.id}`);
+    return Response.json(init.method === "DELETE" ? { ok: true } : session);
+  });
+  connect(40101, "root-a");
+  mapping.setKBrainSessionId(local, session.id);
+  const window = await history.getKBrainHistoryWindow(local);
+  const ref = { segmentIndex: 0, segmentId: `kbrain:${session.id}`, messageIndex: 5,
+    messageId: "u1", role: "user", contentHash: conversationState.getHistoryMessageContentHash(window.activeSegment.messages[0]) };
+  connect(40202, "root-a");
+  await history.branchKBrainHistory(local, ref);
+  connect(40202, "root-b");
+  mapping.setKBrainSessionId(local, session.id);
+  await assert.rejects(history.branchKBrainHistory(local, ref), /revision conflict/);
+  connect(40202, "root-a");
+  await history.deleteKBrainHistory(local);
+  mapping.setKBrainSessionId(local, session.id);
+  await assert.rejects(history.branchKBrainHistory(local, ref), /revision conflict/);
+});
+
 test("production K-brain history uses HTTP list, PATCH model mapping, and get restoration", async () => {
   installStorage();
   const session = makeSession();

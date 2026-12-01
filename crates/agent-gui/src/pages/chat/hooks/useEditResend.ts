@@ -49,14 +49,15 @@ export function useEditResend(params: UseEditResendParams) {
       try {
         // Edit-resend rewrites the current conversation in place: the send
         // preflight replaces history from messageRef before the run starts.
-        const accepted = await sendActionRef.current({
+        // A false result says the run didn't start, not whether the edit committed.
+        // The send preflight already reports its specific failure to the conversation.
+        await sendActionRef.current({
           textOverride: normalized,
           composerDraftOverride: createTextComposerDraft(normalized, referencedConversations),
           uploadedFilesOverride: uploadedFiles,
           conversationIdOverride: conversationId,
           editResendBaseMessageRef: messageRef,
         });
-        if (!accepted) throw new Error("编辑重发未启动，原历史保持不变。");
       } catch (error) {
         onError(error);
       } finally {

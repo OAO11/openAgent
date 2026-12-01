@@ -1,16 +1,10 @@
 // 配置备份快照：采集 / 校验 / 应用。
 //
-// 载体刻意选用「按域聚合的 JSON」而非整库 SQL dump —— 后者会把不可信的 SQL
-// 交给 SQLite 执行（ATTACH DATABASE 可在任意可写路径落文件），且大库导入时
-// 逐行 INSERT 会冻结 UI。本模块搬运 providers / mcp / system / agents /
-// model_failover / stt 六个域的 payload；system 域只带可移植偏好，
-// workdir、工作区路径、系统代理这类设备本地态不进快照（见
-// SYSTEM_PORTABLE_BACKUP_KEYS）。
-//
-// 导入侧的另一个坑是 provider id：它是各设备本地随机生成的 UUID，而聊天
-// 会话、默认模型、记忆、定时任务都以 {customProviderId, model} 引用它。
-// 整域覆盖前先按身份把备份 provider 映射回本机 id（见
-// build_provider_id_map），本机引用才不会在导入后整体失配。
+// 备份采用分域 JSON，不执行外部 SQL。v3 从 K-brain 采集服务商身份、模型、
+// 默认选择与可移植元数据，不读取或导出服务商凭据。导入按身份映射本机 id 后合并，
+// 不删除本机服务商或旧 SQLite 迁移记录；新设备需单独配置凭据。
+// MCP、全局提示词模板、modelFailover 和可移植 system 偏好沿用本地 SQLite。
+// 文件未加密，旧域（如 MCP）可能包含敏感信息。STT 仅为兼容旧文件而解析。
 
 /// 载体格式版本。manifest 结构本身变更时递增。
 pub(crate) const BACKUP_PROTOCOL_VERSION: u32 = 1;
@@ -18,8 +12,9 @@ pub(crate) const BACKUP_PROTOCOL_VERSION: u32 = 1;
 ///
 /// v2：移除 skills 域（只同步启用开关没有意义，技能本体在磁盘上）；
 /// 新增 agents / modelFailover / stt 三域；system 域收窄为可移植偏好。
-/// v1 备份仍可导入：skills 字段被忽略，system 里的设备本地键被过滤。
-pub(crate) const BACKUP_SCHEMA_VERSION: u32 = 2;
+/// v3：服务商改为无凭据的 K-brain 元数据合并，新增 providerDefault；不再导出或应用 STT。
+/// v1/v2 仍可解析；旧凭据覆盖请求须在写入前拒绝。
+pub(crate) const BACKUP_SCHEMA_VERSION: u32 = 3;
 
 /// system 域中随快照流转的可移植偏好。
 ///
@@ -86,6 +81,9 @@ pub struct BackupDomainCounts {
 pub struct BackupSnapshot {
     #[serde(default)]
     pub providers: Option<Value>,
+    /// v3 default provider/model. Absent in legacy snapshots: preserve the local selection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_default: Option<BackupProviderDefault>,
     #[serde(default)]
     pub mcp: Option<Value>,
     /// 仅含 SYSTEM_PORTABLE_BACKUP_KEYS 白名单键。
@@ -97,7 +95,7 @@ pub struct BackupSnapshot {
     /// 模型故障转移配置对象，按服务商类型分组。
     #[serde(default)]
     pub model_failover: Option<Value>,
-    /// STT 配置对象（原文，含密钥 —— 与 providers 域的明文策略一致）。
+    /// 仅兼容 v1/v2 文件；新快照不采集，恢复不写入、不计数。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stt: Option<Value>,
 }
@@ -107,6 +105,7 @@ pub struct BackupSnapshot {
 #[serde(rename_all = "camelCase")]
 pub struct BackupImportPreview {
     pub path: String,
+    pub digest: String,
     pub manifest: BackupManifest,
 }
 
@@ -117,6 +116,8 @@ pub struct BackupApplyOutcome {
     pub applied: BackupDomainCounts,
     /// 应用前生成的本地备份文件路径。
     pub backup_path: Option<String>,
+    /// Only populated for system-only restores; never return other domains through IPC.
+    pub system_only_patch: Option<Value>,
 }
 
 fn backup_dir() -> Result<PathBuf, String> {
@@ -214,19 +215,13 @@ fn portable_system_subset(system: Option<Value>) -> Option<Value> {
     }
 }
 
-/// 采集当前配置。六个域全部来自 SQLite，不需要前端参与。
-///
-/// 注意：同步配置（WebDAV 地址/凭据）刻意存放在独立表 `backup_sync_settings`
-/// 而不在这些表里 —— 它是设备级的，若随快照流转会让 A 机器的凭据覆盖
-/// B 机器，形成循环。
-pub(crate) fn collect_backup_snapshot(conn: &Connection) -> Result<BackupSnapshot, String> {
+fn collect_local_backup_domains(conn: &Connection) -> Result<BackupSnapshot, String> {
     Ok(BackupSnapshot {
-        providers: load_providers(conn)?,
         mcp: load_mcp(conn)?,
-        system: portable_system_subset(load_system(conn)?),
         agents: load_agents(conn)?,
+        system: portable_system_subset(load_system(conn)?),
         model_failover: load_model_failover(conn)?,
-        stt: None,
+        ..Default::default()
     })
 }
 
@@ -336,6 +331,8 @@ pub(crate) fn parse_backup_document(raw: &str) -> Result<(BackupSnapshot, Backup
     let snapshot = serde_json::from_value::<BackupSnapshot>(Value::Object(document))
         .map_err(|e| format!("解析备份内容失败：{e}"))?;
     validate_backup_snapshot(&snapshot)?;
+    let mut manifest = manifest;
+    manifest.domains = snapshot_domain_counts(&snapshot);
     Ok((snapshot, manifest))
 }
 
@@ -352,17 +349,22 @@ pub(crate) fn read_backup_file(path: &Path) -> Result<String, String> {
 }
 
 /// 应用前把当前配置备份到 ~/.liveagent/backups/，保留最近 BACKUP_RETENTION 份。
-pub(crate) fn backup_current_config(conn: &Connection) -> Result<Option<String>, String> {
-    let snapshot = collect_backup_snapshot(conn)?;
-    let manifest = build_backup_manifest(&snapshot);
-    let document = serialize_backup_document(&snapshot, &manifest)?;
+fn write_backup_document(path: &Path, snapshot: &BackupSnapshot) -> Result<(), String> {
+    use std::io::Write;
+    let document = serialize_backup_document(snapshot, &build_backup_manifest(snapshot))?;
+    if document.len() as u64 > BACKUP_MAX_FILE_BYTES { return Err("备份超过导入大小上限".into()); }
+    let mut file = tempfile::NamedTempFile::new_in(path.parent().ok_or("无效备份路径")?).map_err(|_| "不能创建备份文件")?;
+    file.write_all(document.as_bytes()).and_then(|_| file.as_file().sync_all()).map_err(|_| "写入备份文件失败")?;
+    file.persist(path).map_err(|_| "无法替换备份文件")?;
+    Ok(())
+}
 
+fn backup_current_config(snapshot: &BackupSnapshot) -> Result<String, String> {
     let dir = backup_dir()?;
-    let filename = format!("config-{}.json", now_ms());
-    let path = dir.join(filename);
-    fs::write(&path, document).map_err(|e| format!("写入备份文件失败：{e}"))?;
+    let path = dir.join(format!("config-{}-{}.json", now_ms(), Uuid::new_v4()));
+    write_backup_document(&path, snapshot)?;
     prune_backups(&dir)?;
-    Ok(Some(path.to_string_lossy().into_owned()))
+    Ok(path.to_string_lossy().into_owned())
 }
 
 fn prune_backups(dir: &Path) -> Result<(), String> {
@@ -585,6 +587,9 @@ fn rewrite_snapshot_provider_ids(snapshot: &mut BackupSnapshot, id_map: &HashMap
     if id_map.is_empty() {
         return;
     }
+    if let Some(selection) = &mut snapshot.provider_default {
+        if let Some(id) = id_map.get(&selection.provider) { selection.provider = id.clone(); }
+    }
     if let Some(Value::Array(providers)) = snapshot.providers.as_mut() {
         for provider in providers.iter_mut() {
             let Some(object) = provider.as_object_mut() else {
@@ -595,6 +600,16 @@ fn rewrite_snapshot_provider_ids(snapshot: &mut BackupSnapshot, id_map: &HashMap
             };
             if let Some(local_id) = id_map.get(source_id.trim()) {
                 object.insert("id".to_string(), Value::String(local_id.clone()));
+                if let Some(models) = object.get_mut("models").and_then(Value::as_array_mut) {
+                    for model in models { if model.get("provider").is_some() { model["provider"] = json!(local_id); } }
+                }
+            }
+        }
+    }
+    if let Some(Value::Array(providers)) = snapshot.providers.as_mut() {
+        for provider in providers {
+            if let Some(queue) = provider.pointer_mut("/retryPolicy/failover/queue").and_then(Value::as_array_mut) {
+                for entry in queue { if let Some(id) = entry.as_str().and_then(|id| id_map.get(id)) { *entry = json!(id); } }
             }
         }
     }
@@ -628,77 +643,4 @@ fn rewrite_snapshot_provider_ids(snapshot: &mut BackupSnapshot, id_map: &HashMap
             }
         }
     }
-}
-
-/// 导入前的 id 重映射入口。providers 域缺失时没有源侧身份可配，直接跳过；
-/// 本机没有任何 provider 时也没有引用需要保全，快照原样落库。
-fn remap_snapshot_provider_ids_to_local(
-    conn: &Connection,
-    snapshot: &mut BackupSnapshot,
-) -> Result<(), String> {
-    let id_map = {
-        let Some(Value::Array(incoming)) = snapshot.providers.as_ref() else {
-            return Ok(());
-        };
-        let local = match load_providers(conn)? {
-            Some(Value::Array(items)) => items,
-            _ => return Ok(()),
-        };
-        build_provider_id_map(incoming, &local)
-    };
-    rewrite_snapshot_provider_ids(snapshot, &id_map);
-    Ok(())
-}
-
-/// 整域覆盖写入（纯写库，不做备份）。system 域为「可移植键叠加」而非整域
-/// 覆盖；providers 域写入前先做 id 重映射（见 build_provider_id_map）。
-///
-/// 各域复用既有的 `save_*`，它们各自开事务 —— 无法合并成一个跨域事务
-/// （`save_*` 都要求 `&mut Connection`，rusqlite 的 Transaction 无法嵌套）。
-/// 因此中途失败理论上会留下半套配置。防线是调用方：写库前已完成完整校验
-/// （畸形输入一行都不会写），且写库前已生成本地备份可回退。
-pub(crate) fn apply_backup_snapshot_to_db(
-    conn: &mut Connection,
-    snapshot: &BackupSnapshot,
-) -> Result<(), String> {
-    let mut snapshot = snapshot.clone();
-    remap_snapshot_provider_ids_to_local(conn, &mut snapshot)?;
-    if let Some(providers) = snapshot.providers.take() {
-        save_providers(conn, providers)?;
-    }
-    if let Some(mcp) = snapshot.mcp.take() {
-        save_mcp(conn, mcp)?;
-    }
-    if let Some(system) = &snapshot.system {
-        let merged = merge_portable_system(conn, system)?;
-        save_system(conn, merged)?;
-    }
-    if let Some(agents) = snapshot.agents.take() {
-        save_agents(conn, agents)?;
-    }
-    if let Some(model_failover) = snapshot.model_failover.take() {
-        save_model_failover(conn, model_failover)?;
-    }
-    snapshot.stt = None; // Ignore removed speech settings from older backups.
-
-    Ok(())
-}
-
-/// 应用一份快照：校验 → 备份当前配置 → 写库。
-///
-/// system 域只叠加可移植键，systemProxy 不会被快照改动，因此无需刷新代理状态。
-pub(crate) fn apply_backup_snapshot(
-    conn: &mut Connection,
-    snapshot: BackupSnapshot,
-) -> Result<BackupApplyOutcome, String> {
-    validate_backup_snapshot(&snapshot)?;
-    let applied = snapshot_domain_counts(&snapshot);
-    let backup_path = backup_current_config(conn)?;
-
-    apply_backup_snapshot_to_db(conn, &snapshot)?;
-
-    Ok(BackupApplyOutcome {
-        applied,
-        backup_path,
-    })
 }

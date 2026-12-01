@@ -144,6 +144,27 @@ test("K-brain resource client uses the checkpoint, compaction, and migration HTT
   assert.equal(new Headers(calls.at(-1).init.headers).get("Authorization"), "Bearer fixture-token");
 });
 
+test("checkpoint rewind localizes failures without translating paths or backend diagnostics", async (t) => {
+  let locale = "en-US";
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: () => JSON.stringify({ locale }) } });
+  t.after(() => previous ? Object.defineProperty(globalThis, "localStorage", previous) : delete globalThis.localStorage);
+  let result = { ...checkpointRewind, error: "backend detail", conflicts: ["$&"], failed: ["b"], rollback_failed: ["c"] };
+  const client = createKBrainClient({ baseUrl: "https://kbrain.test", fetch: async () => jsonResponse(result, 409) });
+  const rewind = () => client.checkpointRewind("session", 7, [], []);
+  for (const [language, details, fallback] of [
+    ["en-US", "Conflict: $&\nFailed: b\nRollback failed: c", "Checkpoint rewind failed (HTTP 409)."],
+    ["zh-CN", "文件冲突：$&\n处理失败：b\n回滚失败：c", "检查点回退失败（HTTP 409）。"],
+  ]) {
+    locale = language;
+    const detailed = result;
+    await assert.rejects(rewind, { status: 409, message: `backend detail\n${details}` });
+    result = checkpointRewind;
+    await assert.rejects(rewind, { status: 409, message: fallback });
+    result = detailed;
+  }
+});
+
 test("K-brain resource client rejects malformed resource replies", async () => {
   const malformedCheckpointClient = createKBrainClient({
     baseUrl: "https://kbrain.test",

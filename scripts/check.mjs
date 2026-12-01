@@ -205,8 +205,6 @@ async function main() {
 
   const startedAt = new Date();
   mkdirSync(runDir, { recursive: true });
-  mkdirSync(commandEnvironment.GOCACHE, { recursive: true });
-  mkdirSync(commandEnvironment.GOLANGCI_LINT_CACHE, { recursive: true });
   mkdirSync(dirname(reportPath), { recursive: true });
   const log = createWriteStream(logPath, { flags: "w" });
   const header = `LiveAgent check profile: ${profile}\nPlatform: ${process.platform} ${process.arch}\nLog: ${logPath}\nReport: ${reportPath}\nKeep going after failures: ${keepGoing ? "1" : "0"}\n`;

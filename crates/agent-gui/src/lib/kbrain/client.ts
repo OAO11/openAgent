@@ -17,6 +17,7 @@ import {
   supportsRunSandbox,
 } from "@liveagent/ui/lib/kbrain/health";
 import { KBRAIN_HTML_PREVIEWS_CAPABILITY } from "@liveagent/ui/lib/plugins/types";
+import { chatServiceMessages } from "../../i18n/chatServiceMessages";
 import { createKBrainQueueClient } from "./queueClient";
 import { createSseRecordSplitter } from "./sseRecords";
 import { fetchKBrain, KBrainTransportError } from "./transport";
@@ -91,6 +92,8 @@ export type KBrainCheckpointResult = {
   capture_errors: number;
   conflicts: string[];
   failed: string[];
+  rollback_failed?: string[];
+  error?: string;
   revision?: string;
 };
 
@@ -184,6 +187,10 @@ function isCheckpointResult(value: unknown): value is KBrainCheckpointResult {
     value.conflicts.every((item) => typeof item === "string") &&
     Array.isArray(value.failed) &&
     value.failed.every((item) => typeof item === "string") &&
+    (value.rollback_failed === undefined ||
+      (Array.isArray(value.rollback_failed) &&
+        value.rollback_failed.every((item) => typeof item === "string"))) &&
+    (value.error === undefined || typeof value.error === "string") &&
     (value.revision === undefined || typeof value.revision === "string")
   );
 }
@@ -591,7 +598,7 @@ export function createKBrainClient(inputOptions: KBrainClientOptions = {}) {
     authorizedRoots: string[],
     expected: { key: string; currentHash: string }[],
   ): Promise<KBrainCheckpointResult> {
-    const result = await request<unknown>(
+    const response = await fetchKBrain(
       `/v1/sessions/${encodeURIComponent(conversationId)}/checkpoints/${turnSeq}/rewind`,
       {
         method: "POST",
@@ -603,7 +610,23 @@ export function createKBrainClient(inputOptions: KBrainClientOptions = {}) {
           })),
         }),
       },
+      inputOptions,
     );
+    if (!response.ok) {
+      const failure: unknown = await response.clone().json().catch(() => null);
+      if (!isCheckpointResult(failure)) throw await readError(response);
+      const messages = chatServiceMessages();
+      const details = [
+        failure.error,
+        ...failure.conflicts.map((path) => messages["chat.checkpointConflict"].replace("{path}", () => path)),
+        ...failure.failed.map((path) => messages["chat.checkpointFailed"].replace("{path}", () => path)),
+        ...(failure.rollback_failed ?? []).map((path) => messages["chat.checkpointRollbackFailed"].replace("{path}", () => path)),
+      ].filter(Boolean);
+      throw Object.assign(new Error(details.join("\n") || messages["chat.checkpointRewindFailed"].replace("{status}", String(response.status))), {
+        status: response.status,
+      });
+    }
+    const result: unknown = await response.json();
     if (!isCheckpointResult(result))
       throw new Error("Malformed K-brain checkpoint rewind response");
     return result;
@@ -944,11 +967,16 @@ export function createKBrainClient(inputOptions: KBrainClientOptions = {}) {
     return result.commands ?? [];
   }
 
-  async function cancelRun(conversationId: string, runId: string): Promise<void> {
+  async function cancelRun(
+    conversationId: string,
+    runId: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
     await request<unknown>(
       `/v1/sessions/${encodeURIComponent(conversationId)}/runs/${encodeURIComponent(runId)}/cancel`,
       {
         method: "POST",
+        signal,
         body: JSON.stringify({
           conversation_id: conversationId,
           run_id: runId,

@@ -25,6 +25,10 @@ pub(crate) struct PageSession {
     ref_to_backend_node: HashMap<String, i64>,
 }
 
+#[cfg(test)]
+#[path = "page_session_tests.rs"]
+mod session_tests;
+
 impl PageSession {
     /// attach 到首个 page target 并启用所需 domain。
     pub(crate) async fn attach(connection: Arc<CdpConnection>) -> Result<Self, String> {
@@ -131,26 +135,12 @@ impl PageSession {
         !self.connection.is_closed()
     }
 
-    /// 附着的页面 target 是否仍存在。用户只关掉自动化窗口/标签页（browser-level
-    /// WS 不断）或 tab 崩溃时，session 已死但 `is_connected` 仍为真，需以此探测。
-    /// 走 browser-level 命令，不受页面 JS 卡死影响；探测失败一律按已失效处理。
+    /// 通过当前会话查询自身 target，不执行页面 JS。仅枚举 target（甚至检查
+    /// attached）不足以证明本 session 仍有效：用户或其他调试器可能已接管 tab。
     pub(crate) async fn target_alive(&self) -> bool {
-        let Ok(targets) = self
-            .connection
-            .call(None, "Target.getTargets", json!({}), Duration::from_secs(3))
+        self.call("Target.getTargetInfo", json!({}), Duration::from_secs(3))
             .await
-        else {
-            return false;
-        };
-        targets
-            .get("targetInfos")
-            .and_then(Value::as_array)
-            .map(|infos| {
-                infos.iter().any(|info| {
-                    info.get("targetId").and_then(Value::as_str) == Some(self.target_id.as_str())
-                })
-            })
-            .unwrap_or(false)
+            .is_ok()
     }
 
     pub(crate) async fn current_url_and_title(&self) -> Result<(String, String), String> {
@@ -236,7 +226,7 @@ impl PageSession {
                 .pointer("/frameTree/frame/loaderId")
                 .and_then(Value::as_str)
                 == Some(loader_id);
-            if committed && self.ready_state_ok().await? {
+            if committed && self.ready_state_ok(Duration::from_secs(5)).await? {
                 return Ok(());
             }
             if started.elapsed() >= timeout {
@@ -246,12 +236,12 @@ impl PageSession {
         }
     }
 
-    async fn ready_state_ok(&self) -> Result<bool, String> {
+    async fn ready_state_ok(&self, timeout: Duration) -> Result<bool, String> {
         let result = self
             .call(
                 "Runtime.evaluate",
                 json!({ "expression": "document.readyState", "returnByValue": true }),
-                Duration::from_secs(5),
+                timeout,
             )
             .await?;
         Ok(matches!(
@@ -260,16 +250,33 @@ impl PageSession {
         ))
     }
 
-    async fn wait_for_ready_state(&self, timeout: Duration) -> Result<(), String> {
-        let started = Instant::now();
+    async fn wait_for_history_entry(
+        &self,
+        entry_id: i64,
+        deadline: tokio::time::Instant,
+    ) -> Result<(), String> {
         loop {
-            if self.ready_state_ok().await? {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return Err(format!("等待历史记录条目 {entry_id} 超时"));
+            }
+            let history = self
+                .call("Page.getNavigationHistory", json!({}), remaining)
+                .await?;
+            let current = history["currentIndex"]
+                .as_u64()
+                .and_then(|i| history["entries"].get(i as usize));
+            if current.and_then(|entry| entry["id"].as_i64()) == Some(entry_id)
+                && self
+                    .ready_state_ok(deadline.saturating_duration_since(tokio::time::Instant::now()))
+                    .await?
+            {
                 return Ok(());
             }
-            if started.elapsed() >= timeout {
-                return Err("等待页面加载超时".to_string());
-            }
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            tokio::time::sleep_until(
+                deadline.min(tokio::time::Instant::now() + Duration::from_millis(100)),
+            )
+            .await;
         }
     }
 
@@ -505,6 +512,7 @@ impl PageSession {
     }
 
     pub(crate) async fn back(&mut self, timeout: Duration) -> Result<(), String> {
+        let deadline = tokio::time::Instant::now() + timeout;
         let history = self
             .call("Page.getNavigationHistory", json!({}), timeout)
             .await?;
@@ -524,21 +532,13 @@ impl PageSession {
             .and_then(|entry| entry.get("id"))
             .and_then(Value::as_i64)
             .ok_or_else(|| "历史记录条目缺少 id".to_string())?;
-        let load_event = self
-            .connection
-            .wait_event("Page.loadEventFired", Some(&self.session_id));
         self.call(
             "Page.navigateToHistoryEntry",
             json!({ "entryId": entry_id }),
-            timeout,
+            deadline.saturating_duration_since(tokio::time::Instant::now()),
         )
         .await?;
-        // load 事件只作快路径信号（同文档回退不产生 load 事件），最多等 3s，
-        // 无论是否等到都以 readyState 复核——事件 waiter 可能被迟到的旧导航
-        // 事件误触发；慢页面由 readyState 轮询在完整 timeout 内兜住。
-        let _ = tokio::time::timeout(timeout.min(Duration::from_secs(3)), load_event).await;
-        self.wait_for_ready_state(timeout).await?;
         self.ref_to_backend_node.clear();
-        Ok(())
+        self.wait_for_history_entry(entry_id, deadline).await
     }
 }

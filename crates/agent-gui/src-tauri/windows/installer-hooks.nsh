@@ -1,20 +1,45 @@
 ; NSIS installer hooks for the openAgent Windows bundle.
-;
-; Tauri's stock uninstaller only removes $APPDATA\<identifier> and
-; $LOCALAPPDATA\<identifier> when "Delete the application data" is ticked.
-; openAgent keeps its persistent data (config, chat history, memory, skills,
-; uploads, checkpoints, ...) under <installation directory>\data, so clean it here.
-
 !include "${__FILEDIR__}\shortcut-icons.nsh"
 
-; Keep Tauri's legacy AppData cleanup away from the independent debug preview.
-; Installed builds own only $INSTDIR\data. Preserve the UI selection for our hook.
-Var OpenAgentDeleteAppData
+; The stock 2.11.4 template includes utils.nsh before this file, and expands
+; CheckIfAppIsRunning in both Install and Uninstall. Replace the macro itself:
+; there must never be a by-name kill after our check, even on a process race.
+!macroundef CheckIfAppIsRunning
+!macro CheckIfAppIsRunning executableName productName
+  ; A global NSIS label lets the installer's GUI init call this same check.
+  ; At hook include time MAINBINARYNAME and ADDITIONALPLUGINSPATH aren't set.
+  !ifndef __UNINSTALL__
+    Call :.OpenAgentCheckRunning
+    Goto openagent_after_check
+    .OpenAgentCheckRunning:
+  !endif
+  Push $0
+  nsis_tauri_utils::FindProcessCurrentUser "${executableName}"
+  Pop $0
+  ${If} $0 != 1
+    DetailPrint 'Close all running copies of ${executableName} (including previews), then try again.'
+    MessageBox MB_OK|MB_ICONEXCLAMATION 'Close all running copies of ${executableName} (including previews), then try again. No process was stopped.' /SD IDOK
+    SetErrorLevel 1
+    Quit
+  ${EndIf}
+  Pop $0
+  !ifndef __UNINSTALL__
+    Return
+    openagent_after_check:
+  !endif
+!macroend
 
+; Interactive/passive maintenance pages can run an older uninstaller before
+; reaching Section Install. Silent installs do not display those pages.
+!define MUI_CUSTOMFUNCTION_GUIINIT OpenAgentCheckBeforeMaintenance
+Function OpenAgentCheckBeforeMaintenance
+  Call :.OpenAgentCheckRunning
+FunctionEnd
+
+; Installed builds own $INSTDIR\data, not the independent preview's AppData.
+Var OpenAgentDeleteAppData
 !macro NSIS_HOOK_PREUNINSTALL
   StrCpy $OpenAgentDeleteAppData $DeleteAppDataCheckboxState
-  ; Tauri 2.11.x does not yet parse the explicit silent-uninstall data flag.
-  ; Honor it here while keeping /UPDATE protected by the conditions below.
   Push $0
   ClearErrors
   ${GetOptions} $CMDLINE "/DELETEAPPDATA" $0
@@ -24,17 +49,6 @@ Var OpenAgentDeleteAppData
   ClearErrors
   Pop $0
   StrCpy $DeleteAppDataCheckboxState 0
-  ; Same condition as Tauri's own app-data cleanup: checkbox ticked, and not an
-  ; in-place update (updates also run the uninstaller and must keep user data).
-  ${If} $OpenAgentDeleteAppData = 1
-  ${AndIf} $UpdateMode <> 1
-    ; Tauri kills the main process before POSTUNINSTALL. Kill the tree while
-    ; its root still exists, otherwise children holding sqlite files survive.
-    Push $0
-    nsExec::Exec 'taskkill /F /T /IM "${MAINBINARYNAME}.exe"'
-    Pop $0
-    Pop $0
-  ${EndIf}
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL

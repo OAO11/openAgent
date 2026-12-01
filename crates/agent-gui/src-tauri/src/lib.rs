@@ -863,6 +863,13 @@ pub fn run() {
         }
         std::process::exit(1);
     }
+    // Establish process-lifetime data-dir leases and finish an offline relocation
+    // before the relocatable root is cached or any native writer is initialized.
+    if let Err(error) = commands::data_dir::prepare_startup() {
+        eprintln!("{error}");
+        rfd::MessageDialog::new().set_title("openAgent 数据目录").set_description(error).show();
+        return;
+    }
     let mut context = tauri::generate_context!();
     if runtime::data_home::install_local() {
         // WebviewAttributes::from(WindowConfig) does not carry data_directory.

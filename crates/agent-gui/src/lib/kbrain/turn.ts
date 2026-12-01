@@ -449,17 +449,19 @@ function isSessionBusyError(error: unknown) {
   );
 }
 
-/** 停止后等这一轮 run 的终止事件（有超时）；流出错或超时就不再等。 */
-async function waitForCancelledRun(
+/** Cancel and (for Stop) wait for this run's terminal event on one independent deadline. */
+async function cancelAndSettleRun(
   client: ReturnType<typeof createKBrainClient>,
   sessionId: string,
   runId: string,
-  afterSeq: number,
+  afterSeq?: number,
 ) {
   const settled = new AbortController();
   const timer = setTimeout(() => settled.abort(), cancelSettleTimeoutMs);
-  let seq = afterSeq;
   try {
+    await client.cancelRun(sessionId, runId, settled.signal).catch(() => undefined);
+    if (afterSeq === undefined) return;
+    let seq = afterSeq;
     while (!settled.signal.aborted) {
       const before = seq;
       await client.subscribe(
@@ -757,8 +759,7 @@ async function executeKBrainTurn(params: KBrainTurnParams): Promise<AssistantMes
   }
   params.onAccepted?.();
   if (params.signal.aborted) {
-    await client.cancelRun(kbrainSessionId, accepted.run_id).catch(() => undefined);
-    await waitForCancelledRun(client, kbrainSessionId, accepted.run_id, accepted.accepted_seq);
+    await cancelAndSettleRun(client, kbrainSessionId, accepted.run_id, accepted.accepted_seq);
     throw abortError();
   }
   reportProgress({ stage: "preparing" });
@@ -1369,10 +1370,12 @@ async function executeKBrainTurn(params: KBrainTurnParams): Promise<AssistantMes
     if (terminal === "error") errorMessage = error instanceof Error ? error.message : String(error);
     streamAbortController.abort();
     cancelPendingPermissions();
-    await client.cancelRun(kbrainSessionId, accepted.run_id).catch(() => undefined);
-    if (params.signal.aborted && !sawTerminal) {
-      await waitForCancelledRun(client, kbrainSessionId, accepted.run_id, afterSeq);
-    }
+    await cancelAndSettleRun(
+      client,
+      kbrainSessionId,
+      accepted.run_id,
+      params.signal.aborted && !sawTerminal ? afterSeq : undefined,
+    );
   }
   if (sawTerminal) cancelPendingPermissions();
   params.signal.removeEventListener("abort", abortStream);

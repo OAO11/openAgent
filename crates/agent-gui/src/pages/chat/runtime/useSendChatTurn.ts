@@ -1007,7 +1007,7 @@ export function useSendChatTurn(params: UseSendChatTurnParams) {
             console.warn("edit-resend subagent cleanup failed", error);
           });
       } catch (error) {
-        const message = asErrorMessage(error, "替换编辑消息失败，原历史保持不变。");
+        const message = asErrorMessage(error, t("chat.editResendNotStarted"));
         cancellation.userStop.abort();
         setConversationErrorState(message);
         gatewayBridgeEvents.emitError(message, conversationId);

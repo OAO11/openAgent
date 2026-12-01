@@ -42,7 +42,12 @@ export const GitReviewPanel = memo(function GitReviewPanel(props: GitReviewPanel
   const [historyStackedPane, setHistoryStackedPane] = useState<GitReviewStackedPane>("list");
 
   const data = useGitReviewData({ active });
-  const { busy, canWrite, cwd, disabledMessage, reviewMode, state } = data;
+  const { busy, cwd, repositoryEpoch, reviewMode, state, writeDisabled } = data;
+  const [draftEpoch, setDraftEpoch] = useState(repositoryEpoch);
+  if (draftEpoch !== repositoryEpoch) {
+    setDraftEpoch(repositoryEpoch);
+    setCommitMessage("");
+  }
 
   useLayoutEffect(() => {
     const panel = panelRef.current;
@@ -67,7 +72,6 @@ export const GitReviewPanel = memo(function GitReviewPanel(props: GitReviewPanel
     };
   }, []);
 
-  const writeDisabled = !canWrite || Boolean(disabledMessage) || state.status !== "ready";
   const visibleError =
     reviewMode === "history"
       ? data.historyCommits.length === 0
@@ -129,6 +133,7 @@ export const GitReviewPanel = memo(function GitReviewPanel(props: GitReviewPanel
       />
       {reviewMode === "changes" ? (
         <GitReviewStatusView
+          key={repositoryEpoch}
           activeDiffView={activeDiffView}
           collapsedSections={collapsedChangeSections}
           commitMessage={commitMessage}
@@ -144,6 +149,7 @@ export const GitReviewPanel = memo(function GitReviewPanel(props: GitReviewPanel
         />
       ) : (
         <GitReviewHistoryView
+          key={repositoryEpoch}
           data={data}
           onStackedPaneChange={handleHistoryStackedPaneChange}
           panelRef={panelRef}

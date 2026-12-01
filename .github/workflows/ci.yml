@@ -55,6 +55,23 @@ jobs:
         run: node --test crates/agent-gui/test/settings/provider-controls.test.mjs crates/agent-gui/test/settings/provider-controls-modal.test.mjs crates/agent-gui/test/settings/provider-model-draft.test.mjs crates/agent-gui/test/providers/kbrain-provider-settings.test.mjs crates/agent-gui/test/chat/model-selection.test.mjs
       - name: Test audited UI regressions
         run: node --test --test-concurrency=2 crates/agent-gui/test/settings/disabled-provider-resources.test.mjs crates/agent-gui/test/ui/touch-targets.test.mjs crates/agent-gui/test/i18n/no-cjk-ui-literals.test.mjs
+      - name: Test state recovery and repository switching
+        run: >-
+          node --test --test-concurrency=2
+          scripts/check.test.mjs
+          crates/agent-gui/test/browser/debugger-detach.test.mjs
+          crates/agent-gui/test/settings/app-settings-startup.test.mjs
+          crates/agent-gui/test/chat/terminal-list-retry.test.mjs
+          crates/agent-gui/test/system/git-review-repository-switch.test.mjs
+          crates/agent-gui/test/chat/floor-nav-active-rerender.test.mjs
+          crates/agent-gui/test/chat/edit-resend-atomic.test.mjs
+          crates/agent-gui/test/chat/history-revision-conflict-reload.test.mjs
+          crates/agent-gui/test/providers/kbrain-chat-history-seam.test.mjs
+          crates/agent-gui/test/providers/kbrain-history.test.mjs
+          crates/agent-gui/test/providers/kbrain-turn.test.mjs
+          crates/agent-gui/test/workspace/file-tree-data-refresh.test.mjs
+          crates/agent-gui/test/workspace/project-directory-check.test.mjs
+          crates/virtual-core/test/offset-observer-cleanup.test.mjs
       - name: Test live conversation approval changes
         run: node --test --test-concurrency=2 crates/agent-gui/test/chat/live-permission-mode.test.mjs crates/agent-gui/test/chat/kbrain-approval-remember.test.mjs crates/agent-gui/test/chat/permission-modes.test.mjs
       - name: Test final conversation replies and history reconciliation

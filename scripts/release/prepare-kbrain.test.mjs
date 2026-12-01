@@ -178,6 +178,42 @@ void defaultArtifact;
 void defaultOutput;
 
 
+test("local artifact records require valid SHA-256 for both sidecars", async () => {
+  const { patches } = await readLock();
+  const lock = await fixtureLock({ patches });
+  const target = "x86_64-pc-windows-msvc";
+  const { assets } = baseLock.platforms[target];
+  const output = join(lock.directory, "output");
+  const options = { lock: lock.path, target, artifactDir: lock.directory, output };
+  const hashes = {};
+  for (const kind of ["backend", "computer"]) {
+    await writeFile(join(lock.directory, assets[kind]), kind);
+    hashes[kind] = sha256(kind);
+  }
+  async function writeRecord(sha256) {
+    await writeFile(join(lock.directory, "kbrain-artifact.json"), JSON.stringify({
+      ...baseLock, patches, platforms: { [target]: { assets, sha256 } },
+    }));
+  }
+  await writeRecord(hashes);
+  const valid = await prepare(options);
+  assert.equal(valid.origin, "source-artifact");
+  assert.deepEqual(valid.sha256, hashes);
+  for (const kind of ["backend", "computer"]) {
+    for (const invalid of [undefined, "", null, "f".repeat(63), "g".repeat(64), [hashes[kind]]]) {
+      await writeRecord({ ...hashes, [kind]: invalid });
+      await assert.rejects(prepare(options), new RegExp(`Missing or invalid SHA-256 for ${kind}`));
+    }
+    await writeRecord({ ...hashes, [kind]: "0".repeat(64) });
+    await assert.rejects(prepare(options), new RegExp(`SHA-256 mismatch for ${kind}`));
+  }
+  await writeRecord(undefined);
+  await assert.rejects(prepare(options), /Missing or invalid SHA-256 for backend/);
+  for (const path of [valid.binary, valid.computerBinary, `${valid.binary}.json`]) {
+    await assert.rejects(access(path), { code: "ENOENT" });
+  }
+});
+
 test("patched locks reject a modified patch and an artifact built without the locked patch", async () => {
   const actual = await readLock();
   assert.ok(actual.patches.length);

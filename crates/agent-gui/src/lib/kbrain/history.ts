@@ -34,12 +34,14 @@ import type {
 } from "../chat/history/chatHistory";
 import { linkKBrainSubagentToolCalls } from "../subagents/kbrainSubagentStore";
 import { createKBrainClient } from "./client";
+import { KBrainEditOutcomeError } from "./editOutcome";
 import { historyErrorStatus, recoverLegacyHistory } from "./historyMigration";
 import {
   clearKBrainSessionId,
   ensureKBrainConversationId,
   getKBrainConversationId,
   getKBrainSessionId,
+  kBrainStorageScope,
   setKBrainSessionId,
 } from "./mapping";
 import {
@@ -445,6 +447,10 @@ type ProjectionSnapshot = {
 };
 const projections = new Map<string, ProjectionSnapshot>();
 
+function projectionKey(localId: string) {
+  return JSON.stringify([kBrainStorageScope(baseUrl()), localId.trim()]);
+}
+
 function backendIdFor(id: string): string {
   const backendId = getKBrainSessionId(id.trim(), baseUrl());
   if (!backendId) throw new Error(`K-brain session mapping not found for conversation ${id}`);
@@ -525,7 +531,7 @@ function historyWindow(
   const taskOffset = (offsets.at(-1) ?? result.oldest_offset - 1) + 1;
   const tasks = taskMessages(session, taskOffset);
   const windowMessages = indexedMessages.map(({ message }) => message);
-  const snapshotKey = `${baseUrl() ?? ""}:${localId}`;
+  const snapshotKey = projectionKey(localId);
   let snapshot = projections.get(snapshotKey);
   if (snapshot?.revision !== result.revision) {
     snapshot = { revision: result.revision, indices: new Map() };
@@ -745,7 +751,7 @@ function refPayload(ref: HistoryMessageRef): KBrainMessageRef {
 
 async function validateRef(id: string, ref: HistoryMessageRef, expectedRevision?: string) {
   const backendId = backendIdFor(id);
-  const snapshot = projections.get(`${baseUrl() ?? ""}:${id.trim()}`);
+  const snapshot = projections.get(projectionKey(id));
   const current = await client().getSession(backendId);
   const revision = revisionFor(current);
   const expected = expectedRevision ?? snapshot?.revision;
@@ -848,7 +854,7 @@ export async function deleteKBrainHistory(id: string): Promise<void> {
   // The coordinator retains the alias until Gateway accepted the delete or
   // took over an authoritative resync. Legacy polling keeps its old cleanup.
   if (!syncing) clearKBrainSessionId(localId, baseUrl());
-  projections.delete(`${baseUrl() ?? ""}:${localId}`);
+  projections.delete(projectionKey(localId));
 }
 
 export async function branchKBrainHistory(
@@ -886,22 +892,36 @@ export async function editKBrainHistory(
   await validateRef(localId, ref, expectedRevision);
   const replacement = contextToKBrainMessages({ messages: [replacementMessage] })[0];
   if (!replacement) throw new Error("K-brain replacement is empty");
-  const session = await client().editSession(backendId, {
-    message_ref: refPayload(ref),
-    replacement,
-    expected_revision: expectedRevision,
-  });
-  const messages = session.messages ?? [];
-  const pending = messages.at(-1);
-  if (pending?.role !== "user" || !pending.id)
-    throw new Error("K-brain edit response has no pending user message");
-  const result = await client().getHistory(backendId, {
-    maxMessages,
-    expectedRevision: revisionFor(session),
-    includeActive: true,
-  });
-  if (result.revision !== session.revision) throw new Error("K-brain history revision conflict");
-  return historyWindow(localId, result, true, true, pending.id);
+  let session: KBrainSession;
+  try {
+    session = await client().editSession(backendId, {
+      message_ref: refPayload(ref),
+      replacement,
+      expected_revision: expectedRevision,
+    });
+    if (session?.id !== backendId || !session.revision?.trim()) {
+      throw new Error("Invalid K-brain edit acknowledgement");
+    }
+  } catch (error) {
+    const status = historyErrorStatus(error);
+    if (status !== undefined && status >= 400 && status < 500) throw error;
+    throw new KBrainEditOutcomeError("unknown", error);
+  }
+
+  try {
+    const pending = session.messages?.at(-1);
+    if (pending?.role !== "user" || !pending.id)
+      throw new Error("K-brain edit response has no pending user message");
+    const result = await client().getHistory(backendId, {
+      maxMessages,
+      expectedRevision: session.revision,
+      includeActive: true,
+    });
+    if (result.revision !== session.revision) throw new Error("K-brain history revision conflict");
+    return historyWindow(localId, result, true, true, pending.id);
+  } catch (error) {
+    throw new KBrainEditOutcomeError("committed", error);
+  }
 }
 
 export async function getKBrainHistoryShare(id: string): Promise<ChatHistoryShareStatus> {

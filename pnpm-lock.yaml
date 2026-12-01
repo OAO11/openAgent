@@ -142,7 +142,7 @@ importers:
         specifier: ^0.5.19
         version: 0.5.20(tailwindcss@4.2.2)
       '@tauri-apps/cli':
-        specifier: ^2.11.4
+        specifier: 2.11.4
         version: 2.11.4
       '@types/react':
         specifier: 19.2.14

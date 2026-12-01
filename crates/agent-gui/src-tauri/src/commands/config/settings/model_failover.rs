@@ -16,14 +16,19 @@ pub(crate) fn load_model_failover(conn: &Connection) -> Result<Option<Value>, St
     }
 }
 fn save_model_failover(conn: &mut Connection, payload: Value) -> Result<(), String> {
+    let tx = conn
+        .transaction()
+        .map_err(|e| format!("开启 {MODEL_FAILOVER_SETTINGS_TABLE} 事务失败：{e}"))?;
+    write_model_failover(&tx, payload)?;
+    tx.commit().map_err(|e| format!("提交 {MODEL_FAILOVER_SETTINGS_TABLE} 事务失败：{e}"))
+}
+
+fn write_model_failover(tx: &Connection, payload: Value) -> Result<(), String> {
     let model_failover = Value::Object(expect_object(
         payload,
         "settings_save_model_failover payload",
     )?);
     let updated_at = now_ms();
-    let tx = conn
-        .transaction()
-        .map_err(|e| format!("开启 {MODEL_FAILOVER_SETTINGS_TABLE} 事务失败：{e}"))?;
     tx.execute(
         &format!("DELETE FROM {MODEL_FAILOVER_SETTINGS_TABLE} WHERE config_id = 'default'"),
         [],
@@ -39,8 +44,5 @@ fn save_model_failover(conn: &mut Connection, payload: Value) -> Result<(), Stri
         ],
     )
     .map_err(|e| format!("写入 {MODEL_FAILOVER_SETTINGS_TABLE} 失败：{e}"))?;
-    tx.commit()
-        .map_err(|e| format!("提交 {MODEL_FAILOVER_SETTINGS_TABLE} 事务失败：{e}"))?;
-    // 标脏放在 commit 之后：事务回滚时不该触发自动同步。
     Ok(())
 }

@@ -110,22 +110,24 @@ test("edit-resend does not authorize a handwritten conversation token", async ()
   assert.deepEqual(calls[0].composerDraftOverride.conversationMentions, []);
 });
 
-test("edit-resend reports a rejected send without mutating history itself", async () => {
-  const errors = [];
+test("edit-resend preserves the send preflight's history error on false", async () => {
+  let visibleMessage;
   const useEditResend = loadUseEditResend();
   const { handleResendFromEdit } = useEditResend({
     isSending: false,
     isConversationHydrating: false,
     isConversationHydrationFailed: false,
     currentConversationIdRef: { current: "conv-1" },
-    onError: (error) => errors.push(error),
-    sendActionRef: { current: async () => false },
+    onError: (error) => { visibleMessage = error.message; },
+    sendActionRef: { current: async () => {
+      visibleMessage = "编辑已提交，但未能加载更新后的历史。";
+      return false;
+    } },
   });
 
   await handleResendFromEdit(messageRef, "edited prompt", [], []);
 
-  assert.equal(errors.length, 1);
-  assert.match(errors[0].message, /原历史保持不变/);
+  assert.equal(visibleMessage, "编辑已提交，但未能加载更新后的历史。");
 });
 
 test("send preflight atomically persists the replacement before starting the runtime", () => {

@@ -1,83 +1,57 @@
-// 配置备份的本地导入/导出命令。
-//
-// 文件对话框走 rfd（与 system_pick_file 同一范式），不引入
-// tauri-plugin-dialog / plugin-fs —— 仓库未安装这两个插件。
-//
-// 导出与写入在同一个命令内完成（用户选路径后立即落盘），因此不需要
-// system_prepare_preview_file_save_sync 那种一次性 save_token 机制。
+use sha2::{Digest as _, Sha256};
 
-/// 导出：弹保存对话框并写入文件。用户取消返回 None。
+fn backup_digest(raw: &str) -> String { format!("{:x}", Sha256::digest(raw.as_bytes())) }
+
 #[tauri::command]
-pub async fn settings_backup_export() -> Result<Option<String>, String> {
+pub async fn settings_backup_export(state: tauri::State<'_, Arc<KBrainBackendState>>) -> Result<Option<String>, String> {
+    let state = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || {
-        let conn = open_db()?;
-        let snapshot = collect_backup_snapshot(&conn)?;
-        let manifest = build_backup_manifest(&snapshot);
-        let document = serialize_backup_document(&snapshot, &manifest)?;
-
-        let default_name = format!("openagent-config-{}.json", now_ms());
-        let Some(target) = rfd::FileDialog::new()
-            .set_file_name(&default_name)
-            .add_filter("openAgent 配置", &["json"])
-            .save_file()
-        else {
-            return Ok(None);
-        };
-
-        fs::write(&target, document).map_err(|e| format!("写入备份文件失败：{e}"))?;
+        let Some(target) = rfd::FileDialog::new().set_file_name(format!("openagent-config-{}.json", now_ms()))
+            .add_filter("openAgent 配置", &["json"]).save_file() else { return Ok(None); };
+        let backend = NativeBackupBackend::new(&state)?;
+        let mut conn = open_db()?;
+        let tx = conn.transaction().map_err(|_| "无法读取本地配置")?;
+        let mut snapshot = collect_local_backup_domains(&tx)?;
+        collect_provider_metadata(&mut snapshot, &backend)?;
+        preflight_backup(&snapshot)?;
+        write_backup_document(&target, &snapshot)?;
         Ok(Some(target.to_string_lossy().into_owned()))
-    })
-    .await
-    .map_err(|e| format!("settings_backup_export join 失败：{e}"))?
+    }).await.map_err(|_| "配置导出任务中断")?
 }
 
-/// 导入预检：选文件 → 解析 → 校验，但**不写库**。
-///
-/// 拆成 peek/apply 两步是为了让用户在覆盖本地配置前看到来源摘要并确认。
-/// path 为空时弹选择对话框；用户取消返回 None。
 #[tauri::command]
-pub async fn settings_backup_peek_import(
-    path: Option<String>,
-) -> Result<Option<BackupImportPreview>, String> {
+pub async fn settings_backup_peek_import(state: tauri::State<'_, Arc<KBrainBackendState>>, path: Option<String>) -> Result<Option<BackupImportPreview>, String> {
+    let state=Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || {
         let target = match path {
             Some(value) => PathBuf::from(value),
             None => {
-                let Some(picked) = rfd::FileDialog::new()
-                    .add_filter("openAgent 配置", &["json"])
-                    .pick_file()
-                else {
-                    return Ok(None);
-                };
+                let Some(picked) = rfd::FileDialog::new().add_filter("openAgent 配置", &["json"]).pick_file() else { return Ok(None); };
                 picked
             }
         };
-
         let raw = read_backup_file(&target)?;
-        let (_, manifest) = parse_backup_document(&raw)?;
-        Ok(Some(BackupImportPreview {
-            path: target.to_string_lossy().into_owned(),
-            manifest,
-        }))
-    })
-    .await
-    .map_err(|e| format!("settings_backup_peek_import join 失败：{e}"))?
+        let (mut snapshot, manifest) = parse_backup_document(&raw)?;
+        preflight_backup(&snapshot)?;
+        if snapshot.providers.is_some() {
+            let mut before=BackupSnapshot::default();
+            collect_provider_metadata(&mut before,&NativeBackupBackend::new(&state)?)?;
+            prepare_provider_merge(&mut snapshot,&before)?;
+        }
+        Ok(Some(BackupImportPreview { path: target.to_string_lossy().into_owned(), digest: backup_digest(&raw), manifest }))
+    }).await.map_err(|_| "配置预检任务中断")?
 }
 
-/// 导入应用：真正写库。写入前自动备份当前配置。
-///
-/// 串行执行本地导入，避免同时导入时跨配置域互相覆盖。
 #[tauri::command]
-pub async fn settings_backup_apply_import(path: String) -> Result<BackupApplyOutcome, String> {
-    static IMPORT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let _guard = IMPORT_LOCK.lock().await;
+pub async fn settings_backup_apply_import(state: tauri::State<'_, Arc<KBrainBackendState>>, path: String, digest: String) -> Result<BackupApplyOutcome, String> {
+    static IMPORT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let state = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || {
-        let target = PathBuf::from(path);
-        let raw = read_backup_file(&target)?;
+        let _guard = IMPORT_LOCK.lock().map_err(|_| "导入锁无效")?;
+        let raw = read_backup_file(Path::new(&path))?;
+        if backup_digest(&raw) != digest { return Err("备份文件已改变，请重新预检".into()); }
         let (snapshot, _) = parse_backup_document(&raw)?;
-        let mut conn = open_db()?;
-        apply_backup_snapshot(&mut conn, snapshot)
-    })
-    .await
-    .map_err(|e| format!("settings_backup_apply_import join 失败：{e}"))?
+        let backend=snapshot.providers.is_some().then(||NativeBackupBackend::new(&state)).transpose()?;
+        apply_backup_snapshot(&mut open_db()?, backend.as_ref().map(|v|v as &dyn BackupBackend), snapshot)
+    }).await.map_err(|_| "导入任务中断，请核对本机配置与导入前备份")?
 }

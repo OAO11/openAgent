@@ -42,6 +42,14 @@ fn load_mcp(conn: &Connection) -> Result<Option<Value>, String> {
     }
 }
 fn save_mcp(conn: &mut Connection, payload: Value) -> Result<(), String> {
+    let tx = conn
+        .transaction()
+        .map_err(|e| format!("开启 {MCP_SETTINGS_TABLE} 事务失败：{e}"))?;
+    write_mcp(&tx, payload)?;
+    tx.commit().map_err(|e| format!("提交 {MCP_SETTINGS_TABLE} 事务失败：{e}"))
+}
+
+fn write_mcp(tx: &Connection, payload: Value) -> Result<(), String> {
     let mcp = expect_object(payload, "settings_save_mcp payload")?;
     let servers = expect_array(
         mcp.get("servers")
@@ -54,9 +62,6 @@ fn save_mcp(conn: &mut Connection, payload: Value) -> Result<(), String> {
     let selected_ids: HashSet<String> = selected_ids.into_iter().collect();
 
     let updated_at = now_ms();
-    let tx = conn
-        .transaction()
-        .map_err(|e| format!("开启 {MCP_SETTINGS_TABLE} 事务失败：{e}"))?;
     tx.execute(MCP_SETTINGS_DELETE_SQL, [])
         .map_err(|e| format!("清空 {MCP_SETTINGS_TABLE} 失败：{e}"))?;
 
@@ -86,7 +91,5 @@ fn save_mcp(conn: &mut Connection, payload: Value) -> Result<(), String> {
         .map_err(|e| format!("写入 {MCP_SETTINGS_TABLE} 失败：{e}"))?;
     }
 
-    tx.commit()
-        .map_err(|e| format!("提交 {MCP_SETTINGS_TABLE} 事务失败：{e}"))?;
     Ok(())
 }

@@ -1,0 +1,470 @@
+diff --git a/internal/backend/checkpoint.go b/internal/backend/checkpoint.go
+index f662287..2ee767e 100644
+--- a/internal/backend/checkpoint.go
++++ b/internal/backend/checkpoint.go
+@@ -260,15 +260,17 @@ type checkpointRewindRequest struct {
+ 	Expected        []checkpointExpected `json:"expected"`
+ }
+ type checkpointRewindResult struct {
+-	TurnSeq       int      `json:"turn_seq"`
+-	RestoredFiles int      `json:"restored_files"`
+-	DeletedFiles  int      `json:"deleted_files"`
+-	CleanFiles    int      `json:"clean_files"`
+-	SkippedDirs   int      `json:"skipped_dirs"`
+-	CaptureErrors int      `json:"capture_errors"`
+-	Conflicts     []string `json:"conflicts"`
+-	Failed        []string `json:"failed"`
+-	Revision      string   `json:"revision,omitempty"`
++	TurnSeq        int      `json:"turn_seq"`
++	RestoredFiles  int      `json:"restored_files"`
++	DeletedFiles   int      `json:"deleted_files"`
++	CleanFiles     int      `json:"clean_files"`
++	SkippedDirs    int      `json:"skipped_dirs"`
++	CaptureErrors  int      `json:"capture_errors"`
++	Conflicts      []string `json:"conflicts"`
++	Failed         []string `json:"failed"`
++	RollbackFailed []string `json:"rollback_failed,omitempty"`
++	Error          string   `json:"error,omitempty"`
++	Revision       string   `json:"revision,omitempty"`
+ }
+ 
+ func (s *Server) checkpointDiff(record checkpointRecord, roots []string) checkpointDiff {
+@@ -418,23 +420,22 @@ func (s *Server) checkpointRewind(w http.ResponseWriter, r *http.Request, id str
+ 		writeJSON(w, 409, result)
+ 		return
+ 	}
+-	backups := map[string][]byte{}
+-	missing := map[string]bool{}
++	backups := map[string]checkpointBackup{}
+ 	backupRemaining := int64(checkpointMaxCaptureBytes)
+ 	for _, item := range diff.Entries {
+ 		if item.Action != "restore" && item.Action != "delete" {
+ 			result.CleanFiles++
+ 			continue
+ 		}
+-		data, readErr := readCheckpointFileContext(r.Context(), item.Path, min(int64(checkpointMaxFileBytes), backupRemaining))
++		backup, readErr := readCheckpointBackup(r.Context(), item.Path, min(int64(checkpointMaxFileBytes), backupRemaining))
+ 		if errors.Is(readErr, os.ErrNotExist) {
+-			missing[item.Path] = true
++			backups[item.Path] = checkpointBackup{missing: true}
+ 		} else if readErr != nil {
+ 			result.Failed = append(result.Failed, item.Path)
+ 			continue
+ 		} else {
+-			backups[item.Path] = data
+-			backupRemaining -= int64(len(data))
++			backups[item.Path] = backup
++			backupRemaining -= int64(len(backup.data))
+ 		}
+ 	}
+ 	if len(result.Failed) > 0 {
+@@ -442,7 +443,7 @@ func (s *Server) checkpointRewind(w http.ResponseWriter, r *http.Request, id str
+ 		return
+ 	}
+ 	var modified []string
+-	rollback := func() { _ = rollbackCheckpointFiles(backups, missing, modified) }
++	abort := func(path string, cause error) { result.abort(w, backups, modified, path, cause) }
+ 	for _, entry := range record.Entries {
+ 		if !authorizedFile(entry.Path, in.AuthorizedRoots) || entry.Error != "" {
+ 			continue
+@@ -450,15 +451,12 @@ func (s *Server) checkpointRewind(w http.ResponseWriter, r *http.Request, id str
+ 		itemAction := "clean"
+ 		current, hashErr := hashFileContext(r.Context(), entry.Path)
+ 		if hashErr != nil {
+-			rollback()
+-			result.Failed = append(result.Failed, entry.Path)
+-			break
++			abort(entry.Path, hashErr)
++			return
+ 		}
+ 		// Refuse a replacement after preview/backup instead of ignoring its hash.
+ 		if want, ok := expected[entry.Path]; !ok || current != want {
+-			rollback()
+-			result.Conflicts = append(result.Conflicts, entry.Path)
+-			writeJSON(w, http.StatusConflict, result)
++			abort(entry.Path, nil)
+ 			return
+ 		}
+ 		if entry.Missing && current != "missing" {
+@@ -471,35 +469,27 @@ func (s *Server) checkpointRewind(w http.ResponseWriter, r *http.Request, id str
+ 		}
+ 		if itemAction == "delete" {
+ 			if err := os.Remove(entry.Path); err != nil {
+-				rollback()
+-				result.Failed = append(result.Failed, entry.Path)
+-				break
++				abort(entry.Path, err)
++				return
+ 			}
+ 			modified = append(modified, entry.Path)
+ 			result.DeletedFiles++
+ 		}
+ 		if itemAction == "restore" {
+ 			if err := writeCheckpointReplacement(r.Context(), entry.Path, entry.Data, os.FileMode(entry.Mode)); err != nil {
+-				rollback()
+-				result.Failed = append(result.Failed, entry.Path)
+-				break
++				abort(entry.Path, err)
++				return
+ 			}
+ 			modified = append(modified, entry.Path)
+ 			result.RestoredFiles++
+ 		}
+ 	}
+-	if len(result.Failed) > 0 {
+-		writeJSON(w, 500, result)
+-		return
+-	}
+ 	if _, err := s.store.MessageSequence(id, record.TurnID); err != nil {
+-		rollback()
+-		writeJSONError(w, 500, err.Error())
++		abort("", err)
+ 		return
+ 	}
+ 	if err := s.store.ClearSnapshotsFrom(id, seq); err != nil {
+-		rollback()
+-		writeJSONError(w, 500, err.Error())
++		abort("", err)
+ 		return
+ 	}
+ 	if snap, snapErr := s.store.HistorySnapshot(id); snapErr == nil {
+diff --git a/internal/backend/openagent_checkpoint_abort_test.go b/internal/backend/openagent_checkpoint_abort_test.go
+new file mode 100644
+index 0000000..03c80ad
+--- /dev/null
++++ b/internal/backend/openagent_checkpoint_abort_test.go
+@@ -0,0 +1,70 @@
++package backend
++
++import (
++	"encoding/json"
++	"errors"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"slices"
++	"testing"
++)
++
++func TestOpenAgentCheckpointAbortReportsEveryRollbackFailure(t *testing.T) {
++	for _, trigger := range []string{"conflict", "write", "store"} {
++		t.Run(trigger, func(t *testing.T) {
++			root := t.TempDir()
++			recoverable := filepath.Join(root, "deleted")
++			replaced := filepath.Join(root, "replaced")
++			created := filepath.Join(root, "created")
++			// A directory in place of a regular destination fails deterministically,
++			// even as root. Cover both undo operations and continued rollback.
++			for _, path := range []string{replaced, created} {
++				if err := os.Mkdir(path, 0700); err != nil {
++					t.Fatal(err)
++				}
++			}
++			backups := map[string]checkpointBackup{
++				recoverable: {data: []byte("before"), mode: 0600},
++				replaced:    {data: []byte("other"), mode: 0600},
++				created:     {missing: true},
++			}
++			path := filepath.Join(root, "trigger")
++			var cause error
++			var wantFailed, wantConflicts []string
++			switch trigger {
++			case "conflict":
++				wantConflicts = []string{path}
++			case "write":
++				cause = errors.New("original write failure")
++				wantFailed = []string{path}
++			case "store":
++				cause = errors.New("original store failure")
++				path = ""
++			}
++			out := httptest.NewRecorder()
++			result := checkpointRewindResult{TurnSeq: 7, DeletedFiles: 1, RestoredFiles: 2, Failed: []string{}, Conflicts: []string{}}
++			result.abort(out, backups, []string{recoverable, replaced, created}, path, cause)
++			var got checkpointRewindResult
++			if err := json.Unmarshal(out.Body.Bytes(), &got); err != nil {
++				t.Fatal(err)
++			}
++			if out.Code != http.StatusInternalServerError || got.TurnSeq != 7 || got.RestoredFiles != 0 || got.DeletedFiles != 0 ||
++				!slices.Equal(got.RollbackFailed, []string{created, replaced}) || !slices.Equal(got.Failed, wantFailed) || !slices.Equal(got.Conflicts, wantConflicts) {
++				t.Fatalf("abort: HTTP %d: %s", out.Code, out.Body.String())
++			}
++			if cause != nil && got.Error != cause.Error() {
++				t.Fatalf("lost original cause: %q", got.Error)
++			}
++			if data, err := os.ReadFile(recoverable); err != nil || string(data) != "before" {
++				t.Fatalf("rollback stopped early: %q, %v", data, err)
++			}
++			for _, path := range []string{created, replaced} {
++				if info, err := os.Stat(path); err != nil || !info.IsDir() {
++					t.Fatalf("rollback damaged directory %q: %v", path, err)
++				}
++			}
++		})
++	}
++}
+diff --git a/internal/backend/openagent_checkpoint_abort_unix_test.go b/internal/backend/openagent_checkpoint_abort_unix_test.go
+new file mode 100644
+index 0000000..fbf5f41
+--- /dev/null
++++ b/internal/backend/openagent_checkpoint_abort_unix_test.go
+@@ -0,0 +1,83 @@
++//go:build unix
++
++package backend
++
++import (
++	"encoding/json"
++	"net/http"
++	"os"
++	"path/filepath"
++	"slices"
++	"testing"
++
++	"github.com/Stack-Cairn/K-brain/internal/session"
++)
++
++func TestOpenAgentCheckpointHTTPAbortRestoresPermissions(t *testing.T) {
++	store, err := session.Open(filepath.Join(t.TempDir(), "sessions"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer store.Close()
++	s, server := newTestServer(t, store, t.TempDir(), &scriptedClient{response: "unused"})
++	input := legacyCheckpointFixture(t)
++	var imported map[string]any
++	if got := postJSON(t, http.DefaultClient, server.URL+"/v1/migrations/liveagent-history", input, &imported).StatusCode; got != http.StatusOK {
++		t.Fatalf("import: HTTP %d: %+v", got, imported)
++	}
++	root := input.Checkpoint.Records[1].Root
++	replaced, deleted := filepath.Join(root, "binary"), filepath.Join(root, "created")
++	modes := map[string]os.FileMode{replaced: 0751, deleted: 0640}
++	for path, mode := range modes {
++		if err := os.WriteFile(path, []byte("before rewind"), 0600); err != nil {
++			t.Fatal(err)
++		}
++		if err := os.Chmod(path, mode); err != nil { // independent of umask
++			t.Fatal(err)
++		}
++	}
++	record, err := s.loadCheckpoint("native", 1)
++	if err != nil {
++		t.Fatal(err)
++	}
++	// Repeat the deleted path: preflight sees the same hash both times, but the
++	// second check necessarily conflicts after the two successful mutations.
++	record.Entries = []checkpointEntry{
++		{Path: replaced, Data: []byte("checkpoint"), Mode: 0644},
++		{Path: deleted, Missing: true},
++		{Path: deleted, Missing: true},
++	}
++	data, err := json.Marshal(record)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(s.checkpointPath("native", record.ID), data, 0600); err != nil {
++		t.Fatal(err)
++	}
++	in := checkpointRewindRequest{AuthorizedRoots: []string{root}}
++	for path := range modes {
++		hash, err := hashFile(path)
++		if err != nil {
++			t.Fatal(err)
++		}
++		in.Expected = append(in.Expected, checkpointExpected{Key: path, CurrentHash: hash})
++	}
++	var got checkpointRewindResult
++	status := postJSON(t, http.DefaultClient, server.URL+"/v1/sessions/native/checkpoints/1/rewind", in, &got).StatusCode
++	if status != http.StatusConflict || !slices.Equal(got.Conflicts, []string{deleted}) || len(got.RollbackFailed) != 0 || len(got.Failed) != 0 || got.DeletedFiles != 0 || got.RestoredFiles != 0 {
++		t.Fatalf("rewind: HTTP %d: %+v", status, got)
++	}
++	for path, mode := range modes {
++		data, err := os.ReadFile(path)
++		if err != nil || string(data) != "before rewind" {
++			t.Fatalf("%s: content %q: %v", path, data, err)
++		}
++		info, err := os.Stat(path)
++		if err != nil {
++			t.Fatal(err)
++		}
++		if info.Mode().Perm() != mode {
++			t.Errorf("%s: got permissions %o, want %o", path, info.Mode().Perm(), mode)
++		}
++	}
++}
+diff --git a/internal/backend/openagent_checkpoint_fifo_unix_test.go b/internal/backend/openagent_checkpoint_fifo_unix_test.go
+index a1f5e0d..44ad334 100644
+--- a/internal/backend/openagent_checkpoint_fifo_unix_test.go
++++ b/internal/backend/openagent_checkpoint_fifo_unix_test.go
+@@ -16,13 +16,13 @@ func TestOpenAgentRollbackFIFOReplacementNeverBlocks(t *testing.T) {
+ 	if err := unix.Mkfifo(path, 0600); err != nil {
+ 		t.Fatal(err)
+ 	}
+-	done := make(chan error, 1)
++	done := make(chan []string, 1)
+ 	go func() {
+-		done <- rollbackCheckpointFiles(map[string][]byte{path: []byte("backup")}, nil, []string{path})
++		done <- rollbackCheckpointFiles(map[string]checkpointBackup{path: {data: []byte("backup"), mode: 0600}}, []string{path})
+ 	}()
+ 	select {
+-	case err := <-done:
+-		if err == nil {
++	case failed := <-done:
++		if len(failed) != 1 || failed[0] != path {
+ 			t.Error("rollback must reject a non-regular replacement")
+ 		}
+ 	case <-time.After(250 * time.Millisecond):
+diff --git a/internal/backend/openagent_checkpoint_io.go b/internal/backend/openagent_checkpoint_io.go
+index a3c6aa5..244b1b8 100644
+--- a/internal/backend/openagent_checkpoint_io.go
++++ b/internal/backend/openagent_checkpoint_io.go
+@@ -76,20 +76,26 @@ func hashFileContext(ctx context.Context, path string) (string, error) {
+ }
+ 
+ func readCheckpointFileContext(ctx context.Context, path string, limit int64) ([]byte, error) {
++	backup, err := readCheckpointBackup(ctx, path, limit)
++	return backup.data, err
++}
++
++// Keep mode and contents from the same bounded, stability-checked file handle.
++func readCheckpointBackup(ctx context.Context, path string, limit int64) (checkpointBackup, error) {
+ 	file, info, err := openCheckpointRegular(ctx, path, limit)
+ 	if err != nil {
+-		return nil, err
++		return checkpointBackup{}, err
+ 	}
+ 	defer file.Close()
+ 	data, err := readCheckpointBytes(checkpointContextReader{ctx, file}, info.Size())
+ 	if err != nil {
+-		return nil, err
++		return checkpointBackup{}, err
+ 	}
+ 	if err = ctx.Err(); err != nil {
+-		return nil, err
++		return checkpointBackup{}, err
+ 	}
+ 	if err = checkpointFileUnchanged(file, info, int64(len(data))); err != nil {
+-		return nil, err
++		return checkpointBackup{}, err
+ 	}
+-	return data, nil
++	return checkpointBackup{data: data, mode: info.Mode().Perm()}, nil
+ }
+diff --git a/internal/backend/openagent_checkpoint_review_test.go b/internal/backend/openagent_checkpoint_review_test.go
+index 7cf7ce1..2117d12 100644
+--- a/internal/backend/openagent_checkpoint_review_test.go
++++ b/internal/backend/openagent_checkpoint_review_test.go
+@@ -13,12 +13,12 @@ func TestOpenAgentRollbackDoesNotOverwriteUnmodifiedExternalChanges(t *testing.T
+ 			path := filepath.Join(t.TempDir(), "file")
+ 			// B was backed up, then an external writer published C. No rewind write
+ 			// succeeded before the second hash/cancellation check failed.
+-			backups := map[string][]byte{path: []byte("B")}
++			backups := map[string]checkpointBackup{path: {data: []byte("B"), mode: 0600}}
+ 			if err := os.WriteFile(path, []byte("C"), 0600); err != nil {
+ 				t.Fatal(err)
+ 			}
+-			if err := rollbackCheckpointFiles(backups, nil, nil); err != nil {
+-				t.Fatal(err)
++			if failed := rollbackCheckpointFiles(backups, nil); len(failed) != 0 {
++				t.Fatal(failed)
+ 			}
+ 			data, err := os.ReadFile(path)
+ 			if err != nil || string(data) != "C" {
+@@ -38,8 +38,13 @@ func TestOpenAgentRollbackOnlyTouchesSuccessfullyModifiedPaths(t *testing.T) {
+ 			t.Fatal(err)
+ 		}
+ 	}
+-	if err := rollbackCheckpointFiles(map[string][]byte{changed: []byte("B"), external: []byte("B")}, map[string]bool{created: true}, []string{changed}); err != nil {
+-		t.Fatal(err)
++	backups := map[string]checkpointBackup{
++		changed:  {data: []byte("B"), mode: 0600},
++		external: {data: []byte("B"), mode: 0600},
++		created:  {missing: true},
++	}
++	if failed := rollbackCheckpointFiles(backups, []string{changed}); len(failed) != 0 {
++		t.Fatal(failed)
+ 	}
+ 	for path, want := range map[string]string{changed: "B", external: "C", created: "external-created"} {
+ 		data, err := os.ReadFile(path)
+diff --git a/internal/backend/openagent_checkpoint_rollback.go b/internal/backend/openagent_checkpoint_rollback.go
+index 89aa695..198147f 100644
+--- a/internal/backend/openagent_checkpoint_rollback.go
++++ b/internal/backend/openagent_checkpoint_rollback.go
+@@ -3,7 +3,7 @@ package backend
+ import (
+ 	"context"
+ 	"errors"
+-	"fmt"
++	"net/http"
+ 	"os"
+ 	"path/filepath"
+ )
+@@ -43,17 +43,26 @@ func writeCheckpointReplacement(ctx context.Context, path string, data []byte, m
+ 	return os.Rename(name, path)
+ }
+ 
+-// Only a successful mutation belongs to this transaction. In particular, a
+-// conflict/cancellation before its first write must not restore stale backups
+-// over another writer's data, or remove files created by someone else.
+-func rollbackCheckpointFiles(backups map[string][]byte, missing map[string]bool, modified []string) error {
+-	var failures []error
++type checkpointBackup struct {
++	data    []byte
++	mode    os.FileMode
++	missing bool
++}
++
++// Only a successful mutation belongs to this transaction. Undo all of them,
++// even when an earlier undo fails. Never infer paths by parsing OS errors.
++func rollbackCheckpointFiles(backups map[string]checkpointBackup, modified []string) []string {
++	var failed []string
+ 	for i := len(modified) - 1; i >= 0; i-- {
+ 		path := modified[i]
++		backup, ok := backups[path]
+ 		var err error
+-		if data, ok := backups[path]; ok {
+-			err = writeCheckpointReplacement(context.Background(), path, data, 0600)
+-		} else if missing[path] {
++		switch {
++		case !ok:
++			err = errors.New("missing rollback backup")
++		case !backup.missing:
++			err = writeCheckpointReplacement(context.Background(), path, backup.data, backup.mode)
++		default:
+ 			info, statErr := os.Lstat(path)
+ 			switch {
+ 			case errors.Is(statErr, os.ErrNotExist):
+@@ -66,8 +75,30 @@ func rollbackCheckpointFiles(backups map[string][]byte, missing map[string]bool,
+ 			}
+ 		}
+ 		if err != nil {
+-			failures = append(failures, fmt.Errorf("rollback %s: %w", path, err))
++			failed = append(failed, path)
+ 		}
+ 	}
+-	return errors.Join(failures...)
++	return failed
++}
++
++// A conflict alone is retryable after a fresh preview. An incomplete rollback
++// is a server error; keep the original conflict/write/store cause alongside it.
++func (result checkpointRewindResult) abort(w http.ResponseWriter, backups map[string]checkpointBackup, modified []string, path string, cause error) {
++	status := http.StatusInternalServerError
++	if cause == nil {
++		result.Conflicts = append(result.Conflicts, path)
++		status = http.StatusConflict
++	} else {
++		result.Error = cause.Error()
++		if path != "" {
++			result.Failed = append(result.Failed, path)
++		}
++	}
++	result.RollbackFailed = rollbackCheckpointFiles(backups, modified)
++	if len(result.RollbackFailed) > 0 {
++		status = http.StatusInternalServerError
++	}
++	// No changes were committed. The paths whose state is uncertain are explicit.
++	result.RestoredFiles, result.DeletedFiles = 0, 0
++	writeJSON(w, status, result)
+ }

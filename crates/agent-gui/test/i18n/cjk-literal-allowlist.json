@@ -569,13 +569,6 @@
       ]
     },
     {
-      "file": "crates/agent-gui/src/pages/chat/hooks/useEditResend.ts",
-      "reason": "Untranslated error or status text in a .ts module that reaches the interface; predates .ts scanning. Move to i18n.",
-      "literals": [
-        "编辑重发未启动，原历史保持不变。"
-      ]
-    },
-    {
       "file": "crates/agent-gui/src/pages/chat/hooks/useNotifyToasts.ts",
       "reason": "Untranslated error or status text in a .ts module that reaches the interface; predates .ts scanning. Move to i18n.",
       "literals": [
@@ -645,7 +638,6 @@
         "当前会话加载失败，请重新打开该会话后再继续。",
         "当前模型配置不可用，请重新选择后重试。",
         "大段粘贴内容导入附件失败",
-        "替换编辑消息失败，原历史保持不变。",
         "启动远程对话运行失败",
         "历史记录保存失败，已取消发送。",
         "历史保存后的启动操作失败",

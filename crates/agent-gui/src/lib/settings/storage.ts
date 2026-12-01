@@ -3,6 +3,7 @@ import { hasFrozenCapability } from "@liveagent/ui/lib/kbrain/health";
 import { KBRAIN_MCP_TOOL_SERVER_IDS_CAPABILITY } from "@liveagent/ui/lib/mcp/toolCall";
 import { normalizeSidebarShortcuts } from "@liveagent/ui/lib/settings/sidebarShortcuts";
 import { type Locale, normalizeLocale } from "../../i18n/config";
+import { consumeRestoredSystem } from "../backup/restoredSystem";
 import { isKBrainBackendEnabled, isKBrainBrowserHost } from "../host";
 import { createKBrainClient } from "../kbrain/client";
 import {
@@ -901,6 +902,7 @@ export async function persistSettings(
   prev: AppSettings,
   next: AppSettings,
 ): Promise<PersistSettingsResult> {
+  if (consumeRestoredSystem(prev)) return {};
   const tasks: Promise<unknown>[] = [];
   const result: PersistSettingsResult = {};
   const connection = getConfiguredKBrainConnection();

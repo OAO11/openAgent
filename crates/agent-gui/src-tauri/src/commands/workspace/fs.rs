@@ -396,7 +396,12 @@ fn canonicalize_workdir(workdir: &str) -> Result<PathBuf, FsError> {
         return Err(FsError::InvalidWorkdir(workdir.to_string()));
     }
 
-    let md = fs::metadata(&p).map_err(|_| FsError::InvalidWorkdir(workdir.to_string()))?;
+    let md = fs::metadata(&p).map_err(|err| match err.kind() {
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => {
+            FsError::InvalidWorkdir(workdir.to_string())
+        }
+        _ => FsError::Io(err),
+    })?;
     if !md.is_dir() {
         return Err(FsError::InvalidWorkdir(workdir.to_string()));
     }

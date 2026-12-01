@@ -289,14 +289,7 @@ impl AutomationStore {
     pub fn disable_task_with_error(&self, task_id: &str, error: &str) -> Result<(), String> {
         let snapshot = {
             let conn = self.lock_conn()?;
-            let updated = conn
-                .execute(
-                    "UPDATE automation_cron_tasks
-                     SET enabled = 0, last_error = ?2, updated_at = ?3
-                     WHERE task_id = ?1",
-                    params![task_id, error, db::now_ms()],
-                )
-                .map_err(|e| format!("禁用 automation_cron_tasks 失败：{e}"))?;
+            let updated = disable_task(&conn, task_id, error)?;
             if updated == 0 {
                 return Ok(());
             }
@@ -323,17 +316,30 @@ impl AutomationStore {
 
     /// Persist a finished bash/http run (or synthesized failure/skip record).
     pub fn record_completed_run(&self, run: CompletedRun) -> Result<(), String> {
+        self.finish_run(run, None)
+    }
+
+    pub(super) fn finish_run(
+        &self,
+        run: CompletedRun,
+        disable_error: Option<&str>,
+    ) -> Result<(), String> {
         let cron_snapshot = {
             let mut conn = self.lock_conn()?;
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(|e| format!("开启 run 记录事务失败：{e}"))?;
             insert_finished_run(&tx, &run, RunState::Done)?;
-            let effect = if run.counted {
+            let mut effect = if run.counted {
                 decrement_remaining(&tx, &run.task_id)?
             } else {
                 CronMutationEffect::None
             };
+            if let Some(error) = disable_error {
+                if disable_task(&tx, &run.task_id, error)? > 0 {
+                    effect = CronMutationEffect::Changed;
+                }
+            }
             db::prune_runs(&tx, &run.task_id)?;
             let snapshot = match effect {
                 CronMutationEffect::Changed => {
@@ -967,6 +973,16 @@ fn insert_finished_run(
     )
     .map_err(|e| format!("写入 automation_cron_runs 失败：{e}"))?;
     Ok(())
+}
+
+fn disable_task(conn: &Connection, task_id: &str, error: &str) -> Result<usize, String> {
+    conn.execute(
+        "UPDATE automation_cron_tasks
+         SET enabled = 0, last_error = ?2, updated_at = ?3
+         WHERE task_id = ?1",
+        params![task_id, error, db::now_ms()],
+    )
+    .map_err(|e| format!("禁用 automation_cron_tasks 失败：{e}"))
 }
 
 fn decrement_remaining(conn: &Connection, task_id: &str) -> Result<CronMutationEffect, String> {

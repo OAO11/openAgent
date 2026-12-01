@@ -848,7 +848,11 @@ export function GitReviewToolbar(props: {
               </DropdownMenuContent>
             </DropdownMenu>
           ) : (
-            <GitReviewBranchMenu data={data} writeDisabled={writeDisabled} />
+            <GitReviewBranchMenu
+              key={data.repositoryEpoch}
+              data={data}
+              writeDisabled={writeDisabled}
+            />
           )}
         </div>
         <ShortcutTooltip

@@ -1,13 +1,14 @@
 import { invoke } from "@liveagent/app/shims/tauriCore";
 import { revealItemInDir } from "@liveagent/app/shims/tauriOpener";
 import type { ApplicationViewId } from "@liveagent/ui/application/ApplicationView";
+import "@liveagent/ui/i18n/namespaces/projectTools";
 import { openPathInEditor } from "@liveagent/ui/lib/editors/editors";
 import { createUuid } from "@liveagent/ui/lib/shared/id";
 import { sidebarScopeKey } from "@liveagent/ui/lib/sidebar/scope";
 import type { SidebarStore } from "@liveagent/ui/lib/sidebar/store";
 import type { SidebarScope } from "@liveagent/ui/lib/sidebar/types";
 import { useSidebarSelector } from "@liveagent/ui/lib/sidebar/useSidebarSelector";
-import { invokeFs } from "@liveagent/ui/lib/tools/fsBackend";
+import { invokeFs, isFsBackendError } from "@liveagent/ui/lib/tools/fsBackend";
 import {
   assignWorkspaceProjectToGroup,
   createWorkspaceProjectFromPath,
@@ -201,12 +202,19 @@ export function useWorkspaceProjects(params: UseWorkspaceProjectsParams) {
         });
         setWorkspaceProjectDirectoryMissing(project, false);
         return true;
-      } catch {
-        setWorkspaceProjectDirectoryMissing(project, true);
+      } catch (error) {
+        if (
+          isFsBackendError(error) &&
+          ["invalid_workdir", "not_found", "not_a_directory"].includes(error.code)
+        ) {
+          setWorkspaceProjectDirectoryMissing(project, true);
+        } else {
+          setErrorMessage(asErrorMessage(error, t("projectTools.fileTree.readFailed")));
+        }
         return false;
       }
     },
-    [setWorkspaceProjectDirectoryMissing],
+    [setErrorMessage, setWorkspaceProjectDirectoryMissing, t],
   );
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: Action refs deliberately provide the latest conversation-transition handlers without changing this callback identity.

@@ -110,18 +110,20 @@ function writeState(state: MappingState) {
   }
 }
 
+function* legacyMappingKeys(storage: Storage, conversationId: string, scope: string) {
+  const prefix = `${legacyKeyPrefix}${encodeURIComponent(scope)}:`;
+  const suffix = `:${encodeURIComponent(conversationId.trim())}`;
+  for (let index = 0; index < storage.length; index += 1) {
+    const key = storage.key(index);
+    if (key?.startsWith(prefix) && key.endsWith(suffix)) yield key;
+  }
+}
+
 function readLegacyMapping(conversationId: string, baseUrl?: string) {
-  const normalizedBaseUrl = normalizeBaseUrl(baseUrl);
-  const encodedBaseUrl = encodeURIComponent(normalizedBaseUrl);
-  const encodedConversationId = encodeURIComponent(conversationId.trim());
-  const prefix = `${legacyKeyPrefix}${encodedBaseUrl}:`;
-  const suffix = `:${encodedConversationId}`;
   try {
     const storage = globalThis.localStorage;
     if (!storage) return undefined;
-    for (let index = 0; index < storage.length; index += 1) {
-      const key = storage.key(index);
-      if (!key?.startsWith(prefix) || !key.endsWith(suffix)) continue;
+    for (const key of legacyMappingKeys(storage, conversationId, normalizeBaseUrl(baseUrl))) {
       const value = storage.getItem(key)?.trim();
       if (value) return value;
     }
@@ -247,6 +249,15 @@ export function clearKBrainSessionId(conversationId: string, baseUrl?: string): 
       delete state.localToBackend[legacyLocalKey];
     if (state.backendToLocal[legacyRemoteKey] === localId)
       delete state.backendToLocal[legacyRemoteKey];
+  }
+  try {
+    const storage = globalThis.localStorage;
+    if (storage) {
+      // Removing a key shifts Storage.key(index); collect all matches first.
+      for (const key of [...legacyMappingKeys(storage, localId, scope)]) storage.removeItem(key);
+    }
+  } catch {
+    // Storage is optional; still clear the in-memory mapping.
   }
   writeState(state);
 }

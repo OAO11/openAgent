@@ -1435,6 +1435,7 @@ export const ZH_CN_COMMON_TRANSLATIONS = {
   "workbench.terminalExited": "终端进程已退出",
   "workbench.terminalRestart": "重新启动终端",
   "workbench.terminalRetry": "重试",
+  "workbench.terminalListFailed": "无法查询终端会话。重试以刷新会话列表。",
   "workbench.terminalSessionMissing": "该终端会话已不存在",
   "workbench.terminalRestoreRequired": "终端已从上次布局恢复，确认后再建立新会话",
   "workbench.terminalRestore": "恢复终端",

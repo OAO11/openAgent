@@ -2439,6 +2439,7 @@ mod tests {
 
     fn sample_backup_document() -> String {
         let snapshot = BackupSnapshot {
+            provider_default: None,
             providers: Some(json!([{ "id": "p-1", "name": "P1", "apiKey": "sk-plain" }])),
             mcp: Some(json!({ "servers": [{ "id": "s-1" }], "selected": ["s-1"] })),
             system: Some(json!({ "executionMode": "tools" })),
@@ -2560,7 +2561,7 @@ mod tests {
         )
         .expect("seed system");
 
-        let snapshot = collect_backup_snapshot(&conn).expect("collect snapshot");
+        let snapshot = collect_local_backup_domains(&conn).expect("collect snapshot");
         let serialized = serde_json::to_string(&snapshot).expect("serialize snapshot");
         let system = snapshot.system.expect("system domain present");
         let system = system.as_object().expect("system is object");
@@ -2656,6 +2657,7 @@ mod tests {
         .expect("seed agents");
 
         let snapshot = BackupSnapshot {
+            provider_default: None,
             providers: Some(json!([{ "id": "p-1", "name": "P1" }])),
             mcp: Some(json!({ "servers": [{ "id": "s-1" }], "selected": ["s-1"] })),
             system: None,
@@ -2675,12 +2677,12 @@ mod tests {
                 }
             })),
         };
-        apply_backup_snapshot_to_db(&mut conn, &snapshot).expect("apply snapshot");
+        write_backup_local_domains(&conn, &snapshot, "/fixture").expect("apply snapshot");
 
         // 整域覆盖：导入侧原有的 stale provider / 模板必须消失。
         assert_eq!(
             load_providers(&conn).expect("load providers"),
-            Some(json!([{ "id": "p-1", "name": "P1" }]))
+            Some(json!([{ "id": "stale", "name": "Stale" }])), "legacy migration source remains unchanged"
         );
         let mcp = load_mcp(&conn).expect("load mcp").expect("mcp present");
         assert_eq!(mcp["selected"], json!(["s-1"]));
@@ -2703,7 +2705,7 @@ mod tests {
             "provider": "aliyun_dashscope",
             "providers": { "aliyun_dashscope": { "id": "aliyun_dashscope", "apiKey": "legacy-test-secret", "websocketUrl": "wss://example.invalid/stt", "model": "fixture" } }
         })).expect("seed legacy speech settings");
-        let snapshot = collect_backup_snapshot(&conn).expect("collect local backup");
+        let snapshot = collect_local_backup_domains(&conn).expect("collect local backup");
         assert!(snapshot.stt.is_none());
         let document = serialize_backup_document(&snapshot, &build_backup_manifest(&snapshot)).expect("serialize local backup");
         assert!(!document.contains("legacy-test-secret"));
@@ -2724,7 +2726,7 @@ mod tests {
             })),
             ..Default::default()
         };
-        apply_backup_snapshot_to_db(&mut conn, &snapshot)
+        write_backup_local_domains(&conn, &snapshot, "/fixture")
             .expect("incomplete stt from a valid source must apply");
         assert!(load_stt_raw(&conn).expect("load stt").is_none());
     }
@@ -2736,7 +2738,7 @@ mod tests {
         save_providers(&mut conn, json!([{ "id": "keep", "name": "Keep" }]))
             .expect("seed providers");
 
-        apply_backup_snapshot_to_db(&mut conn, &BackupSnapshot::default()).expect("apply empty");
+        write_backup_local_domains(&conn, &BackupSnapshot::default(), "/fixture").expect("apply empty");
 
         assert_eq!(
             load_providers(&conn).expect("load providers"),
@@ -2790,11 +2792,11 @@ mod tests {
             })),
             ..Default::default()
         };
-        apply_backup_snapshot_to_db(&mut conn, &snapshot).expect("apply snapshot");
-
-        let providers = load_providers(&conn)
-            .expect("load providers")
-            .expect("providers present");
+        let local = load_providers(&conn).unwrap().unwrap();
+        let mut snapshot = snapshot;
+        remap_backup_providers(&mut snapshot, &local);
+        write_backup_local_domains(&conn, &snapshot, "/fixture").expect("apply snapshot");
+        let providers = snapshot.providers.as_ref().unwrap();
         let ids: Vec<&str> = providers
             .as_array()
             .expect("providers array")

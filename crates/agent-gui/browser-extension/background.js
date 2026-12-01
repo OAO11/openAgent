@@ -93,17 +93,16 @@ async function handleAttachToTarget(id, params) {
   sendResult(id, { sessionId });
 }
 
-async function handleCloseTarget(id, params) {
-  const entry = targets.get(params?.targetId);
+async function closeOwnedTarget(targetId) {
+  const entry = targets.get(targetId);
   if (entry) {
-    targets.delete(params.targetId);
+    targets.delete(targetId);
     try {
       await chrome.tabs.remove(entry.tabId);
     } catch {
       // 用户已手关，视同成功。
     }
   }
-  sendResult(id, { success: true });
 }
 
 // ---- 帧分发 -----------------------------------------------------------------
@@ -134,6 +133,11 @@ async function handleFrame(raw) {
       return;
     }
     switch (method) {
+      case "LiveAgent.releaseTargets":
+        // 仅释放本扩展创建且尚未交还用户的 tab，不枚举浏览器标签页。
+        await Promise.all([...targets.keys()].map(closeOwnedTarget));
+        sendResult(id, {});
+        break;
       case "Target.getTargets":
         await handleGetTargets(id);
         break;
@@ -144,7 +148,8 @@ async function handleFrame(raw) {
         await handleAttachToTarget(id, params);
         break;
       case "Target.closeTarget":
-        await handleCloseTarget(id, params);
+        await closeOwnedTarget(params?.targetId);
+        sendResult(id, { success: true });
         break;
       default:
         sendError(id, `browser-level method ${method} is not supported by the extension bridge`);
@@ -161,11 +166,11 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   send({ method, params: params ?? {}, sessionId: entry.sessionId });
 });
 
-// 调试器被剥离（用户点了"取消"横幅、tab 崩溃）：撤登记，桌面端下次动作
-// 时经 Target.getTargets 察觉并重建会话。
+// 调试器被剥离（用户点了“取消”横幅、tab 崩溃）：撤销该 target 的控制权。
 chrome.debugger.onDetach.addListener((source) => {
   const entry = targetForTab(source.tabId);
-  if (entry) targets.get(entry.targetId).sessionId = null;
+  // 取消调试后把 tab 交还用户：不再列出、附着或关闭它。
+  if (entry) targets.delete(entry.targetId);
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {

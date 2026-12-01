@@ -34,6 +34,8 @@ use types::{
     effective_timeout_ms, BrowserActionArgs, BrowserActionResponse, BrowserStatusResponse,
 };
 
+const EXIT_RELEASE_BUDGET: Duration = Duration::from_millis(750);
+
 struct ActiveBrowser {
     /// launcher 模式的子进程句柄；extension 模式（用户自己的浏览器）为 None。
     launched: Option<LaunchedBrowser>,
@@ -74,6 +76,9 @@ impl BrowserManager {
 
     /// app 真正退出时的清理钩子（Drop 不保证被调）。
     pub fn shutdown_cleanup(&self) {
+        if let Some(connection) = self.bridge.live_connection() {
+            ExtensionBridge::release_targets_on_exit(connection, EXIT_RELEASE_BUDGET);
+        }
         if let Ok(mut guard) = self.active.try_lock() {
             // 取出即触发 LaunchedBrowser::drop → kill 进程树。
             guard.take();
@@ -143,9 +148,7 @@ impl BrowserManager {
         let requested_mode = RequestedMode::parse(args.browser_mode.as_deref());
         let mut guard = self.active.lock().await;
         // 会话失效则丢弃重建。两类失效：WS 断开（用户整个退出浏览器），以及
-        // WS 仍在但页面 target 没了（用户只关掉自动化窗口/标签页、tab 崩溃——
-        // browser-level 连接不会因此断开）。target 探测走 browser-level 命令，
-        // 不受页面 JS 卡死影响。
+        // WS 仍在也可能丢失调试会话（用户取消调试、关闭标签页等）。
         let session_dead = match guard.as_ref() {
             Some(active) => !active.page.is_connected() || !active.page.target_alive().await,
             None => false,
@@ -160,9 +163,9 @@ impl BrowserManager {
         };
         if session_dead || session_mismatch {
             if let Some(active) = guard.take() {
-                if session_mismatch && active.launched.is_none() {
+                if !session_dead && session_mismatch && active.launched.is_none() {
                     // 模式切换收掉 extension 会话时顺手关自动化标签页；
-                    // 失效会话（tab 已没了）无需也无法关。
+                    // 失效会话可能是用户已接管的 tab，不再关闭。
                     let _ = active.page.close_target().await;
                 }
             }

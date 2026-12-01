@@ -155,6 +155,10 @@
     {
       "file": "openagent-checkpoint-unique-id.patch",
       "sha256": "47944e680e12fa8609a3c0481436139ecd552094b0c93e9430c956670e8faa69"
+    },
+    {
+      "file": "openagent-checkpoint-rollback.patch",
+      "sha256": "0eb254beae3c29191cfff1e5d2aaaa18e78866071cd5052add21aa3670947c02"
     }
   ]
 }

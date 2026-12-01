@@ -386,13 +386,8 @@ impl AutomationScheduler {
                 Ok(resolved) => resolved.display().to_string(),
                 Err(error) => {
                     let message = format!("Cron task workspace is unavailable ({pin}): {error}");
-                    self.record_run_detached(failed_run(
-                        &task_id,
-                        message.clone(),
-                        trigger.counted(),
-                    ));
-                    self.disable_task_detached(&task_id, message);
-                    self.clear_active(&task_id);
+                    let run = failed_run(&task_id, message.clone(), trigger.counted());
+                    self.finish_active_run(run, Some(message)).await;
                     return;
                 }
             },
@@ -441,8 +436,7 @@ impl AutomationScheduler {
                 false,
             )
         });
-        self.record_run_detached(run);
-        self.clear_active(&task_id);
+        self.finish_active_run(run, None).await;
     }
 
     fn clear_active(&self, task_id: &str) {
@@ -451,20 +445,22 @@ impl AutomationScheduler {
         }
     }
 
-    fn disable_task_detached(&self, task_id: &str, error: String) {
+    async fn finish_active_run(&self, run: CompletedRun, disable_error: Option<String>) {
         let store = Arc::clone(&self.store);
-        let task_id = task_id.to_string();
-        tauri::async_runtime::spawn(async move {
-            let result = tauri::async_runtime::spawn_blocking(move || {
-                store.disable_task_with_error(&task_id, &error)
-            })
-            .await;
-            match result {
-                Ok(Err(error)) => eprintln!("禁用 cron 任务失败：{error}"),
-                Err(error) => eprintln!("禁用 cron 任务 join 失败：{error}"),
-                _ => {}
+        let task_id = run.task_id.clone();
+        let result = tauri::async_runtime::spawn_blocking(move || {
+            store.finish_run(run, disable_error.as_deref())
+        })
+        .await;
+        // Side effects may already have happened. Never admit another fire
+        // against a stale budget if the commit failed or its outcome is unknown.
+        match result {
+            Ok(Ok(())) => self.clear_active(&task_id),
+            Ok(Err(e)) => eprintln!("Cron {task_id} completion failed; blocked until restart: {e}"),
+            Err(e) => {
+                eprintln!("Cron {task_id} completion join failed; blocked until restart: {e}")
             }
-        });
+        }
     }
 
     fn record_run_detached(&self, run: CompletedRun) {

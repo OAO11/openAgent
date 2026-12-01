@@ -11,6 +11,7 @@ import { createTsModuleLoader } from "../helpers/load-ts-module.mjs";
 const core = createTsModuleLoader().loadModule(
   fileURLToPath(new URL("../../../virtual-core/src/index.ts", import.meta.url)),
 );
+let lastGetItemKey;
 let realVirtualizer;
 let React;
 const markerRenders = new Map();
@@ -28,7 +29,10 @@ const PreviewCardContent = () => null;
 const env = await createDomTestEnv({
   mocks: {
     "@tanstack/virtual-core": core,
-    "@tanstack/react-virtual": { useVirtualizer: (...args) => realVirtualizer(...args) },
+    "@tanstack/react-virtual": { useVirtualizer: (options) => {
+      lastGetItemKey = options.getItemKey;
+      return realVirtualizer(options);
+    } },
     "@liveagent/ui/components/IconSet": { Pin: () => null },
     "@liveagent/ui/i18n/index": { useLocale: () => ({ locale: "en-US" }) },
     "../../../components/ui/preview-card": {
@@ -83,8 +87,10 @@ test("an active floor change re-renders only the markers it touches", () => {
     assert.ok(mounted >= 10, "markers rendered");
     markerRenders.clear();
     const hostBefore = hostRenders;
+    const keyBefore = lastGetItemKey;
 
     act(() => store.set("row-4"));
+    assert.equal(lastGetItemKey, keyBefore, "active changes preserve virtualizer measurements");
     assert.equal(current()?.getAttribute("aria-label"), "Message 4");
     assert.deepEqual(
       [...markerRenders.keys()].sort(),
@@ -122,6 +128,11 @@ test("a host that passes activeRowKey still marks the active floor", () => {
       container.querySelector('[aria-current="location"]')?.getAttribute("aria-label"),
       "Message 1",
     );
+    const reversed = [...floors].reverse();
+    act(() => root.render(React.createElement(FloorNavRail, {
+      floors: reversed, conversationId: "c2", activeRowKey: "row-1", onJump: () => {},
+    })));
+    assert.equal(lastGetItemKey(0), reversed[0].rowKey, "same-length reorders replace stale keys");
   } finally {
     act(() => root.unmount());
     container.remove();

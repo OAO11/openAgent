@@ -27,6 +27,7 @@ import {
   isAutoConversationTitle,
   waitForTitleLookahead,
 } from "../../../lib/chat/page/chatPageHelpers";
+import { KBrainEditOutcomeError } from "../../../lib/kbrain/editOutcome";
 import {
   clearUnacceptedKBrainInputs,
   hasUnacceptedKBrainInput,
@@ -632,7 +633,7 @@ export function useConversationHistoryActions(params: UseConversationHistoryActi
         expectedRevision,
       });
     } catch (error) {
-      if (!isKBrainRevisionConflict(error)) throw error;
+      if (error instanceof KBrainEditOutcomeError || !isKBrainRevisionConflict(error)) throw error;
 
       // A concurrent run may have advanced the history after the view rendered.
       // Reload the authoritative window before retrying so both the CAS token

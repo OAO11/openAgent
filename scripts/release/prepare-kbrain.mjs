@@ -62,8 +62,12 @@ async function atomicWrite(path, data, executable = false) {
   }
 }
 
+function requireSha256(expected, label) {
+  if (typeof expected !== "string" || !/^[a-f0-9]{64}$/.test(expected)) throw new Error(`Missing or invalid SHA-256 for ${label}`);
+}
+
 function checkHash(data, expected, label) {
-  if (!/^[a-f0-9]{64}$/.test(expected || "")) throw new Error(`Missing or invalid SHA-256 for ${label}`);
+  requireSha256(expected, label);
   const actual = digest(data);
   if (actual !== expected) throw new Error(`SHA-256 mismatch for ${label}: expected ${expected}, got ${actual}`);
 }
@@ -173,7 +177,7 @@ export async function prepare(options = {}) {
     const artifactDirectory = options.artifactDir === false || useDownload ? null : resolve(explicitArtifact || defaultArtifact);
     let record = artifactDirectory ? await optionalJson(join(artifactDirectory, "kbrain-artifact.json")) : null;
     if (lock.patches?.length && !localBackend && !explicitArtifact && artifactDirectory &&
-        (!record || record.sourceRevision !== lock.sourceRevision || record.releaseTag !== lock.releaseTag || JSON.stringify(record.patches ?? []) !== JSON.stringify(lock.patches))) {
+        (!record?.platforms?.[target] || record.sourceRevision !== lock.sourceRevision || record.releaseTag !== lock.releaseTag || JSON.stringify(record.patches ?? []) !== JSON.stringify(lock.patches))) {
       const { buildSource } = await import("./build-kbrain-source.mjs");
       record = await buildSource({ lock: options.lock, target, output: artifactDirectory });
     }
@@ -196,6 +200,7 @@ export async function prepare(options = {}) {
       if (!assets || assets.backend !== platform.assets.backend || assets.computer !== platform.assets.computer) {
         throw new Error(`K-brain artifact asset/target mismatch: ${target}`);
       }
+      for (const kind of ["backend", "computer"]) requireSha256(checksums?.[kind], kind);
       const backendResult = await prepareOne({ source: join(artifactDirectory, assets.backend), destination: backend, expectedHash: checksums.backend, label: "backend" });
       const computerResult = await prepareOne({ source: join(artifactDirectory, assets.computer), destination: computer, expectedHash: checksums.computer, label: "computer" });
       checksums = { backend: backendResult.sha256, computer: computerResult.sha256 };

@@ -34,11 +34,16 @@ fn load_agents(conn: &Connection) -> Result<Option<Value>, String> {
     }
 }
 fn save_agents(conn: &mut Connection, payload: Value) -> Result<(), String> {
-    let templates = expect_array(payload, "settings_save_agents payload")?;
-    let updated_at = now_ms();
     let tx = conn
         .transaction()
         .map_err(|e| format!("开启 {AGENT_PROMPT_TEMPLATES_TABLE} 事务失败：{e}"))?;
+    write_agents(&tx, payload)?;
+    tx.commit().map_err(|e| format!("提交 {AGENT_PROMPT_TEMPLATES_TABLE} 事务失败：{e}"))
+}
+
+fn write_agents(tx: &Connection, payload: Value) -> Result<(), String> {
+    let templates = expect_array(payload, "settings_save_agents payload")?;
+    let updated_at = now_ms();
     tx.execute(AGENT_PROMPT_TEMPLATES_DELETE_SQL, [])
         .map_err(|e| format!("清空 {AGENT_PROMPT_TEMPLATES_TABLE} 失败：{e}"))?;
 
@@ -89,8 +94,5 @@ fn save_agents(conn: &mut Connection, payload: Value) -> Result<(), String> {
         .map_err(|e| format!("写入 {AGENT_PROMPT_TEMPLATES_TABLE} 失败：{e}"))?;
     }
 
-    tx.commit()
-        .map_err(|e| format!("提交 {AGENT_PROMPT_TEMPLATES_TABLE} 事务失败：{e}"))?;
-    // 标脏放在 commit 之后：事务回滚时不该触发自动同步。
     Ok(())
 }

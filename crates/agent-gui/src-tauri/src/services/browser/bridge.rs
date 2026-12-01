@@ -87,6 +87,23 @@ impl ExtensionBridge {
         });
     }
 
+    pub(crate) fn release_targets_on_exit(connection: Arc<CdpConnection>, budget: Duration) {
+        // 同步退出钩子不能等 active 锁或无限等待扩展响应。
+        let (done, ack) = std::sync::mpsc::channel();
+        tauri::async_runtime::spawn(async move {
+            let _ = connection
+                .call(
+                    None,
+                    "LiveAgent.releaseTargets",
+                    serde_json::json!({}),
+                    budget,
+                )
+                .await;
+            let _ = done.send(());
+        });
+        let _ = ack.recv_timeout(budget);
+    }
+
     /// 当前存活的扩展连接（已断开的连接视同无）。
     pub(crate) fn live_connection(&self) -> Option<Arc<CdpConnection>> {
         self.latest

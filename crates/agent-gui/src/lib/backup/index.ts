@@ -1,11 +1,10 @@
+import type { AppSettings } from "../settings";
 import { invoke } from "@liveagent/app/shims/tauriCore";
 
 /**
  * 配置备份的 IPC 封装。
  *
- * 快照六域（providers / mcp / system 可移植偏好 / agents / modelFailover / stt）
- * 全部存于 SQLite，采集与应用都在后端完成；自动同步的标脏也由各域的
- * `save_*` 在后端触发，前端不参与。
+ * 服务商只读公开元数据，密钥不进入快照。预览不携带配置内容。
  */
 
 /** 各域条目数，仅用于确认对话框展示摘要。 */
@@ -33,6 +32,7 @@ export type BackupManifest = {
 
 export type BackupImportPreview = {
   path: string;
+  digest: string;
   manifest: BackupManifest;
 };
 
@@ -40,6 +40,7 @@ export type BackupApplyOutcome = {
   applied: BackupDomainCounts;
   /** 应用前生成的本地备份文件路径。 */
   backupPath: string | null;
+  systemOnlyPatch: Partial<Pick<AppSettings["system"], "executionMode" | "commandSafetyMode" | "toolPolicies" | "browserAutomationMode">> | null;
 };
 
 /**
@@ -57,8 +58,8 @@ export async function peekBackupImport(): Promise<BackupImportPreview | null> {
 }
 
 /** 应用备份。写库前后端会自动备份当前配置。 */
-export async function applyBackupImport(path: string): Promise<BackupApplyOutcome> {
-  return await invoke<BackupApplyOutcome>("settings_backup_apply_import", { path });
+export async function applyBackupImport({ path, digest }: BackupImportPreview): Promise<BackupApplyOutcome> {
+  return await invoke<BackupApplyOutcome>("settings_backup_apply_import", { path, digest });
 }
 
 // ===== WebDAV 同步 =====

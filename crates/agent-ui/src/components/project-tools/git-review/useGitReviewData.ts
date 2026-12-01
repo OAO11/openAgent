@@ -24,7 +24,7 @@ import type {
   GitRepositoryState,
 } from "@liveagent/ui/lib/git/types";
 import { emptyGitRepositoryState } from "@liveagent/ui/lib/git/types";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { hostAwareErrorMessage } from "../../../lib/shared/hostErrors";
 import type { WorkspaceInvalidationHint } from "../../../lib/workspace-activity/useWorkspaceInvalidation";
 import { useWorkspaceInvalidation } from "../../../lib/workspace-activity/useWorkspaceInvalidation";
@@ -121,6 +121,8 @@ export function useGitReviewData(options: UseGitReviewDataOptions) {
   const [remoteSetupUrl, setRemoteSetupUrl] = useState("");
   const [remoteSetupError, setRemoteSetupError] = useState("");
   const [operationNotice, setOperationNotice] = useState<GitOperationNotice | null>(null);
+  const [branchSwitchConflict, setBranchSwitchConflict] =
+    useState<GitBranchSwitchConflictState | null>(null);
   const [selectedPath, setSelectedPath] = useState("");
   const [reviewMode, setReviewMode] = useState<GitReviewMode>("changes");
   const [historyCommits, setHistoryCommits] = useState<GitCommitSummary[]>([]);
@@ -177,12 +179,10 @@ export function useGitReviewData(options: UseGitReviewDataOptions) {
   const statusLoadedRef = useRef(false);
   const historyLoadedRef = useRef(false);
 
-  // Per-workspace request epoch: when cwd (or client availability) changes,
-  // bump every request id during render so responses still in flight for the
-  // previous workspace land as no-ops, and reset all per-workspace
-  // bookkeeping before this render's effects issue new requests. React state
-  // is reset in the effect below (mutating refs during render is safe).
-  const cwdKey = `${cwd}\x00${gitClient ? "git" : "no-git"}`;
+  // Advance even on A -> B -> A: a callback retained by a confirmation or
+  // in-flight mutation must never regain ownership of the new selection.
+  const cwdKey = `${workspaceCwd}\x00${cwd}\x00${gitClient ? "git" : "no-git"}`;
+  const repositoryEpochRef = useRef(0);
   const renderedCwdKeyRef = useRef(cwdKey);
   if (renderedCwdKeyRef.current !== cwdKey) {
     renderedCwdKeyRef.current = cwdKey;
@@ -211,23 +211,26 @@ export function useGitReviewData(options: UseGitReviewDataOptions) {
     commitDetailsCacheRef.current = new Map();
     statusLoadedRef.current = false;
     historyLoadedRef.current = false;
-  }
-
-  const committedCwdKeyRef = useRef(cwdKey);
-  useEffect(() => {
-    if (committedCwdKeyRef.current === cwdKey) return;
-    committedCwdKeyRef.current = cwdKey;
-    // Repository switch (the panel remounts per workspace, so only the repo
-    // pick or client availability changes mid-mount): keep the previously
-    // rendered data on screen and let the freshly-issued loads swap it in a
-    // single repaint. Resetting content to the empty state here flashed the
-    // whole panel — header card unmounting, lists collapsing — before the
-    // new repository's data landed. The render-phase epoch above already
-    // invalidated every in-flight response, signature and selection ref, so
-    // stale responses land as no-ops and the loads below reconcile the
-    // visible selection; only errors and transient flags are cleared (their
-    // owning requests were orphaned by the epoch bump and would otherwise
-    // leave spinners stuck on).
+    repositoryEpochRef.current += 1;
+    busyRef.current = "";
+    setBusy("");
+    setRemoteSetupOpen(false);
+    setRemoteSetupUrl("");
+    setRemoteSetupError("");
+    setBranchSwitchConflict(null);
+    setOperationNotice(null);
+    setState(emptyGitRepositoryState(cwd));
+    setSelectedPath("");
+    setBranchDiff(null);
+    setWorktreeDiff(null);
+    setHistoryCommits([]);
+    setHistoryGraphState(EMPTY_GIT_HISTORY_GRAPH_STATE);
+    setSelectedCommitSha("");
+    setSelectedCommitFilePath("");
+    setExpandedCommitShas(new Set());
+    setCommitDiff(null);
+    setHistoryDiffTitle("");
+    setHistoryDiffSubtitle("");
     setBranchError("");
     setError("");
     setLoading(false);
@@ -238,16 +241,41 @@ export function useGitReviewData(options: UseGitReviewDataOptions) {
     setHistoryLoadMoreError("");
     setHistoryError("");
     setCommitDiffLoading(false);
-  }, [cwdKey]);
+  }
 
-  const beginGitOperation = useCallback((name: string) => {
-    if (busyRef.current) {
-      return false;
-    }
-    busyRef.current = name;
-    setBusy(name);
-    return true;
+  const repositoryEpoch = repositoryEpochRef.current;
+  const mounted = useRef(false);
+  const writeDisabled =
+    !gitClient || !cwd.trim() || !canWrite || Boolean(disabledMessage) || state.status !== "ready";
+  const writeAllowedRef = useRef(false);
+  useLayoutEffect(() => {
+    writeAllowedRef.current = !writeDisabled;
+  });
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
   }, []);
+  const isCurrentRepository = useCallback(
+    () => mounted.current && repositoryEpochRef.current === repositoryEpoch,
+    [repositoryEpoch],
+  );
+  const canRunOperation = useCallback(
+    () => isCurrentRepository() && writeAllowedRef.current,
+    [isCurrentRepository],
+  );
+  const beginGitOperation = useCallback(
+    (name: string) => {
+      if (!canRunOperation() || busyRef.current) {
+        return false;
+      }
+      busyRef.current = name;
+      setBusy(name);
+      return true;
+    },
+    [canRunOperation],
+  );
 
   const finishGitOperation = useCallback((name: string) => {
     if (busyRef.current !== name) {
@@ -449,6 +477,7 @@ export function useGitReviewData(options: UseGitReviewDataOptions) {
 
   const refresh = useCallback(
     async (options: GitRefreshOptions = {}) => {
+      if (!isCurrentRepository()) return;
       const silent = options.silent === true;
       const force = options.force !== false;
       // A silent refresh yields to whatever is already in flight but queues a
@@ -517,9 +546,14 @@ export function useGitReviewData(options: UseGitReviewDataOptions) {
         }
       } catch (err) {
         if (refreshRequestIdRef.current !== requestId) return;
-        if (!silent || force) {
-          setError(gitErrorMessage(err));
-        }
+        const message = gitErrorMessage(err);
+        writeAllowedRef.current = false;
+        statusSignatureRef.current = "";
+        selectedPathRef.current = "";
+        setSelectedPath("");
+        clearDiffs();
+        setState({ ...emptyGitRepositoryState(cwd), status: "error", error: message });
+        setError("");
       } finally {
         if (refreshRequestIdRef.current === requestId) {
           refreshInFlightRef.current = false;
@@ -535,7 +569,7 @@ export function useGitReviewData(options: UseGitReviewDataOptions) {
         }
       }
     },
-    [clearDiffs, cwd, gitClient, loadDiffForPath, gitErrorMessage],
+    [clearDiffs, cwd, gitClient, isCurrentRepository, loadDiffForPath, gitErrorMessage],
   );
 
   const loadCommitDiff = useCallback(
@@ -609,6 +643,7 @@ export function useGitReviewData(options: UseGitReviewDataOptions) {
 
   const loadHistory = useCallback(
     async (options: GitRefreshOptions = {}) => {
+      if (!isCurrentRepository()) return;
       const append = options.append === true && historyCommitsRef.current.length > 0;
       if (append && !historyHasMoreRef.current) {
         return;
@@ -796,6 +831,7 @@ export function useGitReviewData(options: UseGitReviewDataOptions) {
       clearCommitDiff,
       cwd,
       gitClient,
+      isCurrentRepository,
       loadCommitDiff,
       resetHistorySelection,
       setHistoryHasMoreValue,
@@ -934,27 +970,33 @@ export function useGitReviewData(options: UseGitReviewDataOptions) {
   const runOperation = useCallback(
     async (
       name: string,
-      task: () => Promise<GitOperationResponse>,
+      task: () => Promise<GitOperationResponse | null>,
       noticeAction?: GitOperationNoticeAction,
+      onFailure?: (message: string) => boolean,
     ) => {
-      if (!gitClient || !cwd.trim() || !canWrite || !beginGitOperation(name)) return false;
+      if (!beginGitOperation(name)) return false;
       setError("");
       if (noticeAction) {
         setOperationNotice(null);
       }
       try {
         const result = await task();
+        if (!result || !isCurrentRepository()) return false;
         assertGitOperationResult(result, t("projectTools.gitReview.operationFailed"));
         await refresh();
+        if (!isCurrentRepository()) return false;
         if (reviewModeRef.current === "history") {
           await loadHistory();
+          if (!isCurrentRepository()) return false;
         }
         if (noticeAction) {
           showOperationNotice("success", noticeAction);
         }
         return true;
       } catch (err) {
+        if (!isCurrentRepository()) return false;
         const message = gitErrorMessage(err);
+        if (onFailure?.(message)) return false;
         if (
           noticeAction &&
           isRemoteSetupAction(noticeAction) &&
@@ -969,17 +1011,17 @@ export function useGitReviewData(options: UseGitReviewDataOptions) {
         setError(message);
         return false;
       } finally {
-        finishGitOperation(name);
-        flushPendingBusyInvalidation();
+        if (isCurrentRepository()) {
+          finishGitOperation(name);
+          flushPendingBusyInvalidation();
+        }
       }
     },
     [
       beginGitOperation,
-      canWrite,
-      cwd,
+      isCurrentRepository,
       finishGitOperation,
       flushPendingBusyInvalidation,
-      gitClient,
       loadHistory,
       openRemoteSetup,
       refresh,
@@ -989,99 +1031,47 @@ export function useGitReviewData(options: UseGitReviewDataOptions) {
     ],
   );
 
-  const [branchSwitchConflict, setBranchSwitchConflict] =
-    useState<GitBranchSwitchConflictState | null>(null);
-
   const dismissBranchSwitchConflict = useCallback(() => {
     if (busyRef.current) return;
     setBranchSwitchConflict(null);
   }, []);
 
-  // Dedicated switch flow (not runOperation): a checkout aborted because it
-  // would clobber uncommitted changes surfaces as an actionable stash-and-
-  // switch prompt instead of a raw git error.
   const switchBranch = useCallback(
     async (branch: string, kind?: string) => {
-      const operationName = "switch_branch";
-      if (!gitClient || !cwd.trim() || !canWrite || !beginGitOperation(operationName)) return false;
-      setError("");
-      try {
-        const result = await gitClient.switchBranch(cwd, branch, kind);
-        assertGitOperationResult(result, t("projectTools.gitReview.operationFailed"));
-        await refresh();
-        if (reviewModeRef.current === "history") {
-          await loadHistory();
-        }
-        return true;
-      } catch (err) {
-        const message = gitErrorMessage(err);
-        if (isCheckoutOverwriteError(message)) {
+      if (!gitClient) return false;
+      return runOperation(
+        "switch_branch",
+        () => gitClient.switchBranch(cwd, branch, kind),
+        undefined,
+        (message) => {
+          if (!isCheckoutOverwriteError(message)) return false;
           setBranchSwitchConflict({ branch, kind: kind ?? "" });
-        } else {
-          setError(message);
-        }
-        return false;
-      } finally {
-        finishGitOperation(operationName);
-        flushPendingBusyInvalidation();
-      }
+          return true;
+        },
+      );
     },
-    [
-      beginGitOperation,
-      canWrite,
-      cwd,
-      finishGitOperation,
-      flushPendingBusyInvalidation,
-      gitClient,
-      loadHistory,
-      refresh,
-      t,
-      gitErrorMessage,
-    ],
+    [cwd, gitClient, runOperation],
   );
 
   const stashAndSwitchBranch = useCallback(async () => {
     const conflict = branchSwitchConflict;
-    const operationName = "switch_branch";
-    if (!conflict || !gitClient || !cwd.trim() || !canWrite || !beginGitOperation(operationName))
-      return false;
-    setError("");
-    try {
-      const stashed = await gitClient.stashPush(cwd);
-      assertGitOperationResult(stashed, t("projectTools.gitReview.operationFailed"));
-      const switched = await gitClient.switchBranch(
-        cwd,
-        conflict.branch,
-        conflict.kind || undefined,
-      );
-      assertGitOperationResult(switched, t("projectTools.gitReview.operationFailed"));
-      setBranchSwitchConflict(null);
-      await refresh();
-      if (reviewModeRef.current === "history") {
-        await loadHistory();
-      }
-      return true;
-    } catch (err) {
-      setBranchSwitchConflict(null);
-      setError(gitErrorMessage(err));
-      return false;
-    } finally {
-      finishGitOperation(operationName);
-      flushPendingBusyInvalidation();
-    }
-  }, [
-    beginGitOperation,
-    branchSwitchConflict,
-    canWrite,
-    cwd,
-    finishGitOperation,
-    flushPendingBusyInvalidation,
-    gitClient,
-    loadHistory,
-    refresh,
-    t,
-    gitErrorMessage,
-  ]);
+    if (!conflict || !gitClient) return false;
+    return runOperation(
+      "switch_branch",
+      async () => {
+        const stashed = await gitClient.stashPush(cwd);
+        if (!canRunOperation()) return null;
+        assertGitOperationResult(stashed, t("projectTools.gitReview.operationFailed"));
+        setBranchSwitchConflict(null);
+        return gitClient.switchBranch(cwd, conflict.branch, conflict.kind || undefined);
+      },
+      undefined,
+      () => {
+        setBranchSwitchConflict(null);
+        return false;
+      },
+    );
+  }, [branchSwitchConflict, canRunOperation, cwd, gitClient, runOperation, t]);
 
   const closeRemoteSetup = useCallback(() => {
     if (busyRef.current) return;
@@ -1090,58 +1080,44 @@ export function useGitReviewData(options: UseGitReviewDataOptions) {
   }, []);
 
   const saveRemoteAndContinue = useCallback(async () => {
-    const operationName = "set_remote";
-    if (!gitClient || !cwd.trim() || !canWrite || !beginGitOperation(operationName)) return false;
+    if (!gitClient || !remoteSetupOpen || !canRunOperation() || busyRef.current) return false;
     const remoteUrl = remoteSetupUrl.trim();
     if (!remoteUrl) {
-      finishGitOperation(operationName);
       setRemoteSetupError(t("projectTools.gitReview.remoteUrlRequired"));
       return false;
     }
-    setError("");
     setRemoteSetupError("");
-    setOperationNotice(null);
-    try {
-      const remoteResult = await gitClient.setRemote(cwd, remoteUrl);
-      assertGitOperationResult(remoteResult, t("projectTools.gitReview.operationFailed"));
-      const operationResult =
-        remoteSetupAction === "fetch"
-          ? await gitClient.fetch(cwd)
-          : remoteSetupAction === "pull"
-            ? await gitClient.pull(cwd)
-            : await gitClient.push(cwd);
-      assertGitOperationResult(operationResult, t("projectTools.gitReview.operationFailed"));
+    const ok = await runOperation(
+      "set_remote",
+      async () => {
+        const result = await gitClient.setRemote(cwd, remoteUrl);
+        if (!canRunOperation()) return null;
+        assertGitOperationResult(result, t("projectTools.gitReview.operationFailed"));
+        return gitClient[remoteSetupAction](cwd);
+      },
+      remoteSetupAction,
+      (message) => {
+        setRemoteSetupError(message);
+        showOperationNotice("error", remoteSetupAction, message);
+        return true;
+      },
+    );
+    if (ok && isCurrentRepository()) {
       setRemoteSetupOpen(false);
       setRemoteSetupUrl("");
-      await refresh();
-      if (reviewModeRef.current === "history") {
-        await loadHistory();
-      }
-      showOperationNotice("success", remoteSetupAction);
-      return true;
-    } catch (err) {
-      const message = gitErrorMessage(err);
-      setRemoteSetupError(message);
-      showOperationNotice("error", remoteSetupAction, message);
-      return false;
-    } finally {
-      finishGitOperation(operationName);
-      flushPendingBusyInvalidation();
     }
+    return ok;
   }, [
-    beginGitOperation,
-    canWrite,
+    canRunOperation,
     cwd,
-    finishGitOperation,
-    flushPendingBusyInvalidation,
     gitClient,
-    loadHistory,
-    refresh,
+    isCurrentRepository,
     remoteSetupAction,
+    remoteSetupOpen,
     remoteSetupUrl,
+    runOperation,
     showOperationNotice,
     t,
-    gitErrorMessage,
   ]);
 
   const selectPath = useCallback(
@@ -1295,7 +1271,7 @@ export function useGitReviewData(options: UseGitReviewDataOptions) {
     discoverRepositories,
     dismissBranchSwitchConflict,
     dismissOperationNotice,
-    error,
+    error: state.status === "error" ? state.error || error : error,
     expandedCommitShas,
     focusCommitData,
     gitClient,
@@ -1316,6 +1292,8 @@ export function useGitReviewData(options: UseGitReviewDataOptions) {
     openCommitDiffData,
     operationNotice,
     refresh,
+    repositoryEpoch,
+    writeDisabled,
     remoteSetupAction,
     remoteSetupError,
     remoteSetupOpen,

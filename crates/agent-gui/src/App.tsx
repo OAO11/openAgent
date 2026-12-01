@@ -170,6 +170,17 @@ function applyRuntimeSystemDefaults(settings: AppSettings, defaultWorkdir: strin
   });
 }
 
+async function readAppSettings() {
+  const { settings, defaultWorkdir } = await loadPersistedSettingsWithDefaults();
+  try {
+    const { settings: skills } = await kbrainSkillsAdapter.list();
+    return { settings: { ...settings, skills }, defaultWorkdir, skillsLoaded: true };
+  } catch (error) {
+    console.warn("load skills failed; keeping persisted settings", error);
+    return { settings, defaultWorkdir, skillsLoaded: false };
+  }
+}
+
 export default function App() {
   // Root-level so the header height survives view switches; see the hook's note.
   useMacOsAppHeaderHeight();
@@ -345,6 +356,7 @@ export default function App() {
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: Each new attempt from the boot screen reloads settings; the stale attempt is cancelled.
   useEffect(() => {
+    if (settingsReady) return;
     let cancelled = false;
 
     async function hydrateSettings() {
@@ -354,43 +366,36 @@ export default function App() {
       // chat surface into its Suspense fallback, and React then holds a shown fallback for at
       // least 300 ms even when the chunk lands right after. A failed load still surfaces through
       // the lazy component and its error boundary.
-      let chatPageLoaded: Promise<unknown> = Promise.resolve();
+      const chatPageLoaded = loadChatPage().catch(() => undefined);
       try {
-        const persistedSettingsPromise = loadPersistedSettingsWithDefaults();
-        chatPageLoaded = loadChatPage().catch(() => undefined);
-        const { settings: loaded, defaultWorkdir } = await persistedSettingsPromise;
-        loaded.skills = (await kbrainSkillsAdapter.list()).settings;
-        void syncWorkspaceSkillsOverridesOnce(loaded).catch((error) => {
-          console.warn("sync project skills to K-brain failed", error);
-        });
-        if (!cancelled) {
-          defaultWorkdirRef.current = defaultWorkdir;
-          const loadedWithDefaults = applyRuntimeSystemDefaults(loaded, defaultWorkdir);
-          settingsRef.current = loadedWithDefaults;
-          setSettingsState(loadedWithDefaults);
-          setSettingsSaveState({ status: "saved" });
-        }
-      } catch (error) {
-        if (!cancelled) {
-          console.error("load persisted settings failed", error);
-          const fallback = getDefaultSettings();
-          settingsRef.current = fallback;
-          setSettingsState(fallback);
-          setSettingsSaveState({
-            status: "error",
-            message: getSettingsErrorMessage(
-              error,
-              translate("app.settingsLoadFailed", fallback.locale),
-              fallback.locale,
-              translate,
-            ),
+        const { settings: loaded, defaultWorkdir, skillsLoaded } = await readAppSettings();
+        if (cancelled) return;
+        const loadedWithDefaults = applyRuntimeSystemDefaults(loaded, defaultWorkdir);
+        if (skillsLoaded) {
+          void syncWorkspaceSkillsOverridesOnce(loaded).catch((error) => {
+            console.warn("sync project skills to K-brain failed", error);
           });
         }
-      } finally {
         await chatPageLoaded;
-        if (!cancelled) {
-          setSettingsReady(true);
-        }
+        if (cancelled) return;
+        defaultWorkdirRef.current = defaultWorkdir;
+        settingsRef.current = loadedWithDefaults;
+        setSettingsState(loadedWithDefaults);
+        setSettingsSaveState({ status: "saved" });
+        setSettingsReady(true);
+      } catch (error) {
+        if (cancelled) return;
+        console.error("load persisted settings failed", error);
+        const { locale } = settingsRef.current;
+        setSettingsSaveState({
+          status: "error",
+          message: getSettingsErrorMessage(
+            error,
+            translate("app.settingsLoadFailed", locale),
+            locale,
+            translate,
+          ),
+        });
       }
     }
 
@@ -398,7 +403,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [settingsAttempt]);
+  }, [settingsAttempt, settingsReady]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: A new attempt restarts the stall timer.
   useEffect(() => {
@@ -501,6 +506,7 @@ export default function App() {
 
   const setSettings = useCallback(
     (updater: (prev: AppSettings) => AppSettings) => {
+      if (!settingsReady) return; // Tray actions can arrive even while the boot shell is visible.
       const prev = settingsRef.current;
       const updated = updater(prev);
       if (updated === prev) return;
@@ -512,7 +518,7 @@ export default function App() {
       setSettingsState(next);
       queueSettingsSave(prev, next, translate("app.settingsSaveFailed", next.locale));
     },
-    [queueSettingsSave],
+    [queueSettingsSave, settingsReady],
   );
 
   // 旧供应商导入失败的记录（K-brain 拒绝的），在供应商设置里可见；失败不阻塞设置加载。
@@ -521,15 +527,35 @@ export default function App() {
   );
   useEffect(() => subscribeRejectedLegacyProviders(setRejectedLegacyProviderEntries), []);
 
+  const reloadRequestRef = useRef(0);
+  const reloadPersistedSettings = useCallback(async () => {
+    if (!settingsReady) return;
+    const request = ++reloadRequestRef.current;
+    const sequence = saveSequenceRef.current;
+    const stale = () => request !== reloadRequestRef.current || sequence !== saveSequenceRef.current;
+    await saveChainRef.current.catch(() => undefined);
+    if (stale()) return;
+    try {
+      const { settings: loaded, defaultWorkdir } = await readAppSettings();
+      if (stale()) return;
+      const next = applyRuntimeSystemDefaults(loaded, defaultWorkdir);
+      defaultWorkdirRef.current = defaultWorkdir;
+      settingsRef.current = next;
+      setSettingsState(next);
+      setSettingsSaveState({ status: "saved" });
+    } catch (error) {
+      if (!stale()) throw error;
+    }
+  }, [settingsReady]);
+
   const retryRejectedLegacyProviderImport = useCallback(async () => {
     clearRejectedLegacyProviders();
     try {
-      const { settings: reloaded } = await loadPersistedSettingsWithDefaults();
-      setSettings(() => reloaded);
+      await reloadPersistedSettings();
     } catch (error) {
       console.error("retry legacy provider import failed", error);
     }
-  }, [setSettings]);
+  }, [reloadPersistedSettings]);
 
   const dismissRejectedLegacyProviderNotice = useCallback(() => {
     dismissRejectedLegacyProviders(rejectedLegacyProviders());
@@ -541,16 +567,6 @@ export default function App() {
   const getMcpSettings = useCallback(() => settingsRef.current.mcp, []);
   const getToolPolicies = useCallback(() => settingsRef.current.system.toolPolicies, []);
 
-  const reloadPersistedSettings = useCallback(async () => {
-    await saveChainRef.current.catch(() => undefined);
-    const { settings: loaded, defaultWorkdir } = await loadPersistedSettingsWithDefaults();
-    loaded.skills = (await kbrainSkillsAdapter.list()).settings;
-    defaultWorkdirRef.current = defaultWorkdir;
-    const loadedWithDefaults = applyRuntimeSystemDefaults(loaded, defaultWorkdir);
-    settingsRef.current = loadedWithDefaults;
-    setSettingsState(loadedWithDefaults);
-    setSettingsSaveState({ status: "saved" });
-  }, []);
 
   const toggleTheme = useCallback(() => {
     if (getFalconTheme(settingsRef.current.colorTheme)) {
@@ -763,7 +779,17 @@ export default function App() {
           <AppBootShell
             loadingLabel={translate("app.loading", settings.locale)}
             stall={
-              settingsStalled
+              settingsSaveState.status === "error"
+                ? {
+                    message: settingsSaveState.message,
+                    actionLabel: translate("app.retryLoading", settings.locale),
+                    onAction: () => {
+                      setSettingsSaveState({ status: "idle" });
+                      setSettingsStalled(false);
+                      setSettingsAttempt((attempt) => attempt + 1);
+                    },
+                  }
+                : settingsStalled
                 ? {
                     message: translate("app.loadingStalled", settings.locale),
                     actionLabel: translate(

@@ -116,6 +116,7 @@ function loadHistoryActions({ getWindow, replace, branch }) {
   return {
     ...loader.loadModule("src/pages/chat/history/useConversationHistoryActions.ts"),
     ...loader.loadModule("src/lib/kbrain/historySync.ts"),
+    ...loader.loadModule("src/lib/kbrain/editOutcome.ts"),
   };
 }
 
@@ -389,6 +390,26 @@ test("edit-resend re-requests history and retries once on a revision conflict", 
   );
   assert.ok(replaced);
 });
+
+for (const outcome of ["committed", "unknown"]) {
+  test(`edit-resend never replays ${outcome} edits as CAS conflicts`, async () => {
+    let writes = 0;
+    const { useConversationHistoryActions, KBrainEditOutcomeError } = loadHistoryActions({
+      replace: async () => { writes++; throw failure; },
+      getWindow: () => assert.fail("unexpected conflict retry"),
+    });
+    const failure = new KBrainEditOutcomeError(outcome, conflictError());
+    // Even if the displayed diagnostic contains the old matcher's trigger, the
+    // structured write outcome takes precedence over its wording.
+    failure.message += `: ${failure.cause.message}`;
+    const h = harness(useConversationHistoryActions);
+    const state = buildState([userMessage("hello")], "rev-1");
+    h.cache.set("conversation-1", h.entry(state));
+    const ref = state.transcript.items.find(item => item.kind === "user").messageRef;
+    await assert.rejects(h.actions.replaceConversationAtMessage("conversation-1", ref, userMessage("edited")), error => error === failure);
+    assert.equal(writes, 1);
+  });
+}
 
 test("edit-resend surfaces a changed message instead of retrying blindly", async () => {
   const writes = [];

@@ -697,6 +697,54 @@ test("cancellation settle timeout releases the turn when the backend sends no te
   assert.equal(subscriptions, 2);
 });
 
+for (const timing of ["at acceptance", "mid-stream"]) {
+  for (const stallsAt of ["cancel POST", "terminal event"]) {
+    test(`Stop ${timing}: one deadline through ${stallsAt}`, async (t) => {
+      storage.clear();
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      const user = new AbortController();
+      const calls = [];
+      const fixture = makeFetch({ calls, streams: [() => stream(event(2, "assistant.text.delta", { text: "partial" }))] });
+      const cancels = [];
+      const waits = [];
+      const fetch = async (url, init) => {
+        if (String(url).endsWith("/cancel")) {
+          cancels.push(init.signal);
+          if (stallsAt === "terminal event") {
+            t.mock.timers.tick(7_000);
+            return json({ ok: true });
+          }
+        } else if (cancels.length && new URL(url).pathname.endsWith("/events")) {
+          waits.push(init.signal);
+        } else {
+          return fixture(url, init);
+        }
+        return new Promise((_, reject) => init.signal?.addEventListener("abort", () => reject(init.signal.reason), { once: true }));
+      };
+      const turn = runKBrainTurn({ ...baseParams, fetch, signal: user.signal,
+        onAccepted: () => { if (timing === "at acceptance") user.abort(); },
+        onTextDelta: () => user.abort(),
+      });
+      const result = timing === "at acceptance" ? assert.rejects(turn, /turn aborted/) : turn;
+      await new Promise(setImmediate);
+      assert.equal(cancels.length, 1);
+      assert.ok(cancels[0] && cancels[0] !== user.signal && !cancels[0].aborted);
+      assert.deepEqual(waits, stallsAt === "terminal event" ? [cancels[0]] : []);
+      t.mock.timers.tick(stallsAt === "terminal event" ? 2_999 : 9_999);
+      assert.equal(cancels[0].aborted, false);
+      t.mock.timers.tick(1);
+      assert.equal(cancels[0].aborted, true);
+      const reply = await result;
+      if (timing === "mid-stream") {
+        assert.equal(reply.stopReason, "aborted");
+        assert.deepEqual(reply.content, [{ type: "text", text: "partial" }]);
+      }
+      assert.equal(cancels.length, 1);
+      assert.equal(waits.length, stallsAt === "terminal event" ? 1 : 0);
+    });
+  }
+}
+
 test("Stop before any output settles as an empty stopped turn, not raw abort text", async () => {
   storage.clear();
   const controller = new AbortController();

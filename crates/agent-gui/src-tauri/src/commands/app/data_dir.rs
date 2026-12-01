@@ -1,11 +1,13 @@
-//! Relocating the LiveAgent data root (`~/.liveagent` by default) from settings.
-//!
-//! Migration stops K-brain, copies the current root into an empty target,
-//! verifies every copied file, then records the target in the pointer file of
-//! the default root. The new location takes effect after the app restarts; the
-//! old directory is left untouched so a failed or interrupted move never loses
-//! data, and the user can delete it once satisfied.
+//! Relocation is a cold-start operation. An in-process pause of K-brain cannot
+//! drain native scheduler callbacks, IPC settings writes or exit-time saves.
+//! The running GUI only queues the request. The next process claims it before
+//! opening any stores, with exclusive leases on the pointer, source and target.
 use std::fs;
+mod cold;
+
+pub(crate) use cold::prepare_startup;
+use cold::LOCK_NAME;
+
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -36,15 +38,6 @@ pub struct DataDirStatus {
     pub env_override: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DataDirMigrateResult {
-    pub previous: String,
-    pub target: String,
-    pub files: u64,
-    pub bytes: u64,
-}
-
 fn roots() -> Result<(PathBuf, PathBuf), String> {
     let current = data_root().ok_or_else(|| "无法定位用户目录".to_string())?;
     let default = default_data_root().ok_or_else(|| "无法定位用户目录".to_string())?;
@@ -64,10 +57,7 @@ pub fn data_dir_status() -> Result<DataDirStatus, String> {
 }
 
 #[tauri::command(rename_all = "snake_case")]
-pub async fn data_dir_migrate(
-    app: AppHandle,
-    target: String,
-) -> Result<DataDirMigrateResult, String> {
+pub async fn data_dir_migrate(app: AppHandle, target: String) -> Result<(), String> {
     if crate::runtime::data_home::install_local() {
         return Err("正式安装版的数据固定保存在安装目录的 data 文件夹中".into());
     }
@@ -78,46 +68,46 @@ pub async fn data_dir_migrate(
     let target = PathBuf::from(target.trim());
     validate_target(&source, &target, &default)?;
 
+    let confirmed = rfd::AsyncMessageDialog::new()
+        .set_title("重启后迁移数据目录")
+        .set_description(format!("请先等待在途任务完成，并退出其他使用这些目录的程序（包括独立后台任务）。确认后 openAgent 将重启，在启动服务之前复制到 {}。旧目录会保留。", target.display()))
+        .set_buttons(rfd::MessageButtons::OkCancel)
+        .show()
+        .await;
+    if confirmed != rfd::MessageDialogResult::Ok {
+        return Err("已取消，数据目录未更改".into());
+    }
+    // A crash while stopping the sidecar must not leave a runnable request.
+    // Don't let rollback of a competing IPC call restart an already stopped sidecar.
+    static SUBMIT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _submit = SUBMIT.try_lock().map_err(|_| "已有迁移请求正在处理")?;
     let backend = app
         .try_state::<Arc<KBrainBackendState>>()
         .map(|state| Arc::clone(state.inner()));
     if let Some(backend) = backend.clone() {
-        // While the copy runs, the app's reconnect attempts must not bring K-brain back on
-        // the old root: whatever it wrote there would be missing after the restart. Stopping
-        // waits for the process tree, so keep it off the async runtime.
         tauri::async_runtime::spawn_blocking(move || backend.suspend_and_shutdown())
             .await
-            .map_err(|error| format!("停止本地服务失败：{error}"))?;
+            .map_err(|error| format!("停止本地服务失败，迁移未登记：{error}"))?;
     }
-    let (copy_source, copy_target, pointer_root) =
-        (source.clone(), target.clone(), default.clone());
-    let outcome = tauri::async_runtime::spawn_blocking(move || {
-        let stats = migrate_sync(&copy_source, &copy_target, &pointer_root)?;
-        Ok::<_, String>(stats)
-    })
-    .await
-    .map_err(|error| format!("数据迁移任务异常退出：{error}"))
-    .and_then(|result| result);
-
-    match outcome {
-        Ok((files, bytes)) => Ok(DataDirMigrateResult {
-            previous: source.to_string_lossy().into_owned(),
-            target: target.to_string_lossy().into_owned(),
-            files,
-            bytes,
-        }),
-        Err(error) => {
-            // The old root is still authoritative: bring K-brain back on it.
-            if let Some(backend) = backend {
-                backend.resume_starts();
-                let handle = app.clone();
-                let _ =
-                    tauri::async_runtime::spawn_blocking(move || backend.ensure_started(&handle))
-                        .await;
-            }
-            Err(error)
+    if let Err(error) = cold::queue(&default, &source, &target) {
+        if let Some(backend) = backend {
+            backend.resume_starts();
+            let handle = app.clone();
+            let _ =
+                tauri::async_runtime::spawn_blocking(move || backend.ensure_started(&handle)).await;
         }
+        return Err(error);
     }
+    // Tauri restarts cannot be vetoed. The user just confirmed the restart;
+    // run the normal ExitRequested cleanup (including terminal/process trees)
+    // instead of the main-thread restart shortcut which skips those callbacks.
+    if let Some(allow_exit) = app.try_state::<Arc<std::sync::atomic::AtomicBool>>() {
+        allow_exit.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    app.request_restart();
+    // Do not resolve this old webview's IPC as a successful copy. Only the
+    // next launch can report that the pointer transaction actually committed.
+    std::future::pending().await
 }
 
 /// Copies `source` into `target`, verifies it and switches the pointer. On any
@@ -125,12 +115,11 @@ pub async fn data_dir_migrate(
 fn migrate_sync(source: &Path, target: &Path, default_root: &Path) -> Result<(u64, u64), String> {
     fs::create_dir_all(target).map_err(|e| format!("创建目标目录失败：{e}"))?;
     let mut created = Vec::new();
-    let result =
-        copy_root(source, target, source == default_root, &mut created).and_then(|stats| {
-            write_pointer(default_root, Some(target))
-                .map_err(|e| format!("写入数据目录配置失败：{e}"))?;
-            Ok(stats)
-        });
+    let result = copy_root(source, target, default_root, &mut created).and_then(|stats| {
+        write_pointer(default_root, Some(target))
+            .map_err(|e| format!("写入数据目录配置失败：{e}"))?;
+        Ok(stats)
+    });
     if result.is_err() {
         for entry in created {
             let _ = if entry.is_dir() && !entry.is_symlink() {
@@ -152,6 +141,13 @@ fn validate_target(source: &Path, target: &Path, default_root: &Path) -> Result<
     }
     let source_real = fs::canonicalize(source).map_err(|e| format!("解析当前数据目录失败：{e}"))?;
     let target_real = resolve_lexically(target)?;
+    let default_real = resolve_lexically(default_root)?;
+    if source_real != default_real
+        && target != default_root
+        && (target_real.starts_with(&default_real) || default_real.starts_with(&target_real))
+    {
+        return Err("自定义目录不能与默认配置目录重叠".into());
+    }
     if target_real == source_real {
         return Err("新目录与当前数据目录相同".into());
     }
@@ -169,7 +165,8 @@ fn validate_target(source: &Path, target: &Path, default_root: &Path) -> Result<
                 let entry = entry.map_err(|e| format!("读取目标目录失败：{e}"))?;
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
-                let ignorable = IGNORED_TARGET_ENTRIES.contains(&name.as_ref())
+                let ignorable = name == LOCK_NAME
+                    || IGNORED_TARGET_ENTRIES.contains(&name.as_ref())
                     || (pinned_allowed && PINNED_TO_DEFAULT_ROOT.contains(&name.as_ref()));
                 if !ignorable {
                     return Err(format!(
@@ -213,7 +210,7 @@ fn resolve_lexically(path: &Path) -> Result<PathBuf, String> {
 fn copy_root(
     source: &Path,
     target: &Path,
-    skip_pinned: bool,
+    default_root: &Path,
     created: &mut Vec<PathBuf>,
 ) -> Result<(u64, u64), String> {
     let mut stats = (0u64, 0u64);
@@ -221,13 +218,21 @@ fn copy_root(
     for entry in entries {
         let entry = entry.map_err(|e| format!("读取数据目录失败：{e}"))?;
         let name = entry.file_name();
-        if skip_pinned && PINNED_TO_DEFAULT_ROOT.contains(&name.to_string_lossy().as_ref()) {
+        if name == LOCK_NAME
+            || (source == default_root
+                && PINNED_TO_DEFAULT_ROOT.contains(&name.to_string_lossy().as_ref()))
+        {
             continue;
         }
         let dest = target.join(&name);
         if dest.symlink_metadata().is_ok() {
-            // Only ignorable metadata files can pre-exist (see validate_target).
-            continue;
+            let name = name.to_string_lossy();
+            if IGNORED_TARGET_ENTRIES.contains(&name.as_ref())
+                || (target == default_root && PINNED_TO_DEFAULT_ROOT.contains(&name.as_ref()))
+            {
+                continue;
+            }
+            return Err(format!("目标文件已存在，未覆盖：{}", dest.display()));
         }
         created.push(dest.clone());
         copy_entry(&entry.path(), &dest, &mut stats)?;
@@ -260,12 +265,11 @@ fn copy_entry(source: &Path, dest: &Path, stats: &mut (u64, u64)) -> Result<(), 
     } else {
         let copied =
             fs::copy(source, dest).map_err(|e| format!("复制 {} 失败：{e}", source.display()))?;
-        // Verify against the bytes actually copied: files that are appended to
-        // concurrently (logs) may legitimately grow in the source meanwhile.
+        // A cold source must not grow while being copied.
         let written = fs::metadata(dest)
             .map_err(|e| format!("校验 {} 失败：{e}", dest.display()))?
             .len();
-        if written != copied || copied < meta.len() {
+        if written != copied || copied != meta.len() {
             return Err(format!("校验 {} 失败：大小不一致", dest.display()));
         }
         stats.0 += 1;

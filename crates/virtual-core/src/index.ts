@@ -1,5 +1,5 @@
 import { createLazyMeasurementsView } from './lazy-measurements'
-import { approxEqual, debounce, memo, notUndefined } from './utils'
+import { approxEqual, memo, notUndefined } from './utils'
 
 // Browser-aware iOS detection. Programmatic `scrollTo`/`scrollTop` writes
 // during a momentum-scroll cancel the momentum on iOS WebKit, so we defer
@@ -222,17 +222,16 @@ const observeOffset = <T extends Element | Window>(
     instance.options.useScrollendEvent && supportsScrollend
 
   let offset = 0
-  const fallback = registerScrollendEvent
-    ? null
-    : debounce(
-        targetWindow,
+  let resetTimer: number | undefined
+  const createHandler = (isScrolling: boolean) => () => {
+    offset = readOffset(element)
+    if (!registerScrollendEvent) {
+      targetWindow.clearTimeout(resetTimer)
+      resetTimer = targetWindow.setTimeout(
         () => cb(offset, false),
         instance.options.isScrollingResetDelay,
       )
-
-  const createHandler = (isScrolling: boolean) => () => {
-    offset = readOffset(element)
-    fallback?.()
+    }
     cb(offset, isScrolling)
   }
   const handler = createHandler(true)
@@ -243,6 +242,7 @@ const observeOffset = <T extends Element | Window>(
     element.addEventListener('scrollend', endHandler, addEventListenerOptions)
   }
   return () => {
+    if (resetTimer !== undefined) targetWindow.clearTimeout(resetTimer)
     element.removeEventListener('scroll', handler)
     if (registerScrollendEvent) {
       element.removeEventListener('scrollend', endHandler)

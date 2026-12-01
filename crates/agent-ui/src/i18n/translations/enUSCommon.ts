@@ -1497,6 +1497,7 @@ export const EN_US_COMMON_TRANSLATIONS = {
   "workbench.terminalExited": "Terminal process exited",
   "workbench.terminalRestart": "Restart terminal",
   "workbench.terminalRetry": "Retry",
+  "workbench.terminalListFailed": "Could not check terminal sessions. Retry to refresh the list.",
   "workbench.terminalSessionMissing": "This terminal session is no longer available",
   "workbench.terminalRestoreRequired":
     "This terminal was restored from the previous layout. Confirm to start a new session.",

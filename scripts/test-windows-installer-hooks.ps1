@@ -1,112 +1,123 @@
 param(
-    [string]$MakeNsis = 'makensis.exe',
+    [string]$MakeNsis = "$env:LOCALAPPDATA\tauri\NSIS\makensis.exe",
     [string]$Rustc = 'rustc.exe'
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 $scratch = Join-Path ([IO.Path]::GetTempPath()) ('openagent-hook-test-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory $scratch | Out-Null
-$parentName = 'openagent-hook-parent-' + [guid]::NewGuid().ToString('N')
-$parentExe = Join-Path $scratch "$parentName.exe"
-$childExe = Join-Path $scratch 'lock-child.exe'
-& $Rustc (Join-Path $PSScriptRoot 'fixtures\installer-lock.rs') -o $parentExe
+$name = 'openagent-hook-' + [guid]::NewGuid().ToString('N')
+$exe = Join-Path $scratch "$name.exe"
+& $Rustc (Join-Path $PSScriptRoot 'fixtures\installer-lock.rs') -o $exe
 if ($LASTEXITCODE -ne 0) { throw 'Failed to build lock fixture' }
-Copy-Item $parentExe $childExe
-# Exercise the original macro bodies, redirecting only the data root into a disposable directory.
-$hook = Get-Content (Join-Path $repo 'crates\agent-gui\src-tauri\windows\installer-hooks.nsh') -Raw
-$hook | Set-Content (Join-Path $scratch 'isolated-hooks.nsh')
-Copy-Item (Join-Path $repo 'crates\agent-gui\src-tauri\windows\shortcut-icons.nsh') (Join-Path $scratch 'shortcut-icons.nsh')
+$hook = Join-Path $repo 'crates\agent-gui\src-tauri\windows\installer-hooks.nsh'
+$generated = & "$PSScriptRoot/fixtures/bundle-installer-hooks.ps1" $repo $scratch $name $exe $hook
+$template = Get-Content $generated.FullName -Raw
+$call = '!insertmacro CheckIfAppIsRunning "${MAINBINARYNAME}.exe" "${PRODUCTNAME}"'
+foreach ($phase in 'Install','Uninstall') {
+    $body = [regex]::Match($template, "(?ms)^Section $phase\s+(.*?)^SectionEnd").Groups[1].Value
+    $pre = "!insertmacro NSIS_HOOK_PRE$($phase.ToUpper())"
+    if (!$body.Contains($pre) -or $body.IndexOf($call) -le $body.IndexOf($pre)) { throw "Changed stock $phase call order" }
+}
+Push-Location $generated.DirectoryName
+try {
+    & $MakeNsis /V4 installer.nsi > "$scratch/compile.log"
+    if ($LASTEXITCODE -ne 0) { throw 'Failed to trace full installer compilation' }
+} finally { Pop-Location }
+$expanded = Get-Content "$scratch/compile.log" -Raw
+if ($expanded -match '(?im)^Plugin command: KillProcess' -or
+    [regex]::Matches($expanded,'(?im)^Plugin command: FindProcessCurrentUser').Count -ne 2) { throw 'Unexpected process commands in compiled installer' }
+$utils = Join-Path $generated.DirectoryName 'utils.nsh'
+$plugin = [regex]::Match($template, '(?m)^!define ADDITIONALPLUGINSPATH "([^"]+)"').Groups[1].Value
+# Keep real plugin, includes, call order and section namespaces. Substitute only
+# disposable file operations; never run the bundled installer or touch shell/registry.
 $source = @'
 Unicode true
-!include "LogicLib.nsh"
-!include "FileFunc.nsh"
+!include LogicLib.nsh
+!include FileFunc.nsh
+!include "@UTILS@"
+!include "@HOOK@"
+!addplugindir "@PLUGIN@"
 !define MAINBINARYNAME "@PARENT@"
-!include "isolated-hooks.nsh"
-Name "openAgent hook regression fixture"
-OutFile "hook-fixture.exe"
+!define PRODUCTNAME "Fixture"
+Name "Installer process regression fixture"
+OutFile "fixture.exe"
 RequestExecutionLevel user
 SilentInstall silent
+SilentUnInstall silent
 Var DeleteAppDataCheckboxState
 Var UpdateMode
-Section
-  ${GetParameters} $R0
-  ${GetOptions} $R0 "/ROOT=" $INSTDIR
-  ${GetOptions} $R0 "/DELETE=" $DeleteAppDataCheckboxState
-  ${GetOptions} $R0 "/UPDATE=" $UpdateMode
-  !ifmacrodef NSIS_HOOK_PREUNINSTALL
-    !insertmacro NSIS_HOOK_PREUNINSTALL
+Section Install
+  ${GetOptions} $CMDLINE "/ROOT=" $INSTDIR
+  !ifmacrodef NSIS_HOOK_PREINSTALL
+    !insertmacro NSIS_HOOK_PREINSTALL
   !endif
-  ; Tauri's CheckIfAppIsRunning kills the main process before POSTUNINSTALL.
-  ; No /T here: the regression is an orphaned child after its parent is gone.
-  nsExec::Exec 'taskkill /F /IM "${MAINBINARYNAME}.exe"'
-  Pop $0
-  ; Simulate Tauri's default AppData deletion. The product hook must suppress it.
+  @CALL@
+  WriteUninstaller "$INSTDIR\fixture-un.exe"
+SectionEnd
+Section Uninstall
+  ${GetOptions} $CMDLINE "/ROOT=" $INSTDIR
+  ${GetOptions} $CMDLINE "/DELETE=" $DeleteAppDataCheckboxState
+  ${GetOptions} $CMDLINE "/UPDATE=" $UpdateMode
+  !insertmacro NSIS_HOOK_PREUNINSTALL
+  @CALL@
+  Delete "$INSTDIR\program-sentinel"
   ${If} $DeleteAppDataCheckboxState = 1
     Delete "$INSTDIR\legacy-preview\sentinel"
   ${EndIf}
   !insertmacro NSIS_HOOK_POSTUNINSTALL
 SectionEnd
 '@
-$source.Replace('@PARENT@', $parentName) | Set-Content (Join-Path $scratch 'fixture.nsi')
+$source.Replace('@UTILS@',$utils).Replace('@HOOK@',$hook).Replace('@PLUGIN@',$plugin).Replace('@PARENT@',$name).Replace('@CALL@',$call) | Set-Content "$scratch/fixture.nsi"
 Push-Location $scratch
 try {
     & $MakeNsis /V2 fixture.nsi
-    if ($LASTEXITCODE -ne 0) { throw 'Failed to compile hook fixture' }
+    if ($LASTEXITCODE -ne 0) { throw 'Failed to compile isolated fixture' }
 } finally { Pop-Location }
-
-function Run-Hook([string]$Root, [int]$Delete, [int]$Update) {
-    Start-Process (Join-Path $scratch 'hook-fixture.exe') -ArgumentList "/ROOT=`"$Root`"", "/DELETE=$Delete", "/UPDATE=$Update" -WindowStyle Hidden -PassThru -Wait
+function Run-Fixture($binary, $root, [string[]]$flags) {
+    $argsList = @('/S', "/ROOT=`"$root`"") + $flags
+    if ($binary -eq 'fixture-un.exe') { $argsList += "_?=$scratch" } # run in-place and wait for the actual result
+    (Start-Process "$scratch/$binary" -ArgumentList $argsList -WindowStyle Hidden -PassThru -Wait).ExitCode
+}
+function New-Root($dir) {
+    $root = Join-Path $scratch $dir
+    New-Item -ItemType Directory "$root/data", "$root/legacy-preview" | Out-Null
+    'keep preview' | Set-Content "$root/legacy-preview/sentinel"
+    'config' | Set-Content "$root/data/config.sqlite"
+    'app' | Set-Content "$root/program-sentinel"
+    $root
 }
 $results = @()
-foreach ($case in @(@(0,0,$false), @(1,0,$true), @(1,1,$false), @(0,1,$false))) {
-    $root = Join-Path $scratch "flags-$($case[0])-$($case[1])"
-    $data = Join-Path $root 'data'
-    New-Item -ItemType Directory -Force (Join-Path $data 'nested') | Out-Null
-    'sentinel' | Set-Content (Join-Path $data 'nested\config.sqlite')
-    New-Item -ItemType Directory -Force (Join-Path $root 'legacy-preview') | Out-Null
-    'keep preview' | Set-Content (Join-Path $root 'legacy-preview\sentinel')
-    $process = Run-Hook $root $case[0] $case[1]
-    $results += [pscustomobject]@{case="delete=$($case[0]),update=$($case[1])";pass=((!(Test-Path $data)) -eq $case[2] -and $process.ExitCode -eq 0 -and (Test-Path (Join-Path $root 'legacy-preview\sentinel')))}
+function Result($case, $pass) { $script:results += [pscustomobject]@{case=$case; pass=[bool]$pass} }
+if ((Run-Fixture 'fixture.exe' $scratch @()) -ne 0 -or !(Test-Path "$scratch/fixture-un.exe")) { throw 'Install without matching process failed' }
+foreach ($flag in '0','1','explicit') {
+    foreach ($update in 0,1) {
+        $root = New-Root "flags-$flag-$update"
+        $flags = if ($flag -eq 'explicit') { @('/DELETE=0','/DELETEAPPDATA') } else { @("/DELETE=$flag") }
+        $rc = Run-Fixture 'fixture-un.exe' $root (@($flags) + "/UPDATE=$update")
+        Result "delete=$flag update=$update" ($rc -eq 0 -and !(Test-Path "$root/program-sentinel") -and ((Test-Path "$root/data/config.sqlite") -eq ($flag -eq '0' -or $update -eq 1)) -and (Test-Path "$root/legacy-preview/sentinel"))
+    }
 }
-
-foreach ($update in @(0,1)) {
-    $root = Join-Path $scratch "explicit-delete-$update"
-    $data = Join-Path $root 'data'
-    New-Item -ItemType Directory -Force $data | Out-Null
-    'sentinel' | Set-Content (Join-Path $data 'config.sqlite')
-    New-Item -ItemType Directory -Force (Join-Path $root 'legacy-preview') | Out-Null
-    'keep preview' | Set-Content (Join-Path $root 'legacy-preview/sentinel')
-    $process = Start-Process (Join-Path $scratch 'hook-fixture.exe') -ArgumentList "/ROOT=`"$root`"", '/DELETE=0', "/UPDATE=$update", '/DELETEAPPDATA' -WindowStyle Hidden -PassThru -Wait
-    $results += [pscustomobject]@{case="explicit delete flag,update=$update";pass=((!(Test-Path $data)) -eq ($update -eq 0) -and $process.ExitCode -eq 0 -and (Test-Path (Join-Path $root 'legacy-preview/sentinel')))}
-}
-
-$treeRoot = Join-Path $scratch 'process-tree'
-$treeData = Join-Path $treeRoot 'data'
-New-Item -ItemType Directory -Force $treeData | Out-Null
-$ready = Join-Path $scratch 'child-ready'
-$parent = Start-Process $parentExe -ArgumentList 'parent', "`"$childExe`"", "`"$(Join-Path $treeData 'config.sqlite')`"", "`"$ready`"" -WindowStyle Hidden -PassThru
-$childPid = $null
+$root = New-Root "installed user's app"
+$ready = "$scratch/preview-ready"
+$preview = Start-Process $exe -ArgumentList 'child', "`"$scratch/preview.sqlite`"", "`"$ready`"" -WindowStyle Hidden -PassThru
 try {
     $deadline = [DateTime]::UtcNow.AddSeconds(10)
     while (!(Test-Path $ready) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 50 }
-    if (!(Test-Path $ready)) { throw 'Lock fixture did not become ready' }
-    $childPid = [int](Get-Content $ready -Raw)
-    $process = Run-Hook $treeRoot 1 0
-    $results += [pscustomobject]@{case='child lock is released before Tauri kills parent';pass=(!(Test-Path $treeData) -and $process.ExitCode -eq 0)}
-} finally {
-    if ($childPid) { Stop-Process -Id $childPid -ErrorAction SilentlyContinue }
-    Stop-Process -Id $parent.Id -ErrorAction SilentlyContinue
-}
-
-$lockedRoot = Join-Path $scratch 'persistent-lock'
-$lockedData = Join-Path $lockedRoot 'data'
-New-Item -ItemType Directory -Force $lockedData | Out-Null
-$lock = [IO.File]::Open((Join-Path $lockedData 'locked.sqlite'), 'Create', 'ReadWrite', 'None')
+    if (!(Test-Path $ready)) { throw 'Preview did not start' }
+    foreach ($binary in 'fixture.exe','fixture-un.exe') {
+        foreach ($update in 0,1) {
+            $rc = Run-Fixture $binary $root @('/DELETE=1',"/UPDATE=$update",'/DELETEAPPDATA')
+            Result "preview only: $binary update=$update" ($rc -ne 0 -and !$preview.HasExited -and !(Test-Path "$root/fixture-un.exe") -and (Test-Path "$root/program-sentinel") -and (Test-Path "$root/data/config.sqlite") -and (Test-Path "$root/legacy-preview/sentinel"))
+        }
+    }
+} finally { if (!$preview.HasExited) { $preview.Kill(); $preview.WaitForExit() } }
+$lock = [IO.File]::Open("$root/data/config.sqlite", 'Open', 'ReadWrite', 'None')
 try {
-    $process = Run-Hook $lockedRoot 1 0
-    $results += [pscustomobject]@{case='persistent lock reports failure';pass=((Test-Path $lockedData) -and $process.ExitCode -ne 0)}
+    $rc = Run-Fixture 'fixture-un.exe' $root @('/DELETE=1','/UPDATE=0')
+    Result 'persistent lock reports failure' ($rc -ne 0 -and (Test-Path "$root/data/config.sqlite") -and !(Test-Path "$root/program-sentinel"))
 } finally { $lock.Dispose() }
-$results | ConvertTo-Json | Set-Content (Join-Path $scratch 'results.json')
+$results | ConvertTo-Json | Set-Content "$scratch/results.json"
 $results | Format-Table
 Write-Output "Fixture output: $scratch"
-if (@($results | Where-Object { !$_.pass }).Count -ne 0) { throw 'Installer hook regression failed' }
+if (@($results | Where-Object { !$_.pass }).Count -ne 0) { throw 'Installer regression failed' }

@@ -22,7 +22,7 @@ const env = await createDomTestEnv({
         fs.calls++;
         if (fs.delay) await fs.delay;
         const entries = fs.listings.get(args.path ?? "") ?? [];
-        return { entries: entries.map((entry) => ({ ...entry })), hasMore: false };
+        return { entries: entries.filter((entry) => args.show_hidden || !entry.hidden).map((entry) => ({ ...entry })), hasMore: false };
       },
     },
   },
@@ -142,6 +142,35 @@ test("a watcher reset reloads every visible listing and lands deletions, additio
   await settle(() => true);
   assertMatchesFilesystem(view.state.result.nodes, fs.listings);
   await view.unmount();
+});
+
+test("a folded directory reloads only on expansion after showHidden changes", async (t) => {
+  fs.listings = new Map([
+    ["", [{ path: "dir", kind: "dir", hidden: false }]],
+    ["dir", [{ path: "dir/.hidden", kind: "file", hidden: true }]],
+  ]);
+  const view = mount({ expandedPaths: ["dir"] });
+  t.after(() => view.unmount());
+  await view.render();
+  await settle(allLoaded(view.state, ["", "dir"]));
+  assert.deepEqual(view.state.result.nodes.dir.children, []);
+  for (const showHidden of [true, false]) {
+    await view.render({ expandedPaths: [] });
+    let release;
+    fs.delay = new Promise((resolve) => { release = resolve; });
+    let oldRequest;
+    await act(() => { oldRequest = view.state.result.loadChildren("dir", { force: true }); });
+    fs.delay = null;
+    fs.calls = 0;
+    await view.render({ showHidden });
+    await settle(() => view.state.result.nodes[""]?.loaded && !view.state.result.nodes[""].loading);
+    assert.equal(fs.calls, 1, "the folded directory isn't fetched eagerly");
+    await act(async () => { await view.state.result.loadChildren("dir"); });
+    await view.render({ expandedPaths: ["dir"] });
+    await act(async () => { release(); await oldRequest; });
+    assert.equal(fs.calls, 2, "expanding fetches exactly once under the new mode");
+    assert.deepEqual(view.state.result.nodes.dir.children, showHidden ? ["dir/.hidden"] : []);
+  }
 });
 
 test("attached roots stay attached through listings and leave with their grant", async () => {

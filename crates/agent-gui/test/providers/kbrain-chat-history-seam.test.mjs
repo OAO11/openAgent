@@ -300,6 +300,60 @@ test("workdir aggregation walks finite pages rather than MAX_SAFE_INTEGER", asyn
   });
 });
 
+for (const scenario of ["read conflict", "read revision mismatch", "invalid projection", "lost receipt", "truncated receipt"]) {
+  test(`edit outcome: ${scenario} does not replay the write`, async () => {
+    installStorage();
+    const history = loadChatHistory([]);
+    let session = makeSession();
+    let posts = 0;
+    let readbacks = 0;
+    const locale = scenario.startsWith("read") || scenario === "lost receipt" ? "en-US" : "zh-CN";
+    localStorage.setItem("liveagent.ui-settings.v1", JSON.stringify({ locale }));
+    const unknown = scenario.endsWith("receipt");
+    await withHttpFixture(async (request, response) => {
+      const url = new URL(request.url, DEFAULT_KBRAIN_URL);
+      if (url.pathname === "/v1/sessions") return sendJson(response, { sessions: [session], total_count: 1 });
+      if (url.pathname.endsWith("/edit") && request.method === "POST") {
+        posts++;
+        const { replacement } = await readBody(request);
+        session = { ...session, revision: "rev-2", messages: [{ ...replacement, id: "u1" }] };
+        if (scenario === "lost receipt") return response.destroy();
+        if (scenario === "truncated receipt") return response.end('{"revision":');
+        return sendJson(response, session);
+      }
+      if (url.pathname.endsWith("/history")) {
+        const window = { session, revision: session.revision, oldest_offset: 0, has_more_before: false, total_message_count: session.messages.length, active_messages: session.messages };
+        if (posts) {
+          readbacks++;
+          assert.equal(url.searchParams.get("expected_revision"), "rev-2");
+          if (scenario === "read conflict") return sendJson(response, { error: "history revision conflict" }, 409);
+          if (scenario === "read revision mismatch") window.revision = "rev-3";
+          if (scenario === "invalid projection") delete window.active_messages;
+        }
+        return sendJson(response, window);
+      }
+      return sendJson(response, session);
+    }, async () => {
+      const id = (await history.listChatHistory(1, 20)).items[0].id;
+      const window = await history.getChatHistoryWindow({ id, maxMessages: 2, includeActiveSegment: true });
+      const ref = history.buildConversationStateFromWindow(window).transcript.items.find(item => item.kind === "user").messageRef;
+      await assert.rejects(history.replaceChatHistoryFromMessage({ id, baseMessageRef: ref, replacementMessage: { role: "user", content: "edited", timestamp: 1 }, expectedRevision: window.revision, maxMessages: 2 }), error => {
+        assert.equal(error.outcome, unknown ? "unknown" : "committed");
+        if (locale === "en-US") {
+          assert.match(error.message, unknown ? /unclear whether the edit was committed/ : /The edit was committed/);
+          assert.match(error.message, /Reload the conversation/);
+        } else {
+          assert.match(error.message, unknown ? /无法确认编辑是否已提交/ : /编辑已提交/);
+          assert.match(error.message, /重新加载/);
+        }
+        return true;
+      });
+      assert.equal(posts, 1);
+      assert.equal(readbacks, unknown ? 0 : 1);
+    });
+  });
+}
+
 test("branch and edit POST conflicts propagate after successful local projection validation", async () => {
   installStorage();
   const invokes = [];

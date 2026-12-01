@@ -651,6 +651,18 @@ fn save_system_with_default_workdir(
     payload: Value,
     default_workdir: &str,
 ) -> Result<(), String> {
+    let tx = conn
+        .transaction()
+        .map_err(|e| format!("开启 {SYSTEM_SETTINGS_TABLE} 事务失败：{e}"))?;
+    write_system_with_default_workdir(&tx, payload, default_workdir)?;
+    tx.commit().map_err(|e| format!("提交 {SYSTEM_SETTINGS_TABLE} 事务失败：{e}"))
+}
+
+fn write_system_with_default_workdir(
+    tx: &Connection,
+    payload: Value,
+    default_workdir: &str,
+) -> Result<(), String> {
     let system = match system_value_with_defaults(
         Some(Value::Object(expect_object(
             payload,
@@ -662,9 +674,6 @@ fn save_system_with_default_workdir(
         _ => unreachable!(),
     };
     let updated_at = now_ms();
-    let tx = conn
-        .transaction()
-        .map_err(|e| format!("开启 {SYSTEM_SETTINGS_TABLE} 事务失败：{e}"))?;
     tx.execute(SYSTEM_SETTINGS_DELETE_SQL, [])
         .map_err(|e| format!("清空 {SYSTEM_SETTINGS_TABLE} 失败：{e}"))?;
 
@@ -706,8 +715,6 @@ fn save_system_with_default_workdir(
         .map_err(|e| format!("写入 {SYSTEM_SETTINGS_TABLE}.{key} 失败：{e}"))?;
     }
 
-    tx.commit()
-        .map_err(|e| format!("提交 {SYSTEM_SETTINGS_TABLE} 事务失败：{e}"))?;
     Ok(())
 }
 

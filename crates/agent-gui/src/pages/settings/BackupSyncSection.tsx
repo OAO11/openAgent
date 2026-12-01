@@ -42,6 +42,7 @@ import {
   exportBackup,
   peekBackupImport,
 } from "../../lib/backup";
+import { adoptRestoredSystem } from "../../lib/backup/restoredSystem";
 import type { SettingsSectionProps } from "./types";
 
 type Status = { kind: "ok" | "error"; text: string } | null;
@@ -247,8 +248,10 @@ export function BackupSyncSection(props: SettingsSectionProps) {
       });
       if (!confirmed) return;
 
-      const outcome = await applyBackupImport(preview.path);
-      await syncStateAfterRestore();
+      const outcome = await applyBackupImport(preview);
+      const patch = outcome.systemOnlyPatch;
+      if (patch) props.setSettings((previous) => adoptRestoredSystem(previous, patch));
+      else await syncStateAfterRestore();
       setStatus({
         kind: "ok",
         text: `${t("settings.backupImportDone")}${summarizeDomains(outcome.applied, t)}`,
@@ -263,7 +266,7 @@ export function BackupSyncSection(props: SettingsSectionProps) {
     } finally {
       setBusy(null);
     }
-  }, [confirm, syncStateAfterRestore, t]);
+  }, [confirm, props.setSettings, syncStateAfterRestore, t]);
 
   return (
     <div className="space-y-6">

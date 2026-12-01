@@ -37,7 +37,6 @@ import {
   sortFileTreeEntries,
   takeFileTreeInvalidation,
   toFileTreeErrorMessage,
-  touchFileTreeBucket,
   updateFileTreeNodes,
 } from "./model";
 
@@ -75,6 +74,8 @@ type PendingListing = FileTreeListing & {
 // updater) so duplicate requests are rejected synchronously even when React
 // batches or replays state updaters.
 type ProjectRequestTracker = {
+  // Listings (including folded directories) belong to one visibility mode.
+  showHidden: boolean;
   loading: Set<string>;
   epochByPath: Map<string, number>;
 };
@@ -214,8 +215,6 @@ export function useFileTreeData(options: UseFileTreeDataOptions): UseFileTreeDat
     queryRef.current = query;
   }, [query]);
 
-  const showHiddenRef = useRef(showHidden);
-
   const activeRef = useRef(active);
 
   // All bucket mutations go through here: pure computation first, then a
@@ -255,32 +254,34 @@ export function useFileTreeData(options: UseFileTreeDataOptions): UseFileTreeDat
     [withExternalRoots],
   );
 
-  const trackerFor = useCallback((key: string): ProjectRequestTracker => {
-    let tracker = trackersRef.current.get(key);
-    if (!tracker) {
-      tracker = { loading: new Set(), epochByPath: new Map() };
-      trackersRef.current.set(key, tracker);
-    }
-    return tracker;
-  }, []);
-
-  // Keep the current project bucket most-recently-used and drop request
-  // trackers for buckets the LRU evicted.
+  // Replace this project's whole listing generation on a visibility change.
+  // Folded subtrees reload lazily, and clearing the old epochs also rejects
+  // requests that are still in flight or queued for the next batch.
   useEffect(() => {
     if (!projectPathKey) return;
+    const previous = trackersRef.current.get(projectPathKey);
+    const reset = previous !== undefined && previous.showHidden !== showHidden;
+    if (!previous || reset) {
+      previous?.epochByPath.clear();
+      trackersRef.current.set(projectPathKey, {
+        showHidden,
+        loading: new Set(),
+        epochByPath: new Map(),
+      });
+    }
     commitBuckets(
-      updateFileTreeNodes(
-        touchFileTreeBucket(bucketsRef.current, projectPathKey, cwd),
-        projectPathKey,
-        cwd,
-        withExternalRoots,
+      updateFileTreeNodes(bucketsRef.current, projectPathKey, cwd, (current) =>
+        withExternalRoots(reset ? { [ROOT_PATH]: createRootNode(cwd) } : current),
       ),
     );
     const keep = new Set(bucketsRef.current.order);
-    for (const key of [...trackersRef.current.keys()]) {
-      if (!keep.has(key)) trackersRef.current.delete(key);
+    for (const [key, tracker] of trackersRef.current) {
+      if (!keep.has(key)) {
+        tracker.epochByPath.clear();
+        trackersRef.current.delete(key);
+      }
     }
-  }, [commitBuckets, cwd, projectPathKey, withExternalRoots]);
+  }, [commitBuckets, cwd, projectPathKey, showHidden, withExternalRoots]);
 
   // Listings that arrive close together (a refresh of every expanded folder)
   // are applied in one update: one copy of the node map and one render
@@ -342,7 +343,8 @@ export function useFileTreeData(options: UseFileTreeDataOptions): UseFileTreeDat
       const target = resolveTreePath(path);
       if (!key || !target?.workdir.trim()) return;
       const { workdir } = target;
-      const tracker = trackerFor(key);
+      const tracker = trackersRef.current.get(key);
+      if (!tracker || tracker.showHidden !== showHidden) return;
       const currentNodes = currentNodesForProject(key, cwd);
       const node = currentNodes[path] ?? (path === ROOT_PATH ? createRootNode(workdir) : undefined);
       if (!node || node.kind !== "dir") return;
@@ -369,7 +371,7 @@ export function useFileTreeData(options: UseFileTreeDataOptions): UseFileTreeDat
           depth: 1,
           offset: 0,
           max_results: FILE_TREE_LIST_MAX_RESULTS,
-          show_hidden: showHiddenRef.current,
+          show_hidden: showHidden,
         });
         // Out-of-order protection: a response only lands if it belongs to the
         // newest request issued for this path.
@@ -416,7 +418,7 @@ export function useFileTreeData(options: UseFileTreeDataOptions): UseFileTreeDat
       queueListing,
       resolveTreePath,
       t,
-      trackerFor,
+      showHidden,
       updateNodes,
     ],
   );
@@ -462,12 +464,6 @@ export function useFileTreeData(options: UseFileTreeDataOptions): UseFileTreeDat
     },
     [bumpSearchRefresh, currentNodesForProject, cwd, loadChildren, projectPathKey],
   );
-
-  useEffect(() => {
-    if (showHiddenRef.current === showHidden) return;
-    showHiddenRef.current = showHidden;
-    refreshVisible();
-  }, [refreshVisible, showHidden]);
 
   // ---------------------------------------------------------------------
   // Workspace-activity invalidation (replaces the old 3s full polling)
@@ -548,7 +544,7 @@ export function useFileTreeData(options: UseFileTreeDataOptions): UseFileTreeDat
         workdir: cwd,
         query,
         max_results: FILE_TREE_SEARCH_MAX_RESULTS,
-        show_hidden: showHiddenRef.current,
+        show_hidden: showHidden,
       })
         .then((response) => {
           if (cancelled) return;
@@ -568,7 +564,7 @@ export function useFileTreeData(options: UseFileTreeDataOptions): UseFileTreeDat
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [active, cwd, initialized, query, searchRefreshKey, t]);
+  }, [active, cwd, initialized, query, searchRefreshKey, showHidden, t]);
 
   // ---------------------------------------------------------------------
   // Mutations (errors are re-thrown with user-facing messages)

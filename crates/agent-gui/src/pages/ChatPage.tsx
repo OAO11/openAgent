@@ -819,7 +819,8 @@ function ChatPageContent(props: ChatPageProps) {
   const {
     terminalSessions,
     setTerminalSessions,
-    terminalSessionsLoaded,
+    terminalListStatus,
+    retryTerminalList,
     handleRightDockSessionsChange,
     verifyTerminalSessionAlive,
   } = useProjectTerminals({
@@ -4225,7 +4226,8 @@ function ChatPageContent(props: ChatPageProps) {
                 isCompact={paneContext.isCompact}
                 theme={effectiveTheme}
                 sessions={terminalSessions}
-                sessionsLoaded={terminalSessionsLoaded}
+                listStatus={terminalListStatus}
+                onRetryList={retryTerminalList}
                 onSessionGhost={verifyTerminalSessionAlive}
                 closeRequest={
                   terminalPaneClose.pendingClose?.paneId === pane.paneId
@@ -4840,7 +4842,7 @@ function ChatPageContent(props: ChatPageProps) {
               workspaceProjectRootClient={desktopWorkspaceProjectRootClient}
               workspaceRootRevision={workspaceRootRevision}
               sessions={terminalSessions}
-              sessionsLoaded={terminalSessionsLoaded}
+              sessionsLoaded={terminalListStatus === "ready"}
               leasedSessionIds={leasedDockSessionIds}
               leasedTools={leasedDockTools}
               theme={effectiveTheme}

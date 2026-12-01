@@ -29,14 +29,21 @@ type UseProjectTerminalsParams = {
 export function useProjectTerminals(params: UseProjectTerminalsParams) {
   const { terminalProjectPathKey, requestConfirmDialog, t, setErrorMessage } = params;
   const [terminalSessions, setTerminalSessions] = useState<TerminalSession[]>([]);
-  const [terminalSessionsLoaded, setTerminalSessionsLoaded] = useState(false);
+  const [listState, setListState] = useState<{
+    key: string;
+    status: "loading" | "ready" | "failed";
+  }>({ key: terminalProjectPathKey, status: "loading" });
+  const [listAttempt, setListAttempt] = useState(0);
+  const retryTerminalList = useCallback(() => setListAttempt((value) => value + 1), []);
+  const listStatus = listState.key === terminalProjectPathKey ? listState.status : "loading";
 
   const handleRightDockSessionsChange = useCallback((sessions: TerminalSession[]) => {
     setTerminalSessions(sortTerminalSessions(sessions));
   }, []);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Retry explicitly starts another list request.
   useEffect(() => {
-    setTerminalSessionsLoaded(false);
+    setListState({ key: terminalProjectPathKey, status: "loading" });
     if (isKBrainBrowserHost() || !terminalProjectPathKey) {
       setTerminalSessions([]);
       return;
@@ -47,22 +54,16 @@ export function useProjectTerminals(params: UseProjectTerminalsParams) {
       .then((sessions) => {
         if (!cancelled) {
           setTerminalSessions(sortTerminalSessions(sessions));
+          setListState({ key: terminalProjectPathKey, status: "ready" });
         }
       })
       .catch(() => {
-        if (!cancelled) {
-          setTerminalSessions([]);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setTerminalSessionsLoaded(true);
-        }
+        if (!cancelled) setListState({ key: terminalProjectPathKey, status: "failed" });
       });
     return () => {
       cancelled = true;
     };
-  }, [terminalProjectPathKey]);
+  }, [terminalProjectPathKey, listAttempt]);
 
   useEffect(() => {
     if (isKBrainBrowserHost() || !terminalProjectPathKey) return;
@@ -169,7 +170,8 @@ export function useProjectTerminals(params: UseProjectTerminalsParams) {
   return {
     terminalSessions,
     setTerminalSessions,
-    terminalSessionsLoaded,
+    terminalListStatus: listStatus,
+    retryTerminalList,
     handleRightDockSessionsChange,
     verifyTerminalSessionAlive,
   };

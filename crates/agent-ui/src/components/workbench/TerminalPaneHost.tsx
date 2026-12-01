@@ -37,7 +37,8 @@ export type TerminalPaneHostProps = {
   autoLaunch: TerminalPaneAutoLaunchRegistry;
   /** 全窗口会话列表(未按项目过滤):Pane 可承载任意项目的终端。 */
   sessions: readonly TerminalSession[];
-  sessionsLoaded: boolean;
+  listStatus: "loading" | "failed" | "ready";
+  onRetryList: () => void;
   /**
    * 视口报错时上抛 sessionId,由页面按后端权威列表校验:会话确认消失
    * (幽灵记录)则整表刷新,本 Pane 随之进入 session-closed 停驻态,
@@ -83,10 +84,12 @@ export function TerminalPaneHost(props: TerminalPaneHostProps) {
     lease,
     autoLaunch,
     sessions,
-    sessionsLoaded,
+    listStatus,
+    onRetryList,
     onSessionGhost,
     closeRequest,
   } = props;
+  const sessionsLoaded = listStatus === "ready";
   const { t } = useLocale();
 
   const boundSessionId = useSyncExternalStore(bindings.subscribe, () =>
@@ -211,10 +214,13 @@ export function TerminalPaneHost(props: TerminalPaneHostProps) {
     t,
   ]);
 
+  const [leaseAttempt, setLeaseAttempt] = useState(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: An explicit lease retry re-acquires the same session.
   useEffect(() => {
     if (!sessionId) return;
     try {
       const release = lease.acquire(sessionId, paneId);
+      setErrorState((current) => (current?.kind === "lease" ? null : current));
       setLeasedSessionId(sessionId);
       return () => {
         release();
@@ -228,7 +234,7 @@ export function TerminalPaneHost(props: TerminalPaneHostProps) {
       });
       return;
     }
-  }, [lease, paneId, sessionId]);
+  }, [lease, paneId, sessionId, leaseAttempt]);
 
   const handleViewportError = useCallback(
     (errorSessionId: string, message: string | null) => {
@@ -288,8 +294,10 @@ export function TerminalPaneHost(props: TerminalPaneHostProps) {
 
   const restartFromLaunchSpec = useCallback(() => {
     const staleSessionId = bindings.get(surface.surfaceId);
-    if (staleSessionId) {
-      // 退出的会话重启时顺手回收注册表条目;失败不阻塞重建。
+    if (staleSessionId !== boundSessionId || session?.running) return;
+    if (staleSessionId && !sessionsLoaded) return;
+    if (session && staleSessionId === session.id && !session.running) {
+      // Only reclaim a known exited session, never a missing or live binding.
       void client.close(staleSessionId).catch(() => {});
     }
     autoLaunch.authorize(surface.surfaceId);
@@ -298,7 +306,7 @@ export function TerminalPaneHost(props: TerminalPaneHostProps) {
     setCreatedSession(null);
     setViewportError(null);
     setErrorState(null);
-  }, [autoLaunch, bindings, client, surface.surfaceId]);
+  }, [autoLaunch, bindings, boundSessionId, client, session, sessionsLoaded, surface.surfaceId]);
 
   const errorMessageFor = (state: TerminalPaneErrorState): string => {
     switch (state.kind) {
@@ -318,10 +326,18 @@ export function TerminalPaneHost(props: TerminalPaneHostProps) {
   let phase: TerminalPaneSurfacePhase;
   let renderSession: TerminalSession | null = null;
   let errorMessage: string | null = null;
-  let onRetry: (() => void) | undefined = restartFromLaunchSpec;
-  if (errorState) {
+  let onRetry: (() => void) | undefined;
+  if (boundSessionId && !session?.running && listStatus === "failed") {
+    phase = "error";
+    if (leased) renderSession = session;
+    errorMessage = t("workbench.terminalListFailed");
+    onRetry = onRetryList;
+  } else if (errorState) {
     phase = "error";
     errorMessage = errorMessageFor(errorState);
+    onRetry = errorState.kind === "lease"
+      ? () => { setErrorState(null); setLeaseAttempt((attempt) => attempt + 1); }
+      : restartFromLaunchSpec;
   } else if (leased && session) {
     renderSession = session;
     if (viewportError) {
@@ -331,9 +347,11 @@ export function TerminalPaneHost(props: TerminalPaneHostProps) {
       onRetry = () => setViewportError(null);
     } else {
       phase = session.running ? "ready" : "exited";
+      if (!session.running) onRetry = restartFromLaunchSpec;
     }
   } else if (!launchAuthorized && !boundSessionId) {
     phase = "dormant";
+    onRetry = restartFromLaunchSpec;
   } else {
     phase = "connecting";
     onRetry = undefined;

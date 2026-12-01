@@ -320,26 +320,29 @@ export function FloorNavRail(props: {
 
   const [railEl, setRailEl] = useState<HTMLDivElement | null>(null);
   const railHeight = Math.min(floors.length, markerBudget) * MARKER_SLOT_PX + 16;
+  const getItemKey = useCallback((index: number) => floors[index].rowKey, [floors]);
+  const floorIndexByKey = useMemo(
+    () => new Map(floors.map((floor, index) => [floor.rowKey, index])),
+    [floors],
+  );
   const virtualizer = useVirtualizer({
     count: floors.length,
     getScrollElement: () => railEl,
     estimateSize: () => MARKER_SLOT_PX,
-    getItemKey: (index) => floors[index].rowKey,
+    getItemKey,
     overscan: 4,
     paddingStart: 8,
     paddingEnd: 8,
     initialRect: { width: 40, height: railHeight },
   });
-  const activeIndex = useMemo(
-    () => floors.findIndex((floor) => floor.rowKey === activeRowKey),
-    [floors, activeRowKey],
-  );
+  const activeIndex = activeRowKey == null ? -1 : (floorIndexByKey.get(activeRowKey) ?? -1);
   // Reattach on conversation/element changes even if the active index is equal.
   // biome-ignore lint/correctness/useExhaustiveDependencies: conversation identity resets the rail.
   useLayoutEffect(() => {
     if (railEl && activeIndex >= 0) virtualizer.scrollToIndex(activeIndex, { align: "auto" });
   }, [activeIndex, conversationId, virtualizer, railEl]);
-  const hoveredMarkerIndex = floors.findIndex((floor) => floor.rowKey === hoveredMarkerKey);
+  const hoveredMarkerIndex =
+    hoveredMarkerKey == null ? -1 : (floorIndexByKey.get(hoveredMarkerKey) ?? -1);
   const handleMarkerHover = useCallback((rowKey: string, open: boolean) => {
     setHoveredMarkerKey((current) => (open ? rowKey : current === rowKey ? null : current));
   }, []);

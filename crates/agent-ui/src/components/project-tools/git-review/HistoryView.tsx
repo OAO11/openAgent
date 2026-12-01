@@ -652,12 +652,8 @@ export function GitReviewHistoryView(props: {
     historyLoadMoreError,
     historyLoadingMore,
   ]);
-  const historyVirtualizer = useVirtualizer({
-    count: historyRows.length,
-    getScrollElement: () => historyListRef.current,
-    estimateSize: () => 22,
-    overscan: 8,
-    getItemKey: (index) => {
+  const getItemKey = useCallback(
+    (index: number) => {
       const row = historyRows[index];
       if (!row) return index;
       if (row.type === "marker") return `marker:${row.kind}:${row.graphIndex}`;
@@ -665,6 +661,14 @@ export function GitReviewHistoryView(props: {
       if (row.type === "loadMore") return "load-more";
       return `file:${row.commit.sha}:${row.file.status}:${row.file.oldPath ?? ""}:${row.file.path}`;
     },
+    [historyRows],
+  );
+  const historyVirtualizer = useVirtualizer({
+    count: historyRows.length,
+    getScrollElement: () => historyListRef.current,
+    estimateSize: () => 22,
+    overscan: 8,
+    getItemKey,
   });
   const currentHistoryItemIndex = useMemo(() => {
     const selectedIndex = selectedCommitSha
