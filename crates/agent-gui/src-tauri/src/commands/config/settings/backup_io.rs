@@ -1,6 +1,20 @@
 use sha2::{Digest as _, Sha256};
 
-fn backup_digest(raw: &str) -> String { format!("{:x}", Sha256::digest(raw.as_bytes())) }
+fn backup_digest(raw: &str) -> String {
+    Sha256::digest(raw.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+#[test]
+fn backup_digest_matches_sha256_of_exact_file_contents() {
+    assert_eq!(
+        backup_digest("abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    assert_ne!(backup_digest("abc"), backup_digest("abc\n"));
+}
 
 #[tauri::command]
 pub async fn settings_backup_export(state: tauri::State<'_, Arc<KBrainBackendState>>) -> Result<Option<String>, String> {
