@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { verifyBundle, verifyPreparedBinaries, verifyTauriConfiguration } from "./verify-kbrain-packaging.mjs";
 import { root } from "./prepare-kbrain.mjs";
 
-const target = "aarch64-apple-darwin";
+const target = "x86_64-pc-windows-msvc";
 const lock = join(root, "scripts/release/kbrain.lock.json");
 const { sourceRevision: revision, releaseTag, patches } = JSON.parse(await readFile(lock, "utf8"));
 
@@ -50,20 +50,20 @@ test("release delegates K-brain to locked preparation and verifies the signed ar
   assert.match(ci, /scripts\/release\/verify-kbrain-packaging\.test\.mjs/);
 });
 
-test("prepared backend and computer helper receipts use the locked target and checksums", { skip: process.platform === "win32" && "Unix executable bits are not observable on Windows" }, async () => {
+test("prepared backend and computer helper receipts use the locked target and checksums", async () => {
   const directory = await mkdtemp(join(tmpdir(), "liveagent-kbrain-package-"));
   try {
     const backend = Buffer.from("backend fixture");
     const computer = Buffer.from("computer fixture");
-    const backendName = `k-brain-${target}`;
-    const computerName = `k-brain-computer-${target}`;
+    const backendName = `k-brain-${target}.exe`;
+    const computerName = `k-brain-computer-${target}.exe`;
     await executable(join(directory, backendName), backend);
     await executable(join(directory, computerName), computer);
     await writeFile(join(directory, `${backendName}.json`), JSON.stringify({
       sourceRevision: revision, releaseTag, patches,
       protocol: "kbrain.agent.v1",
       target,
-      assets: { backend: "k-brain-darwin-arm64", computer: "k-brain-computer-darwin-arm64" },
+      assets: { backend: "k-brain-windows-x64.exe", computer: "k-brain-computer-windows-x64.exe" },
       sha256: { backend: sha256(backend), computer: sha256(computer) },
     }));
     const result = await verifyPreparedBinaries({ binaryDir: directory, target, lock });
@@ -73,27 +73,8 @@ test("prepared backend and computer helper receipts use the locked target and ch
   }
 });
 
-test("verifies the real macOS Tauri app layout with executable files and receipt hashes", { skip: process.platform === "win32" && "Unix executable bits are not observable on Windows" }, async () => {
-  const directory = await mkdtemp(join(tmpdir(), "liveagent-kbrain-app-"));
-  try {
-    const bundle = join(directory, "LiveAgent.app", "Contents", "MacOS");
-    await mkdir(bundle, { recursive: true });
-    const backend = Buffer.from("bundled backend");
-    const computer = Buffer.from("bundled computer");
-    await executable(join(bundle, "k-brain"), backend);
-    await executable(join(bundle, "k-brain-computer"), computer);
-    const result = await verifyBundle(directory, target, lock, { hashes: { backend: sha256(backend), computer: sha256(computer) } });
-    assert.equal(result.backend, join(bundle, "k-brain"));
-    assert.equal(result.computer, join(bundle, "k-brain-computer"));
-    await chmod(join(bundle, "k-brain-computer"), 0o644);
-    await assert.rejects(() => verifyBundle(directory, target, lock, { hashes: { backend: sha256(backend), computer: sha256(computer) } }), /must be executable/);
-    await chmod(join(bundle, "k-brain-computer"), 0o755);
-    await writeFile(join(bundle, "k-brain"), "tampered backend");
-    await chmod(join(bundle, "k-brain"), 0o755);
-    await assert.rejects(() => verifyBundle(directory, target, lock, { hashes: { backend: sha256(backend), computer: sha256(computer) } }), /SHA-256/);
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
+test("packaging rejects a non-x64 target before reading sidecars", async () => {
+  await assert.rejects(verifyBundle(".", "aarch64-pc-windows-msvc", lock), /Unsupported K-brain target/);
 });
 
 test("verifies the Windows portable layout and rejects duplicate backend files", async () => {
@@ -110,6 +91,7 @@ test("verifies the Windows portable layout and rejects duplicate backend files",
     await executable(join(bundle, "k-brain-computer.exe"), computer);
     const result = await verifyBundle(directory, "x86_64-pc-windows-msvc", windowsLock, { hashes: { backend: sha256(backend), computer: sha256(computer) } });
     assert.equal(result.backend, join(bundle, "k-brain.exe"));
+    await assert.rejects(() => verifyBundle(directory, target, windowsLock, { hashes: { backend: sha256(computer), computer: sha256(computer) } }), /SHA-256/);
     await executable(join(directory, "duplicate", "k-brain.exe"), backend);
     await assert.rejects(() => verifyBundle(directory, "x86_64-pc-windows-msvc", windowsLock, { hashes: { backend: sha256(backend), computer: sha256(computer) } }), /exactly one backend and one computer/);
   } finally {

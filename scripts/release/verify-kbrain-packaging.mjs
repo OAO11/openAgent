@@ -20,7 +20,7 @@ export async function verifyTauriConfiguration(configDir = defaultConfigDir) {
   if (!base.build?.beforeDevCommand?.includes("prepare:kbrain") || !base.build?.beforeBuildCommand?.includes("prepare:kbrain")) {
     throw new Error("Tauri dev/build hooks must prepare K-brain binaries");
   }
-  for (const name of ["tauri.macos.release.conf.json", "tauri.windows.release.conf.json", "tauri.linux.release.conf.json"]) {
+  for (const name of ["tauri.windows.conf.json", "tauri.windows.release.conf.json"]) {
     const release = await readJson(join(configDir, name));
     if (!release.bundle) throw new Error(`${name} does not merge a bundle configuration`);
     for (const binary of externalBin) {
@@ -36,8 +36,8 @@ export async function verifyPreparedBinaries({ binaryDir, target, lock = default
   const manifest = await readLock(lock);
   const platform = platformFor(manifest, target);
   const directory = resolve(binaryDir);
-  const backendName = `k-brain-${target}${platform.goos === "windows" ? ".exe" : ""}`;
-  const computerName = `k-brain-computer-${target}${platform.goos === "windows" ? ".exe" : ""}`;
+  const backendName = `k-brain-${target}.exe`;
+  const computerName = `k-brain-computer-${target}.exe`;
   const receipt = await readJson(join(directory, `${backendName}.json`));
   if (receipt.sourceRevision !== manifest.sourceRevision || receipt.releaseTag !== manifest.releaseTag || receipt.protocol !== manifest.protocol || receipt.target !== target || JSON.stringify(receipt.patches ?? []) !== JSON.stringify(manifest.patches ?? [])) {
     throw new Error("Prepared K-brain receipt does not match the lock");
@@ -48,7 +48,7 @@ export async function verifyPreparedBinaries({ binaryDir, target, lock = default
   const backendPath = join(directory, backendName);
   const computerPath = join(directory, computerName);
   const [backend, computer, backendStat, computerStat] = await Promise.all([readFile(backendPath), readFile(computerPath), stat(backendPath), stat(computerPath)]);
-  if (!isExecutable(backendPath, backendStat, platform) || !isExecutable(computerPath, computerStat, platform)) {
+  if (!backendStat.isFile() || !computerStat.isFile()) {
     throw new Error(`Prepared K-brain backend and computer helper must be executable for ${target}`);
   }
   const hashes = { backend: createHash("sha256").update(backend).digest("hex"), computer: createHash("sha256").update(computer).digest("hex") };
@@ -76,23 +76,11 @@ async function collectFiles(directory, names, found = []) {
   return found;
 }
 
-function expectedBundleNames(platform, layout) {
-  const extension = platform.goos === "windows" ? ".exe" : "";
-  if (layout === "portable" && platform.goos !== "windows") throw new Error("Portable K-brain layout is Windows-only");
-  return layout === "portable"
-    ? { backend: `k-brain${extension}`, computer: `k-brain-computer${extension}` }
-    : { backend: `k-brain${extension}`, computer: `k-brain-computer${extension}` };
-}
-
-function isExecutable(path, fileStat, platform) {
-  if (platform.goos === "windows" && path.toLowerCase().endsWith(".exe")) return true;
-  return (fileStat.mode & 0o111) !== 0;
-}
-
 export async function verifyBundle(bundleDir, target, lock = defaultLock, receipt = undefined, options = {}) {
   const manifest = await readLock(lock);
-  const platform = platformFor(manifest, target);
-  const names = expectedBundleNames(platform, options.layout || (platform.goos === "windows" ? "portable" : "app"));
+  platformFor(manifest, target);
+  if (options.layout && options.layout !== "portable") throw new Error(`Unsupported Windows bundle layout: ${options.layout}`);
+  const names = { backend: "k-brain.exe", computer: "k-brain-computer.exe" };
   const paths = await collectFiles(resolve(bundleDir), Object.values(names));
   const backendPaths = paths.filter((path) => path.endsWith(`/${names.backend}`) || path.endsWith(`\\${names.backend}`));
   const computerPaths = paths.filter((path) => path.endsWith(`/${names.computer}`) || path.endsWith(`\\${names.computer}`));
@@ -103,7 +91,7 @@ export async function verifyBundle(bundleDir, target, lock = defaultLock, receip
   const computerPath = computerPaths[0];
   const backendStat = await stat(backendPath);
   const computerStat = await stat(computerPath);
-  if (!isExecutable(backendPath, backendStat, platform) || !isExecutable(computerPath, computerStat, platform)) {
+  if (!backendStat.isFile() || !computerStat.isFile()) {
     throw new Error(`Bundle K-brain backend and computer helper must be executable for ${target}`);
   }
   const [backend, computer] = await Promise.all([readFile(backendPath), readFile(computerPath)]);

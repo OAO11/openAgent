@@ -9,13 +9,12 @@ for (const config of [
   "tauri.conf.json",
   "tauri.windows.conf.json",
   "tauri.windows.release.conf.json",
-  "tauri.macos.conf.json",
 ]) {
   test(`${config} starts openAgent at 1385 by 933`, async () => {
     const data = JSON.parse(await readFile(new URL(`../../src-tauri/${config}`, import.meta.url), "utf8"));
     assert.ok(data.app.windows.length > 0);
     for (const window of data.app.windows) {
-      if (config !== "tauri.macos.conf.json") assert.equal(window.title, "openAgent");
+      assert.equal(window.title, "openAgent");
       assert.equal(window.width, 1385);
       assert.equal(window.height, 933);
       assert.ok(window.minWidth <= window.width);

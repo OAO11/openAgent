@@ -2,10 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-// 回归护栏:#355 — 终端选中内容后,Ctrl+Shift+C（Linux/Windows）和
-// Cmd+C（macOS）必须把 selection 写入剪贴板(xterm 的键盘映射不处理这
-// 两组组合键,默认什么都不发生)。同理 Cmd+V / Ctrl+Shift+V 走剪贴板读取,
-// 且命中分支必须 preventDefault,否则浏览器原生 paste 事件会导致粘贴两遍。
+// The terminal owns plain Ctrl+C; use Ctrl+Shift+C/V for clipboard operations.
 
 const source = readFileSync(
   new URL("../../../agent-ui/src/components/project-tools/XTermViewport.tsx", import.meta.url),
@@ -24,9 +21,8 @@ test("XTermViewport wires attachCustomKeyEventHandler for copy/paste", () => {
   );
 });
 
-test("Ctrl+Shift+C and Cmd+C both route selection to the clipboard", () => {
+test("Ctrl+Shift+C routes selection to the clipboard", () => {
   // 必须出现 term.getSelection() + writeTextToClipboard 的组合,
-  // 同时识别 ctrl+shift 和 meta（macOS 的 Cmd）两种修饰键组合。
   assert.match(
     source,
     /term\.getSelection\(\)/,
@@ -35,21 +31,21 @@ test("Ctrl+Shift+C and Cmd+C both route selection to the clipboard", () => {
   assert.match(
     source,
     /writeTextToClipboard\(selection\)/,
-    "Ctrl+Shift+C / Cmd+C 命中后必须把 selection 写入剪贴板",
+    "Ctrl+Shift+C 命中后必须把 selection 写入剪贴板",
   );
   assert.match(
     source,
     /event\.ctrlKey\s*&&\s*event\.shiftKey/,
-    "Ctrl+Shift 修饰键分支必须存在,否则 Linux/Windows 用户无路可走",
+    "Ctrl+Shift 修饰键分支必须存在,否则 Windows 用户无路可走",
   );
   assert.match(
     source,
-    /event\.metaKey/,
-    "Cmd 修饰键分支必须存在,否则 macOS 用户无路可走",
+    /!event\.metaKey/,
+    "Windows 键不作为复制粘贴修饰键",
   );
 });
 
-test("Ctrl+Shift+V and Cmd+V both read from the clipboard", () => {
+test("Ctrl+Shift+V reads from the clipboard", () => {
   assert.match(
     source,
     /clipboard\.readText/,
@@ -64,7 +60,7 @@ test("Ctrl+Shift+V and Cmd+V both read from the clipboard", () => {
 
 test("intercepted shortcuts call preventDefault to suppress native copy/paste", () => {
   // attachCustomKeyEventHandler 返回 false 只跳过 xterm 自身处理,不会取消
-  // 浏览器默认行为:Chromium 的 Ctrl+Shift+V 与 macOS 的 Cmd+V 会另行派发
+  // 浏览器默认行为:Chromium 的 Ctrl+Shift+V 会另行派发
   // 原生 paste 事件(xterm 在 textarea 上有原生监听),不 preventDefault
   // 同一次按键会粘贴两遍。
   assert.match(

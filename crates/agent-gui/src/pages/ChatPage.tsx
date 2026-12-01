@@ -49,7 +49,6 @@ import { formatCheckpointRewoundNotification } from "@liveagent/ui/lib/chat/chec
 import {
   type CommandPaletteAction,
   type CommandPaletteFileSourceProvider,
-  isMacLikePlatform,
 } from "@liveagent/ui/lib/chat/commandPalette";
 import {
   buildCommandPaletteActions,
@@ -161,7 +160,6 @@ import { createTauriTrajectoryHost } from "../agent-ui-adapters/trajectory";
 import { WorkspaceCloneTaskOverlayAdapter } from "../agent-ui-adapters/workspaceCloneTasks";
 import { desktopWorkspaceProjectRootClient } from "../agent-ui-adapters/workspaceProjectRoots";
 import { PaneLoadingSkeleton } from "../components/app/PaneLoadingSkeleton";
-import { isMacOsTauri, MacOsTitleBarToggle } from "../components/MacOsTitleBarSpacer";
 import { WindowsTitleBar } from "../components/WindowsTitleBar";
 import { createTauriEmbeddedBrowserClient } from "../lib/browser/tauriEmbeddedBrowserClient";
 import type { CompactionStatus } from "../lib/chat/compaction/types";
@@ -1066,6 +1064,7 @@ function ChatPageContent(props: ChatPageProps) {
     editQueuedTurn,
     removeQueuedTurn,
   } = useChatTurnQueue({
+    cancelCompaction: cancelManualCompaction,
     settings,
     currentConversationId,
     queueStore: conversationRuntimeRegistry.queue,
@@ -1687,6 +1686,12 @@ function ChatPageContent(props: ChatPageProps) {
   stopSendingActionRef.current = stopSending;
 
   const handleManualCompact = useManualCompaction({
+    onRunning: (id, running) => updateConversationRuntimeEntry(id, (entry) => ({
+      ...entry,
+      compactionStatus: running
+        ? { phase: "running", trigger: "manual", startedAt: Date.now(), sourceSegmentIndex: entry.state.activeSegmentIndex }
+        : { phase: "idle" },
+    })),
     onCompleted: async (conversationId) => {
       await hydrateConversationActionRef.current(conversationId);
     },
@@ -2031,7 +2036,6 @@ function ChatPageContent(props: ChatPageProps) {
     // abort + force 清理）。未停到任何东西且会话未运行时必须消费掉 stop
     // intent，否则该会话下一次 send 会被静默吞掉（同 gateway:chat-cancel 守卫）。
     const stopConversationRun = (conversationId: string) => {
-      cancelManualCompaction(conversationId);
       const params = appActionParamsRef.current;
       const stopped = params.stopConversation(conversationId);
       if (!stopped && !params.isConversationRunning(conversationId)) {
@@ -3471,7 +3475,7 @@ function ChatPageContent(props: ChatPageProps) {
   useEffect(() => {
     if (!sessionWorkbench.enabled) return;
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.isComposing || !event.altKey || !(event.metaKey || event.ctrlKey)) return;
+      if (event.isComposing || !event.altKey || !event.ctrlKey) return;
       const layout = workbench.layoutRef.current;
       const focusedPaneId = layout.focusedPaneId;
       if (!focusedPaneId || Object.keys(layout.panes).length < 2) return;
@@ -3822,7 +3826,7 @@ function ChatPageContent(props: ChatPageProps) {
         onPickWorkspaceFolder: focusGuard(() => {
           void pickWorkspaceFolder(conversationId, workspaceRoot ?? "");
         }),
-        // Paste must not wait for pane focus: Cmd+Alt+Arrow / Tab can leave
+        // Paste must not wait for pane focus: Ctrl+Alt+Arrow / Tab can leave
         // the caret in this composer while currentConversationIdRef is still
         // the focused pane. Same explicit target as native drop.
         onPasteFiles: (files) => {
@@ -4407,14 +4411,13 @@ function ChatPageContent(props: ChatPageProps) {
     },
   });
 
-  // Cmd/Ctrl+K palette: the sidebar reads this snapshot only when it opens, so
+  // Ctrl+K palette: the sidebar reads this snapshot only when it opens, so
   // the closure is rebuilt per render without re-rendering the sidebar.
   const buildCommandPaletteActionsLatestRef = useRef<() => CommandPaletteAction[]>(() => []);
   buildCommandPaletteActionsLatestRef.current = () => {
     const projectToolsAvailable = !projectToolsUserDisabledMessage;
     return buildCommandPaletteActions({
       t,
-      isMac: isMacLikePlatform(),
       onNewConversation: () => {
         const wasInHub = activeView !== "chat";
         setActiveView("chat");
@@ -4477,7 +4480,7 @@ function ChatPageContent(props: ChatPageProps) {
             },
           }
         : undefined,
-      onStopRun: isSending ? () => stopSendingActionRef.current() : undefined,
+      onStopRun: isSending || isCompactionRunning ? () => stopSendingActionRef.current() : undefined,
       windowPin: isKBrainBrowserHost() ? undefined : { onToggle: toggleDesktopWindowPin },
       history: navigationHistory,
       terminal: terminalDisabledMessage
@@ -4558,27 +4561,19 @@ function ChatPageContent(props: ChatPageProps) {
       {activeView === "image-studio-hub" ? (
         <AppHeaderFrame sidebarOpen={sidebarOpen}>
           <div className="relative flex h-full items-center gap-3 pl-4" data-tauri-drag-region>
-            {!isMacOsTauri() && (
-              <button
-                type="button"
-                onClick={handleToggleSidebar}
-                aria-expanded={sidebarOpen}
-                aria-label={t(sidebarOpen ? "sidebar.closeSidebar" : "tooltip.openSidebar")}
-                className="flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground [-webkit-app-region:no-drag]"
-              >
-                {sidebarOpen ? (
-                  <PanelLeftClose className="size-4" />
-                ) : (
-                  <PanelLeft className="size-4" />
-                )}
-              </button>
-            )}
-            <MacOsTitleBarToggle
-              sidebarOpen={sidebarOpen}
-              onToggle={handleToggleSidebar}
-              onOpenSettings={() => onOpenSettings()}
-              appUpdate={appUpdate}
-            />
+            <button
+              type="button"
+              onClick={handleToggleSidebar}
+              aria-expanded={sidebarOpen}
+              aria-label={t(sidebarOpen ? "sidebar.closeSidebar" : "tooltip.openSidebar")}
+              className="flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground [-webkit-app-region:no-drag]"
+            >
+              {sidebarOpen ? (
+                <PanelLeftClose className="size-4" />
+              ) : (
+                <PanelLeft className="size-4" />
+              )}
+            </button>
             <span className="pointer-events-none flex-1 text-sm font-medium">
               {t("settings.navImageStudio")}
             </span>
@@ -4588,14 +4583,6 @@ function ChatPageContent(props: ChatPageProps) {
       ) : (
         <AppWorkbenchChrome
           windowControls={<WindowsTitleBar controlsOnly />}
-          navigationActions={
-            <MacOsTitleBarToggle
-              sidebarOpen={sidebarOpen}
-              onToggle={handleToggleSidebar}
-              onOpenSettings={() => onOpenSettings()}
-              appUpdate={appUpdate}
-            />
-          }
           settings={settings}
           sidebarOpen={sidebarOpen}
           onOpenSettings={onOpenSettings}

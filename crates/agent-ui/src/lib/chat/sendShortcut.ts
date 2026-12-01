@@ -20,6 +20,6 @@ export function shouldSendOnEnter(
   event: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean; altKey: boolean },
   shortcut: SendShortcut,
 ): boolean {
-  if (event.shiftKey || event.altKey) return false;
-  return shortcut === "enter" || event.ctrlKey || event.metaKey;
+  if (event.shiftKey || event.altKey || event.metaKey) return false;
+  return shortcut === "enter" || event.ctrlKey;
 }

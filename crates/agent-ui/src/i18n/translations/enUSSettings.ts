@@ -173,13 +173,13 @@ export const EN_US_SETTINGS_TRANSLATIONS = {
   "settings.notificationsGroup": "Notifications",
   "settings.runNotifications": "Background conversation notifications",
   "settings.runNotificationsDesc":
-    "When openAgent is in the background, send a system notification (click to open the conversation) and show a Dock badge when a conversation finishes or needs your approval or answer. Replies that finish in other conversations get an unread dot in the sidebar. Saved on this device only.",
+    "When openAgent is in the background, send a system notification (click to open the conversation) when a conversation finishes or needs your approval or answer. Replies that finish in other conversations get an unread dot in the sidebar. Saved on this device only.",
   "settings.runCompletionSound": "Sound when a conversation finishes",
   "settings.runCompletionSoundDesc":
     "Play a short chime when a run finishes while openAgent is in the background. Works with or without system notifications. Saved on this device only.",
   "settings.notificationTest": "Test system notification",
   "settings.notificationTestHint":
-    "Request permission and send a test notification. Enable banners in macOS System Settings; Focus may hide banners.",
+    "Request permission and send a test notification. If no banner appears, check notifications and Do not disturb in Windows Settings.",
   "settings.notificationSubmitted":
     "The system accepted the test notification. Check banners or Notification Center; acceptance does not confirm banner visibility.",
   "settings.defaultTimeZoneDesc":
@@ -348,25 +348,18 @@ export const EN_US_SETTINGS_TRANSLATIONS = {
   "settings.cuaDriver.stepNext": "Next step",
   "settings.cuaDriver.stepPending": "Pending",
   "settings.cuaDriver.goToStep": "Go to: {step}",
-  "settings.cuaDriver.permissionsGuide":
-    "Open system permissions, enable Accessibility and Screen Recording for CuaDriver, then return here to check.",
   "settings.cuaDriver.enablePreview":
     "Once enabled, AI can read the screen and control the desktop under your approval policy. You can turn it off at any time.",
   "settings.cuaDriver.installFirst": "Install the driver before completing this step.",
-  "settings.cuaDriver.permissionsFirst": "Grant system permissions before enabling.",
   "settings.cuaDriver.setupTitle": "Get started",
   "settings.cuaDriver.setupInstall": "Install driver",
-  "settings.cuaDriver.setupPermissions": "Permissions",
   "settings.cuaDriver.setupEnable": "Enable",
   "settings.cuaDriver.setupInstallDesc":
-    "Install the desktop driver, grant system permissions, then enable Computer Use.",
-  "settings.cuaDriver.setupPermissionsDesc":
-    "The driver is installed. Check system permissions to read the screen and control the desktop.",
+    "Install the desktop driver and then enable Computer Use.",
   "settings.cuaDriver.setupReadyDesc":
     "Setup is complete. Enable desktop tools to use them under your approval policy.",
-  "settings.cuaDriver.setupContinue": "Review permissions",
   "settings.cuaDriver.setupDialogDesc":
-    "Install driver → Grant permissions → Enable. Complete each step to continue.",
+    "Install the driver, then enable Computer Use.",
   "settings.cuaDriver.manageTitle": "Manage settings",
   "settings.cuaDriver.manageDesc": "Review driver details, approval policy, and runtime options.",
   "settings.cuaDriver.manageAction": "Manage",
@@ -375,10 +368,8 @@ export const EN_US_SETTINGS_TRANSLATIONS = {
   "settings.cuaDriver.heroDesc":
     "Empower the AI to click, type, and perceive the screen across ~60 native desktop actions.",
   "settings.cuaDriver.heroChecking": "Checking…",
-  "settings.cuaDriver.heroNeedsGrant": "Permissions Required",
   "settings.cuaDriver.heroReady": "Driver Ready",
   "settings.cuaDriver.stepInstall": "Install Driver",
-  "settings.cuaDriver.stepGrant": "Permissions",
   "settings.cuaDriver.stepEnable": "Enable",
   "settings.cuaDriver.groupDriver": "Driver Engine",
   "settings.cuaDriver.recheck": "Check",
@@ -395,15 +386,6 @@ export const EN_US_SETTINGS_TRANSLATIONS = {
     "The official installer will download from {url} and run. Review the command before proceeding:",
   "settings.cuaDriver.confirmRun": "Run Command",
   "settings.cuaDriver.confirmCancel": "Cancel",
-  "settings.cuaDriver.permissionsTitle": "macOS System Permissions",
-  "settings.cuaDriver.permissionsDesc":
-    "Requires Accessibility & Screen Recording. Held independently by CuaDriver.app with no host elevation.",
-  "settings.cuaDriver.permAccessibility": "Accessibility",
-  "settings.cuaDriver.permScreenRecording": "Screen Recording",
-  "settings.cuaDriver.permNotGranted": "Not Granted",
-  "settings.cuaDriver.permissionsGranted": "Granted (Attributed to {bundleId})",
-  "settings.cuaDriver.grantPermissions": "Grant Permissions",
-  "settings.cuaDriver.statusGranted": "Granted",
   "settings.cuaDriver.enable": "Enable Computer Use",
   "settings.cuaDriver.disable": "Disable Computer Use",
   "settings.cuaDriver.groupSecurity": "Security & Approvals",
@@ -433,14 +415,9 @@ export const EN_US_SETTINGS_TRANSLATIONS = {
   "settings.cuaDriver.commandDriftRealign": "Realign to Probed Path",
   "settings.cuaDriver.statusActive": "Enabled",
   "settings.cuaDriver.statusNotInstalled": "Driver missing",
-  "settings.cuaDriver.permissionsPending": "Not granted yet",
   "settings.cuaDriver.groupBehavior": "Behavior",
-  "settings.cuaDriver.permissionsChecking": "Checking permissions…",
-  "settings.cuaDriver.permissionsUnknown": "Status unavailable",
   "settings.cuaDriver.desktopOnlyInstall":
     "Install from the desktop app: the script is downloaded and run on the desktop host, and the person at that machine has to review the full command first.",
-  "settings.cuaDriver.desktopOnlyGrant":
-    "Grant from the desktop app: the system permission dialogs only appear on the desktop host's screen.",
   "settings.cuaDriver.desktopOnlyRuntime":
     "This runtime cannot read Computer Use status: the browser host has no desktop app behind it. Open the desktop app, or the Gateway WebUI connected to a desktop host, to manage the driver.",
   "settings.navShortcuts": "Shortcuts",

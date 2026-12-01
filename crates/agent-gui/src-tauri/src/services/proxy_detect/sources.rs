@@ -157,7 +157,6 @@ fn parse_host_port(raw: &str) -> Option<(String, u16)> {
 
 /// Windows `ProxyServer` 有两种写法：`127.0.0.1:7890`，或按协议分开的
 /// `http=127.0.0.1:7890;https=127.0.0.1:7890;socks=127.0.0.1:7891`。
-#[cfg_attr(not(windows), allow(dead_code))]
 fn parse_windows_proxy_server(raw: &str) -> Vec<(String, u16)> {
     let mut servers = Vec::new();
     for part in raw.split(';') {
@@ -182,7 +181,7 @@ fn parse_windows_proxy_server(raw: &str) -> Vec<(String, u16)> {
 }
 
 /// `scutil --proxy` 输出形如 `HTTPEnable : 1`、`HTTPProxy : 127.0.0.1`、`HTTPPort : 7890`。
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[allow(dead_code)]
 fn parse_scutil_proxy(output: &str) -> Vec<(String, u16)> {
     let values: std::collections::HashMap<&str, &str> = output
         .lines()
@@ -210,7 +209,7 @@ fn parse_scutil_proxy(output: &str) -> Vec<(String, u16)> {
 }
 
 /// `route -n get default` 里的 `gateway: 192.168.1.1` 行。
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[allow(dead_code)]
 fn parse_route_get_gateway(output: &str) -> Option<Ipv4Addr> {
     output.lines().find_map(|line| {
         let (key, value) = line.split_once(':')?;
@@ -222,7 +221,7 @@ fn parse_route_get_gateway(output: &str) -> Option<Ipv4Addr> {
 
 /// `lsof -nP -iTCP -sTCP:LISTEN -F pcn +c 0` 的字段输出：`p<pid>`、`c<命令名>`、
 /// `n<地址:端口>`，地址为 `*`、`127.0.0.1` 或 `[::1]`。
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[allow(dead_code)]
 fn parse_lsof_listeners(output: &str) -> Vec<ListeningSocket> {
     let mut sockets = Vec::new();
     let mut pid = None;
@@ -268,7 +267,7 @@ fn parse_lsof_listeners(output: &str) -> Vec<ListeningSocket> {
 
 /// `/proc/net/tcp`(6) 每行的本地地址是按主机字节序打印的 32 位字（IPv6 为四个），
 /// `st` 为 `0A` 表示 LISTEN。返回 (地址, 端口, socket inode)。
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[allow(dead_code)]
 fn parse_proc_net_tcp(content: &str) -> Vec<(IpAddr, u16, u64)> {
     let mut rows = Vec::new();
     for line in content.lines().skip(1) {
@@ -312,7 +311,7 @@ fn parse_proc_net_tcp(content: &str) -> Vec<(IpAddr, u16, u64)> {
 }
 
 /// `/proc/net/route` 中目标为 `00000000` 的默认路由行，网关字段同样按主机字节序打印。
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[allow(dead_code)]
 fn parse_proc_net_route_gateway(content: &str) -> Option<Ipv4Addr> {
     content.lines().skip(1).find_map(|line| {
         let fields: Vec<&str> = line.split_whitespace().collect();
@@ -325,7 +324,6 @@ fn parse_proc_net_route_gateway(content: &str) -> Option<Ipv4Addr> {
     })
 }
 
-#[cfg(windows)]
 mod platform {
     use super::{parse_windows_proxy_server, ListeningSocket};
     use std::collections::HashMap;
@@ -532,138 +530,6 @@ mod platform {
         }
         let gateway = Ipv4Addr::from(route.dwForwardNextHop.to_ne_bytes());
         (!gateway.is_unspecified()).then_some(gateway)
-    }
-}
-
-#[cfg(target_os = "macos")]
-mod platform {
-    use super::{
-        parse_lsof_listeners, parse_route_get_gateway, parse_scutil_proxy, ListeningSocket,
-    };
-    use std::net::Ipv4Addr;
-    use std::process::Command;
-
-    fn run(program: &str, args: &[&str]) -> Option<String> {
-        let output = Command::new(program).args(args).output().ok()?;
-        output
-            .status
-            .success()
-            .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
-    }
-
-    pub(super) fn listening_sockets() -> Vec<ListeningSocket> {
-        run(
-            "/usr/sbin/lsof",
-            &["-nP", "-iTCP", "-sTCP:LISTEN", "-F", "pcn", "+c", "0"],
-        )
-        .map(|output| parse_lsof_listeners(&output))
-        .unwrap_or_default()
-    }
-
-    pub(super) fn os_proxy_servers() -> Vec<(String, u16)> {
-        run("/usr/sbin/scutil", &["--proxy"])
-            .map(|output| parse_scutil_proxy(&output))
-            .unwrap_or_default()
-    }
-
-    pub(super) fn default_gateway() -> Option<Ipv4Addr> {
-        run("/sbin/route", &["-n", "get", "default"])
-            .and_then(|output| parse_route_get_gateway(&output))
-    }
-}
-
-#[cfg(target_os = "linux")]
-mod platform {
-    use super::{parse_proc_net_route_gateway, parse_proc_net_tcp, ListeningSocket};
-    use std::collections::HashMap;
-    use std::net::Ipv4Addr;
-
-    /// 扫 `/proc/<pid>/fd` 建 socket inode → (pid, 进程名)。只读得到当前用户的进程，
-    /// 其余端口照样握手，只是没有名称。
-    fn socket_owners() -> HashMap<u64, (u32, Option<String>)> {
-        let mut owners = HashMap::new();
-        let Ok(processes) = std::fs::read_dir("/proc") else {
-            return owners;
-        };
-        for process in processes.flatten() {
-            let Some(pid) = process
-                .file_name()
-                .to_str()
-                .and_then(|name| name.parse::<u32>().ok())
-            else {
-                continue;
-            };
-            let Ok(fds) = std::fs::read_dir(process.path().join("fd")) else {
-                continue;
-            };
-            let name = std::fs::read_to_string(process.path().join("comm"))
-                .ok()
-                .map(|comm| comm.trim().to_string())
-                .filter(|comm| !comm.is_empty());
-            for fd in fds.flatten() {
-                let Ok(target) = std::fs::read_link(fd.path()) else {
-                    continue;
-                };
-                let target = target.to_string_lossy();
-                if let Some(inode) = target
-                    .strip_prefix("socket:[")
-                    .and_then(|rest| rest.strip_suffix(']'))
-                    .and_then(|inode| inode.parse::<u64>().ok())
-                {
-                    owners.entry(inode).or_insert_with(|| (pid, name.clone()));
-                }
-            }
-        }
-        owners
-    }
-
-    pub(super) fn listening_sockets() -> Vec<ListeningSocket> {
-        let mut rows = Vec::new();
-        for path in ["/proc/net/tcp", "/proc/net/tcp6"] {
-            if let Ok(content) = std::fs::read_to_string(path) {
-                rows.extend(parse_proc_net_tcp(&content));
-            }
-        }
-        let owners = socket_owners();
-        rows.into_iter()
-            .map(|(ip, port, inode)| {
-                let owner = owners.get(&inode);
-                ListeningSocket {
-                    ip,
-                    port,
-                    pid: owner.map(|(pid, _)| *pid),
-                    process_name: owner.and_then(|(_, name)| name.clone()),
-                }
-            })
-            .collect()
-    }
-
-    pub(super) fn os_proxy_servers() -> Vec<(String, u16)> {
-        Vec::new()
-    }
-
-    pub(super) fn default_gateway() -> Option<Ipv4Addr> {
-        std::fs::read_to_string("/proc/net/route")
-            .ok()
-            .and_then(|content| parse_proc_net_route_gateway(&content))
-    }
-}
-
-#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-mod platform {
-    use super::ListeningSocket;
-    use std::net::Ipv4Addr;
-
-    pub(super) fn listening_sockets() -> Vec<ListeningSocket> {
-        Vec::new()
-    }
-
-    pub(super) fn os_proxy_servers() -> Vec<(String, u16)> {
-        Vec::new()
-    }
-
-    pub(super) fn default_gateway() -> Option<Ipv4Addr> {
-        None
     }
 }
 

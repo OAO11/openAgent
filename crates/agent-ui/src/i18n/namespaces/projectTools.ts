@@ -149,8 +149,6 @@ registerTranslations({
     "projectTools.browserImportDomains": "仅导入这些网站（可选）",
     "projectTools.browserImportDomainsPlaceholder": "github.com, example.com",
     "projectTools.browserImportDomainsHint": "用逗号分隔，包含子域名。留空则导入全部网站。",
-    "projectTools.browserImportKeychainNote":
-      "在 macOS 上，系统会弹出钥匙串授权，请求允许 openAgent 使用该浏览器的“Safe Storage”密钥，选择“允许”即可继续。",
     "projectTools.browserImportPrivacyNote":
       "Cookie 仅在本机解密和复制，其内容不会上传，也不会显示。",
     "projectTools.browserImportSubmit": "导入",
@@ -565,8 +563,6 @@ registerTranslations({
     "projectTools.browserImportDomainsPlaceholder": "github.com, example.com",
     "projectTools.browserImportDomainsHint":
       "Separate with commas. Subdomains are included. Leave empty to import all sites.",
-    "projectTools.browserImportKeychainNote":
-      "On macOS, a Keychain prompt asks to let openAgent use the browser's “Safe Storage” key. Choose Allow to continue.",
     "projectTools.browserImportPrivacyNote":
       "Cookies are decrypted and copied on this device only. Their values are never uploaded or shown.",
     "projectTools.browserImportSubmit": "Import",

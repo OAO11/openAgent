@@ -45,7 +45,6 @@ import { settingsHostAdapter } from "./agent-ui-adapters/kbrainSettings";
 import { kbrainSkillsAdapter } from "./agent-ui-adapters/kbrainSkills";
 import { AppBootShell } from "./components/app/AppBootShell";
 import { useNativeInputContextMenu } from "./components/input-context-menu/NativeInputContextMenu";
-import { useMacOsAppHeaderHeight } from "./components/MacOsTitleBarSpacer";
 import { ReleaseAnnouncementDialog } from "./components/ReleaseAnnouncementDialog";
 import { WindowsSettingsHeader } from "./components/WindowsSettingsHeader";
 import { WindowsTitleBar } from "./components/WindowsTitleBar";
@@ -183,7 +182,6 @@ async function readAppSettings() {
 
 export default function App() {
   // Root-level so the header height survives view switches; see the hook's note.
-  useMacOsAppHeaderHeight();
   const {
     settingsOpen,
     overlay,
@@ -860,7 +858,7 @@ export default function App() {
         {visible && (
           <div
             ref={overlayModalRef}
-            // The settings overlay covers the chat, so the Cmd/Ctrl+K palette stays closed.
+            // The settings overlay covers the chat, so the Ctrl+K palette stays closed.
             data-command-palette-suppressed=""
             className={cn(
               "absolute inset-0 z-50 flex flex-col transition-all duration-300 ease-out",

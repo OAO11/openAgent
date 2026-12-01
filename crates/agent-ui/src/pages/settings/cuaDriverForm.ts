@@ -24,8 +24,6 @@ export type CuaProbe = {
   version?: string | null;
   mcpCommand?: string | null;
   mcpArgs?: string[];
-  /** 本平台是否有系统授权门槛。只有 macOS 为 true。 */
-  permissionsRequired?: boolean;
   error?: string | null;
 };
 
@@ -33,14 +31,6 @@ export type CuaProbe = {
 export function isCuaHostCommandUnavailable(error: unknown): boolean {
   return isHostCommandUnavailable(error);
 }
-
-export type CuaPermissions = {
-  supported: boolean;
-  accessibility: boolean;
-  screenRecording: boolean;
-  attributedTo?: string | null;
-  error?: string | null;
-};
 
 export type CuaInstallPreview = {
   program: string;
@@ -136,16 +126,12 @@ export function applyCuaPolicy(
 export function buildCuaServerConfig(probe: CuaProbe): McpServerConfig {
   return {
     id: CUA_DRIVER_SERVER_ID,
-    description: "trycua/cua — CUA 驱动（跨平台）",
+    description: "trycua/cua — Windows CUA 驱动",
     docsUrl: CUA_UPSTREAM_REPO_URL,
     enabled: true,
     transport: "stdio",
-    // 绝对路径而非裸命令：MCP 子进程继承的是 GUI 进程那份窄 PATH，
-    // 通常不含 ~/.local/bin —— 官方安装脚本的默认落点。
+    // 优先使用探测到的路径，不依赖 GUI 进程的 PATH。
     command: probe.mcpCommand || probe.path || "cua-driver",
-    // 刻意不带 `--direct`：那会让 MCP 进程沿用 LiveAgent 的 TCC 归属，
-    // 等于要求 LiveAgent 自己去拿辅助功能与屏幕录制授权。默认模式经
-    // CuaDriver.app 的守护进程代理，授权归它。
     args: probe.mcpArgs?.length ? probe.mcpArgs : ["mcp"],
     url: "",
     timeoutMs: CUA_DEFAULT_TIMEOUT_MS,
@@ -191,17 +177,10 @@ export function realignCuaServerConfig(entry: McpServerConfig, probe: CuaProbe):
   return { ...entry, command: fresh.command, args: fresh.args };
 }
 
-/**
- * 探测结果的进程内缓存。
- *
- * 每次挂载都重新探测意味着每次切到 CUA 页都要 spawn 子进程——在 Windows 上
- * 是控制台闪窗，在 macOS 上则可能唤起 CuaDriver.app 的守护进程。这些事实在
- * 一分钟内不会变，来回切页没有重查的理由。「重新检测」、安装完成、授权完成
- * 三处显式跳过缓存。
- */
+/** 切换设置页时复用探测结果；手动重查和安装完成后强制刷新。 */
 export const CUA_PROBE_CACHE_TTL_MS = 60_000;
 
-type CuaProbeCache = { at: number; probe: CuaProbe; permissions: CuaPermissions | null };
+type CuaProbeCache = { at: number; probe: CuaProbe };
 
 let probeCache: CuaProbeCache | null = null;
 
@@ -210,17 +189,8 @@ export function readCuaProbeCache(now = Date.now()): CuaProbeCache | null {
   return now - probeCache.at <= CUA_PROBE_CACHE_TTL_MS ? probeCache : null;
 }
 
-export function writeCuaProbeCache(
-  probe: CuaProbe,
-  permissions: CuaPermissions | null,
-  now = Date.now(),
-) {
-  probeCache = { at: now, probe, permissions };
-}
-
-/** 授权状态刚变过时只更新那一半，不必把探测也作废。 */
-export function patchCuaProbeCachePermissions(permissions: CuaPermissions) {
-  if (probeCache) probeCache = { ...probeCache, permissions };
+export function writeCuaProbeCache(probe: CuaProbe, now = Date.now()) {
+  probeCache = { at: now, probe };
 }
 
 /** 供测试重置。 */

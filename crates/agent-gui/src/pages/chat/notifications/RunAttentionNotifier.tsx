@@ -1,5 +1,5 @@
 // Renders nothing: watches run / approval / question state and raises system
-// notifications, unread marks, the Dock badge and the optional completion chime
+// notifications, unread marks and the optional completion chime
 // for conversations that need the user while they are looking elsewhere. Kept as its own component so
 // these subscriptions never re-render ChatPage.
 
@@ -10,7 +10,7 @@ import {
 } from "@liveagent/ui/lib/sidebar/selectors";
 import type { SidebarStore } from "@liveagent/ui/lib/sidebar/store";
 import { useSidebarSelector } from "@liveagent/ui/lib/sidebar/useSidebarSelector";
-import { useEffect, useRef, useSyncExternalStore } from "react";
+import { useEffect, useRef } from "react";
 import { completionSoundPlayer } from "../../../lib/notifications/completionSound";
 import {
   diffRunAttention,
@@ -18,7 +18,6 @@ import {
   type RunAttentionKind,
   type RunAttentionState,
   resolveRunAttention,
-  runAttentionBadgeCount,
   type UnreadConversationStore,
 } from "../../../lib/notifications/runAttention";
 import { invoke } from "../../../shims/tauriCore";
@@ -65,7 +64,6 @@ export function RunAttentionNotifier(props: RunAttentionNotifierProps) {
   const running = useSidebarSelector(sidebarStore, selectRunningConversationIds);
   const approvals = useBlockedConversationIds(conversations, approvalStore);
   const questions = useBlockedConversationIds(conversations, questionStore);
-  const unread = useSyncExternalStore(unreadStore.subscribe, unreadStore.getSnapshot);
 
   const latestRef = useRef({ conversations, visibleConversationId, enabled, completionSound, t });
   latestRef.current = { conversations, visibleConversationId, enabled, completionSound, t };
@@ -133,13 +131,6 @@ export function RunAttentionNotifier(props: RunAttentionNotifierProps) {
       document.removeEventListener("visibilitychange", clearVisible);
     };
   }, [visibleConversationId, unreadStore]);
-
-  const badgeCount = enabled ? runAttentionBadgeCount(unread, approvals, questions) : 0;
-  useEffect(() => {
-    invoke("app_set_badge_count", { count: badgeCount > 0 ? badgeCount : null }).catch(() => {
-      // Platforms without badge support (and the browser shim) ignore this.
-    });
-  }, [badgeCount]);
 
   return null;
 }

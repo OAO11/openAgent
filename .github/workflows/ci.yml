@@ -9,20 +9,10 @@ permissions:
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
+defaults:
+  run:
+    shell: pwsh
 jobs:
-  linux-build-temp:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
-        with:
-          node-version: '22.19.0'
-      - name: Test Linux build scratch and AppImage isolation
-        run: |
-          test ! -L tmp
-          mkdir -p -m 700 tmp
-          export TEMP="$PWD/tmp" TMP="$PWD/tmp" TMPDIR="$PWD/tmp" GOTMPDIR="$PWD/tmp"
-          node --test scripts/release/build-temp.test.mjs scripts/release/build-kbrain-source.test.mjs
   desktop-source:
     runs-on: windows-latest
     steps:
@@ -48,9 +38,11 @@ jobs:
           node scripts/generate-builtin-skills.mjs --check
           if ($LASTEXITCODE -ne 0) { throw 'Desktop validation failed' }
       - name: Test release tooling
-        run: node --test scripts/release/release-version.test.mjs scripts/release/build-temp.test.mjs scripts/release/build-kbrain-source.test.mjs scripts/release/prepare-kbrain.test.mjs scripts/release/prepare-kbrain-cli.test.mjs scripts/release/verify-kbrain-packaging.test.mjs scripts/release/sync-kbrain-upstream.test.mjs scripts/release/build-kbrain-source-adversarial.test.mjs scripts/release/kbrain-upstream-workflow.test.mjs scripts/release/test-kbrain-backend-stability.test.mjs
+        run: node --test crates/agent-gui/test/backend/release-manifest.test.mjs crates/agent-gui/test/backend/release-version.test.mjs scripts/release/release-version.test.mjs scripts/release/build-temp.test.mjs scripts/release/build-kbrain-source.test.mjs scripts/release/prepare-kbrain.test.mjs scripts/release/prepare-kbrain-cli.test.mjs scripts/release/verify-kbrain-packaging.test.mjs scripts/release/sync-kbrain-upstream.test.mjs scripts/release/build-kbrain-source-adversarial.test.mjs scripts/release/kbrain-upstream-workflow.test.mjs scripts/release/test-kbrain-backend-stability.test.mjs
       - name: Test subagent lifecycle and memory retention
         run: node --test crates/agent-gui/test/providers/kbrain-subagents.test.mjs crates/agent-gui/test/chat/kbrain-subagent-control.test.mjs
+      - name: Test stop, queue resume and manual compaction ownership
+        run: node --test --test-concurrency=2 crates/agent-gui/test/chat/chat-stop-timing.test.mjs crates/agent-gui/test/chat/compaction-controller.test.mjs
       - name: Test provider controls and model parameters
         run: node --test crates/agent-gui/test/settings/provider-controls.test.mjs crates/agent-gui/test/settings/provider-controls-modal.test.mjs crates/agent-gui/test/settings/provider-model-draft.test.mjs crates/agent-gui/test/providers/kbrain-provider-settings.test.mjs crates/agent-gui/test/chat/model-selection.test.mjs
       - name: Test audited UI regressions

@@ -170,7 +170,7 @@ export function parseMarkdownConversationMentionReference(
 
 export type AppMentionReference = {
   name: string;
-  /** macOS bundle id；其他平台可能缺失，此时以 path 兜底标识。 */
+  /** 可选的应用标识；缺失时以 path 标识。 */
   bundleId?: string;
   path: string;
 };

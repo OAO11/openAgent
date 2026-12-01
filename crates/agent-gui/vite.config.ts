@@ -61,7 +61,7 @@ export default defineConfig(async () => ({
     // consumer) in a single chunk no matter how the rest is split. Do not add
     // size-based groups (`maxSize`/`minSize`) — they are what cut the chain.
     // `scripts/smoke-frontend-bundle.mjs` loads the built bundle in Chromium
-    // and WebKit and imports every chunk; run it after changing this block.
+    // and imports every chunk; run it after changing this block.
     rolldownOptions: {
       output: {
         codeSplitting: {

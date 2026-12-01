@@ -61,7 +61,6 @@ export type TrayMenuModel = {
   showAccelerator: string | null;
   newChatAccelerator: string | null;
   tooltip: string | null;
-  badgeText: string | null;
 };
 
 export type BuildTrayMenuModelInput = {
@@ -194,7 +193,6 @@ export function buildTrayMenuModel(input: BuildTrayMenuModelInput): TrayMenuMode
     showAccelerator: enabledAccelerator("summon"),
     newChatAccelerator: enabledAccelerator("newChat"),
     tooltip: tooltipParts.join(" · "),
-    badgeText: prefs.showRunningBadge && runningCount > 0 ? String(runningCount) : null,
   };
 }
 

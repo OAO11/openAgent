@@ -159,8 +159,12 @@ export async function startFakeProvider({ port = 0, chunkDelayMs = 40, markerFil
     });
     const wantsTool = prompt.includes(TOOL_MARKER) && toolNames.includes("Bash");
     if (wantsTool && !toolResult) {
-      const target = markerFile;
-      const command = target ? `printf ${TOOL_OUTPUT} > '${target}' && cat '${target}'` : `echo ${TOOL_OUTPUT}`;
+      // Node is already a suite prerequisite. This literal command works with
+      // PowerShell, cmd and Bash, including checkout paths with spaces/quotes.
+      const encodedPath = markerFile && Buffer.from(markerFile).toString("base64");
+      const command = encodedPath
+        ? `node -e "require('node:fs').writeFileSync(Buffer.from('${encodedPath}','base64').toString(),'${TOOL_OUTPUT}',{flag:'wx'});console.log('${TOOL_OUTPUT}')"`
+        : `echo ${TOOL_OUTPUT}`;
       response.write(chunk(id, { role: "assistant", content: "" }));
       response.write(
         chunk(id, {

@@ -20,6 +20,10 @@ export async function readLock(path = defaultLock) {
   if (lock.releaseTag !== undefined && !/^v\d+\.\d+\.\d+$/.test(lock.releaseTag)) {
     throw new Error("Invalid K-brain stable release tag");
   }
+  for (const target of [...Object.keys(lock.platforms ?? {}), ...Object.keys(lock.downloads ?? {})]) {
+    platformFor(lock, target);
+  }
+  platformFor(lock, windowsTarget);
   for (const patch of lock.patches ?? []) {
     if (!/^[a-z0-9][a-z0-9-]*\.patch$/.test(patch.file) || !/^[a-f0-9]{64}$/.test(patch.sha256)) {
       throw new Error("Invalid K-brain source patch lock");
@@ -30,22 +34,24 @@ export async function readLock(path = defaultLock) {
   return lock;
 }
 
+export const windowsTarget = "x86_64-pc-windows-msvc";
+
 export function resolveTarget(explicit, env = process.env, platform = process.platform, arch = process.arch) {
-  const target = explicit || env.TAURI_ENV_TARGET_TRIPLE || env.CARGO_BUILD_TARGET;
-  if (target) return target;
+  const target = explicit ?? env.TAURI_ENV_TARGET_TRIPLE ?? env.CARGO_BUILD_TARGET;
   const os = env.TAURI_ENV_PLATFORM || platform;
   const cpu = env.TAURI_ENV_ARCH || arch;
-  const normalized = { x64: "x86_64", arm64: "aarch64" }[cpu] || cpu;
-  const suffix = { darwin: "apple-darwin", macos: "apple-darwin", linux: "unknown-linux-gnu", win32: "pc-windows-msvc", windows: "pc-windows-msvc" }[os];
-  if (!suffix) throw new Error(`Unsupported K-brain platform: ${os}/${cpu}`);
-  return `${normalized}-${suffix}`;
+  if (target !== undefined ? target !== windowsTarget :
+      !["win32", "windows"].includes(os) || !["x64", "x86_64"].includes(cpu)) {
+    throw new Error(`Unsupported K-brain target: ${target ?? `${os}/${cpu}`}; expected ${windowsTarget}`);
+  }
+  return windowsTarget;
 }
 
 export function platformFor(lock, target) {
   const platform = lock.platforms?.[target];
-  if (!platform || !platform.assets?.backend || !platform.assets?.computer ||
-      !/^[a-zA-Z0-9_.-]+$/.test(platform.assets.backend) || !/^[a-zA-Z0-9_.-]+$/.test(platform.assets.computer)) {
-    throw new Error(`Unsupported K-brain target or incomplete helper assets: ${target}`);
+  if (target !== windowsTarget || platform?.goos !== "windows" || platform.goarch !== "amd64" ||
+      platform.assets?.backend !== "k-brain-windows-x64.exe" || platform.assets?.computer !== "k-brain-computer-windows-x64.exe") {
+    throw new Error(`Unsupported K-brain target or invalid Windows x64 assets: ${target}`);
   }
   return platform;
 }
@@ -158,8 +164,8 @@ export async function prepare(options = {}) {
   const target = resolveTarget(options.target);
   const platform = platformFor(lock, target);
   const output = resolve(options.output || defaultOutput);
-  const backend = join(output, `k-brain-${target}${platform.goos === "windows" ? ".exe" : ""}`);
-  const computer = join(output, `k-brain-computer-${target}${platform.goos === "windows" ? ".exe" : ""}`);
+  const backend = join(output, `k-brain-${target}.exe`);
+  const computer = join(output, `k-brain-computer-${target}.exe`);
   const localBackend = options.localBinary || process.env.LIVEAGENT_KBRAIN_BINARY;
   const localComputer = options.localComputerBinary || process.env.LIVEAGENT_KBRAIN_COMPUTER_BINARY ||
     (localBackend ? join(dirname(localBackend), platform.assets.computer) : undefined);

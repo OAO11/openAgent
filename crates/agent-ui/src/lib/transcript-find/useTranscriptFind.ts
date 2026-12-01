@@ -40,7 +40,6 @@ export type UseTranscriptFindOptions = {
   bottomInsetPx?: number;
   /** Closing key: a new conversation closes the bar. */
   resetKey?: unknown;
-  isMac: boolean;
 };
 
 export type TranscriptFindState = {
@@ -79,7 +78,7 @@ function topInsetPx(bar: HTMLElement | null, viewportTop: number) {
 }
 
 export function useTranscriptFind(options: UseTranscriptFindOptions): TranscriptFindState {
-  const { root, scrollViewport, source, resetKey, isMac } = options;
+  const { root, scrollViewport, source, resetKey } = options;
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -213,21 +212,21 @@ export function useTranscriptFind(options: UseTranscriptFindOptions): Transcript
     if (open) focusInput();
   }, [focusInput, open]);
 
-  // Cmd/Ctrl+F. Window bubble phase: editors that own the key handle it first,
+  // Ctrl+F. Window bubble phase: editors that own the key handle it first,
   // and shouldTranscriptHandleFindShortcut routes it to exactly one transcript.
   useEffect(() => {
     if (!root) return;
     const view = root.ownerDocument?.defaultView;
     if (!view) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!isTranscriptFindShortcut(event, isMac)) return;
+      if (!isTranscriptFindShortcut(event)) return;
       if (!shouldTranscriptHandleFindShortcut(event.target, root)) return;
       event.preventDefault();
       openFind();
     };
     view.addEventListener("keydown", onKeyDown);
     return () => view.removeEventListener("keydown", onKeyDown);
-  }, [isMac, openFind, root]);
+  }, [openFind, root]);
 
   // A different conversation closes the bar.
   const resetKeyRef = useRef(resetKey);

@@ -2,7 +2,6 @@
 // this via the exports "types" condition and skipLibCheck it; the TS source
 // in ../src is only type-checked by this package's own tsconfig). Keep new
 // public options/methods in sync with ../src/index.ts.
-export declare const _resetIOSDetectionForTests: () => void;
 export { approxEqual, debounce, memo, notUndefined } from './utils.js';
 export type { NoInfer, PartialKeys } from './utils.js';
 type ScrollDirection = 'forward' | 'backward';
@@ -135,10 +134,6 @@ export declare class Virtualizer<TScrollElement extends Element | Window, TItemE
     scrollOffset: number | null;
     scrollDirection: ScrollDirection | null;
     private scrollAdjustments;
-    private _iosDeferredAdjustment;
-    private _iosTouching;
-    private _iosJustTouchEnded;
-    private _iosTouchEndTimerId;
     private _intendedScrollOffset;
     shouldAdjustScrollPositionOnItemSizeChange: undefined | ((item: VirtualItem, delta: number, instance: Virtualizer<TScrollElement, TItemElement>) => boolean);
     elementsCache: Map<Key, TItemElement>;
@@ -158,7 +153,6 @@ export declare class Virtualizer<TScrollElement extends Element | Window, TItemE
     private cleanup;
     _didMount: () => () => void;
     _willUpdate: () => void;
-    private _flushIosDeferredIfReady;
     private rafId;
     private scheduleScrollReconcile;
     private reconcileScroll;

@@ -21,7 +21,6 @@
       "crates/agent-gui/e2e/support/env.mjs#kbrainConfig",
       "crates/agent-gui/e2e/support/env.mjs#repoRoot",
       "crates/agent-gui/e2e/support/fake-provider.mjs#titleFor",
-      "crates/agent-gui/src/components/MacOsTitleBarSpacer.tsx#MacOsTitleBarLeadingInset",
       "crates/agent-gui/src/lib/appUpdates.ts#canInstallAppUpdate",
       "crates/agent-gui/src/lib/appUpdates.ts#getAppUpdateStateResult",
       "crates/agent-gui/src/lib/appUpdates.ts#isAppUpdateBusy",

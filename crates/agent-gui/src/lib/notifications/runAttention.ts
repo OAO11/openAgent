@@ -1,6 +1,6 @@
 // Run-attention model: which conversations need the user after a background
 // run (finished, or blocked on an approval / question), plus the device-local
-// unread set behind the sidebar dot and the Dock badge.
+// unread set behind the sidebar dot.
 
 export type RunAttentionKind = "completed" | "approval" | "question";
 
@@ -74,17 +74,6 @@ export function playsCompletionSound(
   context: RunAttentionContext,
 ): boolean {
   return event.kind === "completed" && resolveRunAttention(event, context).notify;
-}
-
-export function runAttentionBadgeCount(
-  unread: ReadonlySet<string>,
-  approvals: ReadonlySet<string>,
-  questions: ReadonlySet<string>,
-): number {
-  const ids = new Set(unread);
-  for (const id of approvals) ids.add(id);
-  for (const id of questions) ids.add(id);
-  return ids.size;
 }
 
 const UNREAD_STORAGE_KEY = "liveagent.unread-conversations.v1";

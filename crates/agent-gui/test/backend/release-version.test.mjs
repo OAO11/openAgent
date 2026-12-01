@@ -24,10 +24,6 @@ function runVersionScript(args, env = {}) {
   });
 }
 
-function escapeRegExp(value) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 test("release version script resolves tag metadata without mutating package.json", () => {
   const packageJsonPath = path.join(guiRoot, "package.json");
   const before = readFileSync(packageJsonPath, "utf8");
@@ -71,10 +67,8 @@ test("release version script writes GitHub env, outputs, and Tauri config", () =
     );
 
     assert.match(readFileSync(envPath, "utf8"), /^LIVEAGENT_APP_VERSION=1\.2\.3$/m);
-    assert.match(
-      readFileSync(envPath, "utf8"),
-      new RegExp(`^LIVEAGENT_TAURI_VERSION_CONFIG=${escapeRegExp(tauriConfigPath)}$`, "m"),
-    );
+    const lines = readFileSync(envPath, "utf8").split(/\r?\n/);
+    assert.ok(lines.includes(`LIVEAGENT_TAURI_VERSION_CONFIG=${tauriConfigPath}`));
     assert.match(readFileSync(outputPath, "utf8"), /^release_tag=v1\.2\.3$/m);
     assert.match(readFileSync(outputPath, "utf8"), /^is_prerelease=false$/m);
     assert.deepEqual(JSON.parse(readFileSync(tauriConfigPath, "utf8")), {

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 export function defaultDevStateDir(repoRoot, userKey) {
-  // /tmp and /private/tmp can name the same macOS checkout.
+  // Resolve junctions so aliases of one checkout share a state directory.
   const checkout = realpathSync(repoRoot);
   const key = createHash("sha256").update(checkout).digest("hex").slice(0, 12);
   return join(tmpdir(), `liveagent-dev-stack-${userKey}-${key}`);

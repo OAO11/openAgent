@@ -18,7 +18,6 @@ const baseLock = {
   requiredBackendFlags: ["-parent-stdio"],
   artifactPrefix: "kbrain-source-",
   platforms: {
-    "x86_64-unknown-linux-gnu": { goos: "linux", goarch: "amd64", assets: { backend: "k-brain-linux-x64", computer: "k-brain-computer-linux-x64" } },
     "x86_64-pc-windows-msvc": { goos: "windows", goarch: "amd64", assets: { backend: "k-brain-windows-x64.exe", computer: "k-brain-computer-windows-x64.exe" } },
   },
   downloads: {},
@@ -62,8 +61,11 @@ after(async () => {
 });
 
 test("maps the supported Tauri targets and rejects unsupported targets", () => {
-  assert.equal(resolveTarget("aarch64-apple-darwin"), "aarch64-apple-darwin");
-  assert.equal(resolveTarget(undefined, {}, "darwin", "arm64"), "aarch64-apple-darwin");
+  for (const unsupported of ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu", "aarch64-pc-windows-msvc"]) {
+    assert.throws(() => resolveTarget(unsupported), /Unsupported K-brain target/);
+    assert.throws(() => resolveTarget(undefined, { CARGO_BUILD_TARGET: unsupported }), /Unsupported K-brain target/);
+  }
+  assert.throws(() => resolveTarget(undefined, {}, "win32", "arm64"), /Unsupported K-brain target/);
   assert.equal(resolveTarget(undefined, {}, "win32", "x64"), "x86_64-pc-windows-msvc");
   assert.throws(() => platformFor(baseLock, "aarch64-unknown-linux-gnu"), /Unsupported K-brain target/);
 });
@@ -75,16 +77,16 @@ test("downloads a pinned HTTP fixture, verifies it, and reuses its checksum cach
   const backendHash = sha256(backendBody);
   const computerHash = sha256(computerBody);
   const lock = await fixtureLock({ downloads: {
-    "x86_64-unknown-linux-gnu": { sourceRevision: revision, assets: { backend: "k-brain-linux-x64", computer: "k-brain-computer-linux-x64" }, urls: { backend: backendUrl, computer: backendUrl }, sha256: { backend: backendHash, computer: backendHash } },
+    "x86_64-pc-windows-msvc": { sourceRevision: revision, assets: { backend: "k-brain-windows-x64.exe", computer: "k-brain-computer-windows-x64.exe" }, urls: { backend: backendUrl, computer: backendUrl }, sha256: { backend: backendHash, computer: backendHash } },
   } });
   const firstOutput = join(lock.directory, "first");
   const secondOutput = join(lock.directory, "second");
-  const first = await prepare({ lock: lock.path, target: "x86_64-unknown-linux-gnu", artifactDir: false, output: firstOutput });
-  const second = await prepare({ lock: lock.path, target: "x86_64-unknown-linux-gnu", artifactDir: false, output: secondOutput });
+  const first = await prepare({ lock: lock.path, target: "x86_64-pc-windows-msvc", artifactDir: false, output: firstOutput });
+  const second = await prepare({ lock: lock.path, target: "x86_64-pc-windows-msvc", artifactDir: false, output: secondOutput });
   const staleArtifact = join(lock.directory, "stale-artifact");
   await mkdir(staleArtifact);
   await writeFile(join(staleArtifact, "kbrain-artifact.json"), JSON.stringify({ sourceRevision: "stale" }));
-  const release = await prepare({ lock: lock.path, target: "x86_64-unknown-linux-gnu", artifactDir: staleArtifact, release: true, output: join(lock.directory, "release") });
+  const release = await prepare({ lock: lock.path, target: "x86_64-pc-windows-msvc", artifactDir: staleArtifact, release: true, output: join(lock.directory, "release") });
   assert.equal(release.origin, "locked-download");
   assert.equal(release.sha256.backend, backendHash);
   assert.equal(requests, 2);
@@ -92,17 +94,17 @@ test("downloads a pinned HTTP fixture, verifies it, and reuses its checksum cach
   assert.equal(await readFile(first.computerBinary, "utf8"), computerBody.toString());
   assert.equal(await readFile(second.computerBinary, "utf8"), computerBody.toString());
   assert.equal(first.sha256.computer, computerHash);
-  cacheFiles.push(join(root, ".liveagent", "kbrain-cache", backendHash, "k-brain-linux-x64"), join(root, ".liveagent", "kbrain-cache", backendHash, "k-brain-computer-linux-x64"));
+  cacheFiles.push(join(root, ".liveagent", "kbrain-cache", backendHash, "k-brain-windows-x64.exe"), join(root, ".liveagent", "kbrain-cache", backendHash, "k-brain-computer-windows-x64.exe"));
 });
 
 test("uses an explicit absolute local development binary and refuses it for release", async () => {
   const lock = await fixtureLock();
   const local = join(lock.directory, "local-k-brain");
   await writeFile(local, "local fixture");
-  const helper = join(lock.directory, "k-brain-computer-linux-x64");
+  const helper = join(lock.directory, "k-brain-computer-windows-x64.exe");
   await writeFile(helper, "local helper fixture");
   const output = join(lock.directory, "output");
-  const options = { lock: lock.path, target: "x86_64-unknown-linux-gnu", artifactDir: false, output, localBinary: local, localComputerBinary: helper };
+  const options = { lock: lock.path, target: "x86_64-pc-windows-msvc", artifactDir: false, output, localBinary: local, localComputerBinary: helper };
   // Overrides are a development-only path: the CI environment itself must refuse them,
   // so the development half runs with CI unset (the suite runs on CI too).
   const previousCI = process.env.CI;
@@ -123,19 +125,19 @@ test("blocks checksum mismatches and failed downloads without leaving a runtime 
   const body = Buffer.from("unexpected fixture binary\n");
   const url = await startServer(body);
   const mismatch = await fixtureLock({ downloads: {
-    "x86_64-unknown-linux-gnu": { sourceRevision: revision, assets: { backend: "k-brain-linux-x64", computer: "k-brain-computer-linux-x64" }, urls: { backend: url, computer: url }, sha256: { backend: "0".repeat(64), computer: "0".repeat(64) } },
+    "x86_64-pc-windows-msvc": { sourceRevision: revision, assets: { backend: "k-brain-windows-x64.exe", computer: "k-brain-computer-windows-x64.exe" }, urls: { backend: url, computer: url }, sha256: { backend: "0".repeat(64), computer: "0".repeat(64) } },
   } });
   const output = join(mismatch.directory, "output");
-  await assert.rejects(() => prepare({ lock: mismatch.path, target: "x86_64-unknown-linux-gnu", artifactDir: false, output, release: true }), /SHA-256 mismatch/);
-  await assert.rejects(() => access(join(output, "k-brain-x86_64-unknown-linux-gnu")));
+  await assert.rejects(() => prepare({ lock: mismatch.path, target: "x86_64-pc-windows-msvc", artifactDir: false, output, release: true }), /SHA-256 mismatch/);
+  await assert.rejects(() => access(join(output, "k-brain-x86_64-pc-windows-msvc.exe")));
   await new Promise((resolve) => server.close(resolve));
   server = undefined;
   const failed = await fixtureLock({ downloads: {
-    "x86_64-unknown-linux-gnu": { sourceRevision: revision, assets: { backend: "k-brain-linux-x64", computer: "k-brain-computer-linux-x64" }, urls: { backend: "https://example.invalid/k-brain", computer: "https://example.invalid/k-brain-computer" }, sha256: { backend: "0".repeat(64), computer: "0".repeat(64) } },
+    "x86_64-pc-windows-msvc": { sourceRevision: revision, assets: { backend: "k-brain-windows-x64.exe", computer: "k-brain-computer-windows-x64.exe" }, urls: { backend: url, computer: url }, sha256: { backend: "0".repeat(64), computer: "0".repeat(64) } },
   } });
-  await assert.rejects(() => prepare({ lock: failed.path, target: "x86_64-unknown-linux-gnu", artifactDir: false, output: join(failed.directory, "output") }), /download failed|fetch failed|ENOTFOUND|network/i);
+  await assert.rejects(() => prepare({ lock: failed.path, target: "x86_64-pc-windows-msvc", artifactDir: false, output: join(failed.directory, "output") }), /download failed|fetch failed|ENOTFOUND|network/i);
   const noDownloads = await fixtureLock();
-  await assert.rejects(() => prepare({ lock: noDownloads.path, target: "x86_64-unknown-linux-gnu", artifactDir: false, output: join(noDownloads.directory, "output") }), /No pinned K-brain backend and computer artifacts/);
+  await assert.rejects(() => prepare({ lock: noDownloads.path, target: "x86_64-pc-windows-msvc", artifactDir: false, output: join(noDownloads.directory, "output") }), /No pinned K-brain backend and computer artifacts/);
 });
 
 test("retries transient 5xx download failures but not 4xx answers", async () => {
@@ -154,18 +156,18 @@ test("retries transient 5xx download failures but not 4xx answers", async () => 
 
   const missingUrl = await startServer(body, 404);
   const missing = await fixtureLock({ downloads: {
-    "x86_64-unknown-linux-gnu": { sourceRevision: revision, assets: { backend: "k-brain-linux-x64", computer: "k-brain-computer-linux-x64" }, urls: { backend: missingUrl, computer: missingUrl }, sha256: { backend: "1".repeat(64), computer: "1".repeat(64) } },
+    "x86_64-pc-windows-msvc": { sourceRevision: revision, assets: { backend: "k-brain-windows-x64.exe", computer: "k-brain-computer-windows-x64.exe" }, urls: { backend: missingUrl, computer: missingUrl }, sha256: { backend: "1".repeat(64), computer: "1".repeat(64) } },
   } });
-  await assert.rejects(() => prepare({ lock: missing.path, target: "x86_64-unknown-linux-gnu", artifactDir: false, output: join(missing.directory, "output") }), /HTTP 404/);
+  await assert.rejects(() => prepare({ lock: missing.path, target: "x86_64-pc-windows-msvc", artifactDir: false, output: join(missing.directory, "output") }), /HTTP 404/);
   assert.equal(requests, 1);
   await new Promise((resolve) => server.close(resolve));
   requests = 0;
 
   const downUrl = await startServer(body, 200, 99, 503);
   const down = await fixtureLock({ downloads: {
-    "x86_64-unknown-linux-gnu": { sourceRevision: revision, assets: { backend: "k-brain-linux-x64", computer: "k-brain-computer-linux-x64" }, urls: { backend: downUrl, computer: downUrl }, sha256: { backend: "2".repeat(64), computer: "2".repeat(64) } },
+    "x86_64-pc-windows-msvc": { sourceRevision: revision, assets: { backend: "k-brain-windows-x64.exe", computer: "k-brain-computer-windows-x64.exe" }, urls: { backend: downUrl, computer: downUrl }, sha256: { backend: "2".repeat(64), computer: "2".repeat(64) } },
   } });
-  await assert.rejects(() => prepare({ lock: down.path, target: "x86_64-unknown-linux-gnu", artifactDir: false, output: join(down.directory, "output") }), /HTTP 503/);
+  await assert.rejects(() => prepare({ lock: down.path, target: "x86_64-pc-windows-msvc", artifactDir: false, output: join(down.directory, "output") }), /HTTP 503/);
   assert.equal(requests, 6);
 });
 

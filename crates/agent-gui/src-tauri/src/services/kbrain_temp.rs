@@ -6,23 +6,13 @@ use std::process::Command;
 pub(super) fn configure(command: &mut Command, data_root: &Path) -> io::Result<()> {
     let tmp = data_root.join("tmp");
     let builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    let builder = {
-        use std::os::unix::fs::DirBuilderExt;
-        let mut private = builder;
-        private.mode(0o700);
-        private
-    };
     match builder.create(&tmp) {
         Ok(()) => (),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
         Err(e) => return Err(e),
     }
     let metadata = fs::symlink_metadata(&tmp)?;
-    #[cfg(windows)]
     let linked = std::os::windows::fs::MetadataExt::file_attributes(&metadata) & 0x400 != 0;
-    #[cfg(not(windows))]
-    let linked = metadata.file_type().is_symlink();
     if linked || !metadata.is_dir() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -79,7 +69,6 @@ mod tests {
         assert_eq!(fs::read_to_string(&log).unwrap(), "existing");
     }
 
-    #[cfg(windows)]
     #[test]
     fn real_child_writes_under_data_tmp() {
         let root = Fixture::new();
@@ -94,7 +83,6 @@ mod tests {
         );
     }
 
-    #[cfg(windows)]
     #[test]
     fn refuses_directory_junction() {
         let root = Fixture::new();

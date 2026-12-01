@@ -34,15 +34,10 @@ const files = new Set(readdirSync(assetDir));
 const platforms = {};
 
 function targetForArtifact(filename) {
-  if (/macOS-x64\.app\.tar\.gz$/i.test(filename)) return "darwin-x86_64-app";
-  if (/macOS-aarch64\.app\.tar\.gz$/i.test(filename)) return "darwin-aarch64-app";
   if (/Windows-x64-Setup\.exe$/i.test(filename)) return "windows-x86_64-nsis";
   if (/Windows-x64\.msi$/i.test(filename)) return "windows-x86_64-msi";
   if (/Windows-x64-nsis\.zip$/i.test(filename)) return "windows-x86_64-nsis";
   if (/Windows-x64-msi\.zip$/i.test(filename)) return "windows-x86_64-msi";
-  if (/Linux-x86_64\.AppImage$/i.test(filename)) return "linux-x86_64-appimage";
-  if (/Linux-x86_64\.deb$/i.test(filename)) return "linux-x86_64-deb";
-  if (/Linux-x86_64\.rpm$/i.test(filename)) return "linux-x86_64-rpm";
   return null;
 }
 
@@ -60,10 +55,11 @@ for (const file of files) {
   if (!file.endsWith(".sig")) continue;
 
   const artifact = basename(file.slice(0, -".sig".length));
-  if (!files.has(artifact)) continue;
+  if (!files.has(artifact)) throw new Error(`Missing signed artifact: ${artifact}`);
 
   const target = targetForArtifact(artifact);
-  if (!target) continue;
+  if (!target) throw new Error(`Unsupported updater target: ${artifact}; expected Windows x64`);
+  if (platforms[target]) throw new Error(`Duplicate updater artifact for ${target}`);
 
   const signature = readFileSync(join(assetDir, file), "utf8").trim();
   if (!signature) {
@@ -76,24 +72,12 @@ for (const file of files) {
     url: releaseAssetUrl(artifact),
   };
 
-  if (target === "darwin-x86_64-app") {
-    platforms["darwin-x86_64"] = platforms[target];
-  } else if (target === "darwin-aarch64-app") {
-    platforms["darwin-aarch64"] = platforms[target];
-  }
 }
 
 if (platforms["windows-x86_64-nsis"]) {
   platforms["windows-x86_64"] = platforms["windows-x86_64-nsis"];
 } else if (platforms["windows-x86_64-msi"]) {
   platforms["windows-x86_64"] = platforms["windows-x86_64-msi"];
-}
-
-// The updater falls back to the bare `{os}-{arch}` key when the binary lacks
-// the bundler's bundle-type marker, and its unknown-bundle install path treats
-// the payload as an AppImage, so the bare key must point at the AppImage asset.
-if (platforms["linux-x86_64-appimage"]) {
-  platforms["linux-x86_64"] = platforms["linux-x86_64-appimage"];
 }
 
 if (Object.keys(platforms).length === 0) {

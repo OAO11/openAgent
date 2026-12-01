@@ -1,44 +1,6 @@
 import { createLazyMeasurementsView } from './lazy-measurements'
 import { approxEqual, memo, notUndefined } from './utils'
 
-// Browser-aware iOS detection. Programmatic `scrollTo`/`scrollTop` writes
-// during a momentum-scroll cancel the momentum on iOS WebKit, so we defer
-// scroll-position adjustments triggered by mid-scroll resizes until the
-// scroll settles. SSR-safe (returns false when navigator is unavailable).
-let _isIOSResult: boolean | undefined
-const isIOSWebKit = (): boolean => {
-  if (_isIOSResult !== undefined) return _isIOSResult
-  if (typeof navigator === 'undefined') return (_isIOSResult = false)
-  if (/iP(hone|od|ad)/.test(navigator.userAgent)) return (_isIOSResult = true)
-  // iPadOS 13+ reports as MacIntel; touch-points distinguishes it from desktop.
-  const mtp = (navigator as Navigator & { maxTouchPoints?: number })
-    .maxTouchPoints
-  return (_isIOSResult =
-    navigator.platform === 'MacIntel' && mtp !== undefined && mtp > 0)
-}
-
-// WebKit-family detection beyond iOS. macOS WKWebView (Tauri), desktop
-// Safari, and WebKitGTK share the compositor behavior this file works
-// around: during an active wheel/trackpad gesture the compositor owns the
-// viewport and a main-thread scrollTop write can be silently swallowed.
-// Blink/Gecko honor mid-gesture programmatic scrolls, so they are excluded
-// (their UAs carry "AppleWebKit" for legacy reasons only).
-let _isWebKitResult: boolean | undefined
-const isWebKit = (): boolean => {
-  if (_isWebKitResult !== undefined) return _isWebKitResult
-  if (isIOSWebKit()) return (_isWebKitResult = true)
-  if (typeof navigator === 'undefined') return (_isWebKitResult = false)
-  const ua = navigator.userAgent
-  return (_isWebKitResult =
-    /AppleWebKit/.test(ua) && !/Chrome|Chromium|Edg\/|OPR\/|Android/.test(ua))
-}
-
-// Test hook: reset the browser detection caches. Not exported.
-export const _resetIOSDetectionForTests = () => {
-  _isIOSResult = undefined
-  _isWebKitResult = undefined
-}
-
 export { approxEqual, debounce, memo, notUndefined } from './utils'
 export type { NoInfer, PartialKeys } from './utils'
 
@@ -430,7 +392,6 @@ type PendingScrollAnchor = [
   key: Key | null,
   offset: number,
   followOnAppend: ScrollBehavior | null,
-  anchorDelta: number,
 ]
 
 export class Virtualizer<
@@ -469,19 +430,7 @@ export class Virtualizer<
   // subtract their delta here instead of writing scrollTop; a rebase settles
   // the debt back to 0 with one verified write at a safe moment.
   private originOffset = 0
-  // Sum of size-change deltas above-viewport that were skipped during
-  // iOS momentum scroll (writing scrollTop mid-momentum cancels it).
-  // Flushed in a single scrollTo when iOS is fully settled.
-  private _iosDeferredAdjustment = 0
-  // Touch state. iOS WebKit cancels momentum when scrollTop is written, so
-  // we defer adjustments not only during `isScrolling` but also through the
-  // touchstart→touchend window (active drag) and a short tail after
-  // touchend (early-momentum window — iOS only fires touch events once at
-  // the start of momentum, so we use a timer rather than another event).
-  private _iosTouching = false
-  private _iosJustTouchEnded = false
-  private _iosTouchEndTimerId: number | null = null
-  // Subpixel reconciliation. Safari (and Chrome/Firefox under certain DPRs)
+  // Subpixel reconciliation. A fractional display scale can
   // round scrollTop/scrollLeft writes to integer pixels. If we wrote 12345.5
   // but the browser reports back 12346, the next reconcileScroll sees a
   // "target changed" and re-fires scrollTo — a feedback loop that the
@@ -491,8 +440,7 @@ export class Virtualizer<
   // value when the diff is < 1.5 px, distinguishing it from a real user
   // scroll. The +0.5 over Math.abs lets us also absorb the +1 / -1 cases.
   private _intendedScrollOffset: number | null = null
-  // Write-landing verification. Compositor-scrolled viewports (WKWebView on
-  // macOS/iOS during an active wheel/touch gesture) can silently reject a
+  // Write-landing verification. The viewport can reject a
   // main-thread scrollTo. `applyScrollAdjustment` eagerly folds the delta
   // into `scrollOffset` for same-tick coherence, so a swallowed write leaves
   // the mirror diverged from the DOM: ranges are computed for a window the
@@ -748,7 +696,6 @@ export class Virtualizer<
     // estimate-based positions are stale) and then correct in the next
     // frame, producing a visible "jump" on prepend with dynamic sizes.
     let anchorResolved = false
-    let anchorDelta = 0
     if (anchor && this.scrollOffset !== null) {
       const [anchorKey, anchorOffset] = anchor
       const newMeasurements = this.getMeasurements()
@@ -771,7 +718,6 @@ export class Virtualizer<
               this.pendingMin = 0
               this.itemSizeCacheVersion++
             } else {
-              anchorDelta = newOffset - this.scrollOffset
               this.scrollOffset = newOffset
               anchorResolved = true
             }
@@ -785,7 +731,6 @@ export class Virtualizer<
         anchorResolved ? anchor![0] : null,
         anchorResolved ? anchor![1] : 0,
         followOnAppend,
-        anchorDelta,
       ]
     }
   }
@@ -814,7 +759,6 @@ export class Virtualizer<
       this.isScrolling ||
       this.scrollState !== null ||
       this._intendedScrollOffset !== null ||
-      this._iosDeferredAdjustment !== 0 ||
       this.scrollOffset === null ||
       !this.scrollElement
     ) {
@@ -839,31 +783,24 @@ export class Virtualizer<
       console.info('correction', delta)
     }
 
-    if (
-      isIOSWebKit() &&
-      (this.isScrolling || this._iosTouching || this._iosJustTouchEnded)
-    ) {
-      this._iosDeferredAdjustment += delta
-    } else {
-      this._scrollToOffset(this.getScrollOffset(), {
-        adjustments: (this.scrollAdjustments += delta),
-        behavior,
-      })
-      // Eagerly carry the intended target in `scrollOffset` so callers that
-      // read it before the next scroll event — notably the next `resizeItem`
-      // tick's `getVirtualDistanceFromEnd()` / `wasAtEnd` check — see the
-      // post-adjustment position even when the DOM `scrollTop` write was
-      // clamped because the consumer hasn't grown the sizer yet (`notify()`
-      // runs after this in `resizeItem`). Same idea as the eager
-      // `scrollOffset` adjustment for prepend in `setOptions` (#1176). The
-      // adjustment is now baked into `scrollOffset`, so zero
-      // `scrollAdjustments` to keep their sum invariant.
-      if (this.scrollOffset !== null) {
-        this.scrollOffset += this.scrollAdjustments
-        this.scrollAdjustments = 0
-      }
-      this.scheduleScrollWriteVerify()
+    this._scrollToOffset(this.getScrollOffset(), {
+      adjustments: (this.scrollAdjustments += delta),
+      behavior,
+    })
+    // Eagerly carry the intended target in `scrollOffset` so callers that
+    // read it before the next scroll event — notably the next `resizeItem`
+    // tick's `getVirtualDistanceFromEnd()` / `wasAtEnd` check — see the
+    // post-adjustment position even when the DOM `scrollTop` write was
+    // clamped because the consumer hasn't grown the sizer yet (`notify()`
+    // runs after this in `resizeItem`). Same idea as the eager
+    // `scrollOffset` adjustment for prepend in `setOptions` (#1176). The
+    // adjustment is now baked into `scrollOffset`, so zero
+    // `scrollAdjustments` to keep their sum invariant.
+    if (this.scrollOffset !== null) {
+      this.scrollOffset += this.scrollAdjustments
+      this.scrollAdjustments = 0
     }
+    this.scheduleScrollWriteVerify()
   }
 
   // Reads the DOM's current scroll offset directly, bypassing the mirror.
@@ -963,19 +900,6 @@ export class Virtualizer<
       this._idleRebaseRafId = null
     }
     this.scrollState = null
-    // The iOS gesture/deferral state is scoped to the current scroll
-    // element: the touch listeners that maintain it were just removed, and
-    // an in-flight touch keeps targeting the old element (implicit touch
-    // capture), so the new element never reports it. Carrying the state
-    // over would replay a stale deferred delta on the new element's first
-    // flush, and a cleanup that lands mid-touch or inside the post-touchend
-    // grace window would strand _iosTouching / _iosJustTouchEnded as true
-    // (the listener unsub clears the grace timer, and with it the only
-    // pending reset of the flag), deferring every adjustment on the new
-    // element until its next touch cycle.
-    this._iosDeferredAdjustment = 0
-    this._iosTouching = false
-    this._iosJustTouchEnded = false
     // Origin debt is scoped to the current scroll element's DOM scroll
     // position; carrying it to a re-attached element would misplace every
     // row by the stale debt. Same for an in-flight rebase transaction.
@@ -1029,7 +953,7 @@ export class Virtualizer<
         this.options.observeElementOffset(this, (offset, isScrolling) => {
           // A scroll event that reports movement but lands on the offset we
           // already hold — and isn't a self-write read-back — is a spurious
-          // no-op re-emit that Safari/Firefox fire after a re-render's layout
+          // no-op re-emit that browsers fire after a re-render's layout
           // (Chrome doesn't). Treating it as scrolling re-arms `isScrolling`,
           // which forces a render that triggers another such event: an
           // infinite re-render loop. Ignore it. (Self-writes are handled by
@@ -1072,9 +996,7 @@ export class Virtualizer<
                 // that movement as a swallowed write and freeze visible
                 // content for a frame on engines that honor mid-gesture
                 // writes. The genuinely-swallowed case produces no scroll
-                // event at all and is settled by the verify frame instead —
-                // and on WebKit, where swallowing happens, rebase writes are
-                // only issued once the gesture has settled.
+                // event at all and is settled by the verify frame instead.
                 this._pendingRebaseDebt = null
               }
             }
@@ -1099,11 +1021,6 @@ export class Virtualizer<
           this.scrollOffset = offset
           this.isScrolling = isScrolling
 
-          // Flush deferred iOS adjustments if we're now fully settled.
-          // "Fully settled" means: not actively scrolling, no finger on
-          // screen, and the post-touchend grace window has expired.
-          this._flushIosDeferredIfReady()
-
           if (this.scrollState) {
             this.scheduleScrollReconcile()
           }
@@ -1120,60 +1037,6 @@ export class Virtualizer<
         }),
       )
 
-      // Touch event listeners (iOS-aware deferral). We attach unconditionally
-      // — the listeners are passive and cheap; on non-touch devices they
-      // simply never fire. The gating by isIOSWebKit() lives in resizeItem
-      // and _flushIosDeferredIfReady so we only burn the path on iOS.
-      if ('addEventListener' in this.scrollElement) {
-        const scrollEl = this.scrollElement as unknown as EventTarget
-        const onTouchStart = () => {
-          this._iosTouching = true
-          this._iosJustTouchEnded = false
-          if (this._iosTouchEndTimerId !== null && this.targetWindow != null) {
-            this.targetWindow.clearTimeout(this._iosTouchEndTimerId)
-            this._iosTouchEndTimerId = null
-          }
-        }
-        const onTouchEnd = () => {
-          this._iosTouching = false
-          if (!isIOSWebKit() || this.targetWindow == null) {
-            // Non-iOS: nothing more to track. Just clear the touching flag.
-            return
-          }
-          this._iosJustTouchEnded = true
-          // After ~150 ms with no scroll/touch events, momentum is done.
-          this._iosTouchEndTimerId = this.targetWindow.setTimeout(() => {
-            this._iosJustTouchEnded = false
-            this._iosTouchEndTimerId = null
-            // After the grace window, attempt to flush. The scroll event
-            // for momentum decay may have already fired before our timer.
-            this._flushIosDeferredIfReady()
-            // Same for origin debt: if the last scroll event fired inside
-            // the grace window, its rebase attempt was deferred and no
-            // further scroll event will come — settle it now.
-            this.maybeRebaseOrigin()
-          }, 150)
-        }
-        scrollEl.addEventListener(
-          'touchstart',
-          onTouchStart,
-          addEventListenerOptions,
-        )
-        scrollEl.addEventListener(
-          'touchend',
-          onTouchEnd,
-          addEventListenerOptions,
-        )
-        this.unsubs.push(() => {
-          scrollEl.removeEventListener('touchstart', onTouchStart)
-          scrollEl.removeEventListener('touchend', onTouchEnd)
-          if (this._iosTouchEndTimerId !== null && this.targetWindow != null) {
-            this.targetWindow.clearTimeout(this._iosTouchEndTimerId)
-            this._iosTouchEndTimerId = null
-          }
-        })
-      }
-
       this._scrollToOffset(this.getScrollOffset(), {
         adjustments: undefined,
         behavior: undefined,
@@ -1184,32 +1047,18 @@ export class Virtualizer<
     this.pendingScrollAnchor = null
 
     if (anchor && this.scrollElement && this.options.enabled) {
-      const [key, _offset, followOnAppend, anchorDelta] = anchor
+      const [key, _offset, followOnAppend] = anchor
 
       if (key !== null && !followOnAppend) {
         // scrollOffset was eagerly adjusted in setOptions so the
         // virtualizer already computed the correct range during render.
         // Now sync the browser's actual scroll position to match.
         // Skip when followOnAppend is set — scrollToEnd will handle it.
-        //
-        // On iOS WebKit, writing scrollTop during touch/momentum cancels
-        // the in-flight scroll. Defer the DOM sync the same way
-        // applyScrollAdjustment does — accumulate the delta and let
-        // _flushIosDeferredIfReady handle it once the scroll settles.
-        if (
-          isIOSWebKit() &&
-          (this.isScrolling || this._iosTouching || this._iosJustTouchEnded)
-        ) {
-          if (anchorDelta !== 0) {
-            this._iosDeferredAdjustment += anchorDelta
-          }
-        } else {
-          this._scrollToOffset(this.getScrollOffset(), {
-            adjustments: undefined,
-            behavior: undefined,
-          })
-          this.scheduleScrollWriteVerify()
-        }
+        this._scrollToOffset(this.getScrollOffset(), {
+          adjustments: undefined,
+          behavior: undefined,
+        })
+        this.scheduleScrollWriteVerify()
       }
 
       if (followOnAppend) {
@@ -1227,8 +1076,7 @@ export class Virtualizer<
   }
 
   // Settle outstanding origin debt on the next frame, for debt created
-  // outside a scroll event. maybeRebaseOrigin's own gates still apply: a
-  // WebKit gesture in flight defers to the settle-time scroll event as usual.
+  // outside a scroll event.
   private scheduleIdleRebase = () => {
     if (this.options.scrollAnchoring !== 'origin' || this.originOffset === 0) {
       return
@@ -1237,34 +1085,6 @@ export class Virtualizer<
     this._idleRebaseRafId = this.targetWindow.requestAnimationFrame(() => {
       this._idleRebaseRafId = null
       this.maybeRebaseOrigin()
-    })
-  }
-
-  // Apply any accumulated iOS-deferred scroll adjustment, but only when we're
-  // truly settled — not actively scrolling, not under an active touch, and
-  // past the post-touchend grace window. Called from the scroll callback
-  // and the touchend grace-timer.
-  private _flushIosDeferredIfReady = () => {
-    if (this._iosDeferredAdjustment === 0) return
-    if (this.isScrolling) return
-    if (this._iosTouching) return
-    if (this._iosJustTouchEnded) return
-    // Phase 2b: Safari elastic-overscroll (rubber-band) lets scrollTop go
-    // negative or beyond scrollHeight - clientHeight. Writing scrollTop
-    // while in that zone snaps the page back to the clamped value at the
-    // end of the bounce, often discarding the user's intent. Skip the
-    // flush; the next in-bounds scroll event will retry.
-    const cur = this.getScrollOffset()
-    const max = this.getMaxScrollOffset()
-    if (cur < 0 || cur > max) return
-    const delta = this._iosDeferredAdjustment
-    this._iosDeferredAdjustment = 0
-    // Roll the deferred delta into the running accumulator so any resize
-    // landing between now and the resulting scroll event computes from the
-    // post-flush offset rather than the stale one.
-    this._scrollToOffset(cur, {
-      adjustments: (this.scrollAdjustments += delta),
-      behavior: undefined,
     })
   }
 
@@ -1970,23 +1790,6 @@ export class Virtualizer<
     if (this.originOffset === 0) return
     // Programmatic scrolls own their own convergence loop.
     if (this.scrollState) return
-    // A rebase must shift the layout and write scrollTop in the same pass.
-    // Mid-gesture that write is unsafe across the whole WebKit family: on
-    // iOS it would be deferred (writing scrollTop cancels the momentum),
-    // and on macOS WKWebView / desktop Safari the compositor owns the
-    // viewport during a wheel gesture and can silently swallow the write —
-    // the already-shifted layout would detach from the real viewport, the
-    // exact jump this mode exists to remove. Wait for the gesture to
-    // settle instead: scroll events keep arriving through momentum decay,
-    // so the idle rebase below still runs promptly, and a settle-time
-    // write that lands is visually a no-op. Blink/Gecko honor mid-gesture
-    // writes, so the forced paths below stay live there.
-    if (
-      isWebKit() &&
-      (this.isScrolling || this._iosTouching || this._iosJustTouchEnded)
-    ) {
-      return
-    }
     const size = this.getSize()
     const nearTop =
       this.getScrollOffset() < size * 2 + Math.abs(this.originOffset)
@@ -2005,8 +1808,7 @@ export class Virtualizer<
     const preWriteOffset = this.getScrollOffset()
     const delta = -this.originOffset
     // Positive debt larger than the current offset means the viewport has
-    // already entered the blank band the debt opened at the top (WebKit
-    // defers rebases through a fling). The layout must still close the whole
+    // already entered the blank band the debt opened at the top. The layout must still close the whole
     // band, but the viewport can only follow to 0: the part it cannot follow
     // is a one-time, unavoidable visible shift — not residual to return to
     // the origin, which would re-open the band and retry forever. Arm the

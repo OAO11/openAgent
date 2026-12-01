@@ -33,6 +33,7 @@ export function verifyUpdaterArtifact(artifact, publicKeyText, signatureText) {
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const [artifactPath, publicKeyPath] = process.argv.slice(2);
   if (!artifactPath || !publicKeyPath) throw new Error('Usage: verify-updater-artifact.mjs <Setup.exe> <public-key.txt>');
+  if (!/-Windows-x64-Setup\.exe$/i.test(artifactPath)) throw new Error("Unsupported updater artifact: expected Windows x64 Setup.exe");
   const artifact = readFileSync(artifactPath);
   const publicKey = readFileSync(publicKeyPath, 'utf8');
   const signature = readFileSync(artifactPath + '.sig', 'utf8');

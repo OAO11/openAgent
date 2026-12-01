@@ -1,5 +1,4 @@
 import {
-  WorkspaceOverlayTitleBar,
   workspaceOverlayStackClassName,
 } from "@liveagent/adapters/workspacePreview";
 import type { AppSettings, EffectiveTheme } from "@liveagent/app/lib/settings";
@@ -96,7 +95,6 @@ function WorkspaceOverlayLoading(props: { className: string; label: string }) {
         workspaceOverlayStackClassName,
       )}
     >
-      <WorkspaceOverlayTitleBar />
       <div className="flex min-h-0 flex-1 items-center justify-center">{label}</div>
     </div>
   );

@@ -1368,7 +1368,7 @@ function SkillsHubContent(props: SkillsHubPageProps) {
         exitBulkMode();
         return;
       }
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
+      if (event.ctrlKey && event.key.toLowerCase() === "a") {
         const target = event.target as HTMLElement | null;
         if (
           target &&

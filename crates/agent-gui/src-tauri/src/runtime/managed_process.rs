@@ -13,8 +13,6 @@ use tauri::Emitter;
 
 use crate::runtime::managed_process_journal as journal;
 use crate::runtime::platform::{expand_tilde_path, strip_windows_verbatim_prefix};
-#[cfg(all(test, unix))]
-use crate::runtime::process::signal_process_tree_by_pid;
 use crate::runtime::process::{
     child_process_identity, kill_child_process_tree_best_effort, match_identity,
     probe_process_identity, probe_process_start_time, process_start_time_ms,
@@ -614,7 +612,7 @@ impl ManagedProcessRegistry {
             .map_err(|err| format!("Failed to open process log: {err}"))?;
         // 写围栏锚定工作区根;dev server 等常驻进程通常要监听端口,是否放网络
         // 由调用方经 SandboxOptions 决定。isolated 常驻进程须在 LiveAgent 退出后
-        // 存活,透传给沙箱规格以省略 Linux 的 --die-with-parent 死亡耦合。
+        // 存活，透传给沙箱启动器。
         let sandbox_spec = sandbox_options.map(|options| {
             let mut spec = SandboxSpec::from_options(workdir.clone(), options);
             spec.isolated = isolated;

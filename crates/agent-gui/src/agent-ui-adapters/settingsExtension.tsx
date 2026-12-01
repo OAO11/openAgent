@@ -1,7 +1,6 @@
 import { Archive, HardDrive, Info, Keyboard } from "@liveagent/ui/components/IconSet";
 import type { SettingsSectionDefinition, UiExtensionSlots } from "@liveagent/ui/contracts/registry";
 import type { SettingsSearchExtension } from "@liveagent/ui/lib/settings/settingsSearchIndex";
-import { isMacOsTauri, MacOsTitleBarSpacer } from "../components/MacOsTitleBarSpacer";
 import { AboutSection } from "../pages/settings/AboutSection";
 import { BackupSyncSection } from "../pages/settings/BackupSyncSection";
 import { DataDirectorySection } from "../pages/settings/DataDirectorySection";
@@ -21,12 +20,7 @@ export function createSettingsExtension(props: SettingsPageProps): {
     surface: "desktop",
     iconClassName: "size-3.5",
     search: desktopSettingsSearch,
-    slots: {
-      sidebarLeading: isMacOsTauri() ? (
-        <div data-tauri-drag-region className="h-38px shrink-0" />
-      ) : null,
-      mainLeading: <MacOsTitleBarSpacer />,
-    },
+    slots: {},
     sections: [
       {
         id: "shortcuts",

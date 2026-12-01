@@ -1062,7 +1062,7 @@ export const SETTINGS_ZH_CN = {
   "settings.localGatewayError.desktopDirectory": "无法定位桌面端程序目录。",
   "settings.providerModelsNeedApiKey": "地址已修改，需要重新填写 API Key 才能自动获取模型列表。",
   "shortcuts.inAppDesc":
-    "在 openAgent 窗口获得焦点时生效。点击快捷键后按下新的组合键即可修改，Esc 取消。不含 Ctrl 或 ⌘ 的快捷键在输入框中打字时不会触发。",
+    "在 openAgent 窗口获得焦点时生效。点击快捷键后按下新的组合键即可修改，Esc 取消。不含 Ctrl 的快捷键在输入框中打字时不会触发。",
   "shortcuts.group.general": "通用",
   "shortcuts.group.navigation": "导航",
   "shortcuts.group.composer": "消息输入框",

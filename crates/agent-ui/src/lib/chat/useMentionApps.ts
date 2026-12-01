@@ -34,9 +34,7 @@ const EMPTY_APPS: MentionComposerApp[] = [];
  * 臂），列出的是**桌面宿主本机**的已安装应用，与远程会话跑在桌面、
  * cua-driver 操作桌面屏幕的模型一致。
  *
- * 平台收窄：枚举实现见 services/cua_driver/installed_apps.rs——macOS 扫
- * 应用目录、Windows 扫开始菜单快捷方式，其他平台（Linux 等）返回空
- * 列表，@ 弹层不出现应用分组。
+ * Windows 候选来自桌面宿主的开始菜单快捷方式。
  */
 export function useMentionApps(mcpServers: readonly McpServerConfig[], isAgentMode: boolean) {
   const cuaEnabled = useMemo(

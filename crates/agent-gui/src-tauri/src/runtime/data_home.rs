@@ -34,20 +34,27 @@ pub(crate) fn home_dir() -> Option<PathBuf> {
 
 /// Windows release builds keep application data next to the installed executable.
 pub(crate) fn install_local() -> bool {
-    cfg!(all(windows, not(debug_assertions)))
+    cfg!(not(debug_assertions))
 }
 
 fn installation_data_root(executable: &Path) -> Option<PathBuf> {
-    if !executable.is_absolute() { return None; }
+    if !executable.is_absolute() {
+        return None;
+    }
     executable.parent().map(|parent| parent.join("data"))
 }
 
 pub(crate) fn prepare_install_data() -> std::io::Result<()> {
-    if !install_local() { return Ok(()); }
+    if !install_local() {
+        return Ok(());
+    }
     let root = data_root().ok_or_else(|| std::io::Error::other("无法确定安装目录"))?;
     std::fs::create_dir_all(&root)?;
     let probe = root.join(format!(".write-check-{}", std::process::id()));
-    let file = std::fs::OpenOptions::new().create_new(true).write(true).open(&probe)?;
+    let file = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&probe)?;
     drop(file);
     std::fs::remove_file(probe)
 }
@@ -122,7 +129,9 @@ pub(crate) fn data_root() -> Option<PathBuf> {
         .get_or_init(|| {
             // Installed Windows builds cannot be redirected by developer variables
             // or a stale relocation pointer from a preview installation.
-            if install_local() { return default_data_root(); }
+            if install_local() {
+                return default_data_root();
+            }
             resolve_data_root(
                 |name| std::env::var_os(name),
                 || {
@@ -137,7 +146,9 @@ pub(crate) fn data_root() -> Option<PathBuf> {
 /// Environment variables that pin the data location and therefore disable
 /// relocation from settings.
 pub(crate) fn data_root_env_override() -> Option<&'static str> {
-    if install_local() { return None; }
+    if install_local() {
+        return None;
+    }
     ["OPENAGENT_CONFIG_DIR", "OPENAGENT_HOME"]
         .into_iter()
         .find(|name| std::env::var_os(name).is_some())
@@ -150,7 +161,10 @@ mod tests {
     #[test]
     fn installed_data_is_alongside_executable_even_with_spaces() {
         let install = std::env::temp_dir().join("openAgent installed");
-        assert_eq!(installation_data_root(&install.join("openAgent.exe")), Some(install.join("data")));
+        assert_eq!(
+            installation_data_root(&install.join("openAgent.exe")),
+            Some(install.join("data"))
+        );
         assert_eq!(installation_data_root(Path::new("openAgent.exe")), None);
     }
 
@@ -158,7 +172,6 @@ mod tests {
     fn debug_preview_does_not_switch_existing_profile() {
         assert!(!install_local());
     }
-
 
     #[test]
     fn openagent_ignores_other_products_environment() {

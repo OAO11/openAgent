@@ -18,17 +18,6 @@ pub async fn chat_notification_deliver(
     .await
 }
 
-/// Sets (or clears with `None`/0) the Dock / taskbar badge count.
-#[tauri::command]
-pub fn app_set_badge_count(app: tauri::AppHandle, count: Option<i64>) -> Result<(), String> {
-    use tauri::Manager;
-    let count = count.filter(|value| *value > 0);
-    let Some(window) = app.get_webview_window(crate::MAIN_WINDOW_LABEL) else {
-        return Ok(());
-    };
-    window.set_badge_count(count).map_err(|e| e.to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use crate::services::planning::notification::{

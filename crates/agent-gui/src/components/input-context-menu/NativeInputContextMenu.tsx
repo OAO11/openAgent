@@ -72,8 +72,7 @@ export function useNativeInputContextMenu(): {
   const targetRef = useRef<MenuTarget | null>(null);
   const selectionEpoch = useRef(0);
 
-  // Selection captured on right-mousedown, before WebKit's context-menu
-  // preparation mutates it (see onRootMouseDownCapture).
+  // Keep the selection from before the native context menu opens.
   const preClickRef = useRef<{
     target: MenuTarget;
     wasFocused: boolean;
@@ -87,14 +86,7 @@ export function useNativeInputContextMenu(): {
     setSnapshot(null);
   }, []);
 
-  // Right-mousedown must not disturb the caret/selection before the menu
-  // opens — Chromium moves the caret on the default action (cancellable),
-  // while macOS WebKit selects the word/token under the pointer during
-  // context-menu preparation, AFTER mousedown and regardless of
-  // preventDefault. So: cancel what we can, and snapshot the true selection
-  // here so the contextmenu handler can restore it over whatever the engine
-  // selected in between. Capture phase so inner stopPropagation cannot skip
-  // it.
+  // Capture before the default right-click action can move the caret.
   const onRootMouseDownCapture = useCallback((event: ReactMouseEvent<HTMLElement>) => {
     if (event.button !== 2) return;
     if (event.defaultPrevented) return;
@@ -132,7 +124,7 @@ export function useNativeInputContextMenu(): {
       }
 
       // Prefer the pre-mousedown snapshot: by now the engine may have
-      // word-selected under the pointer (macOS WebKit). Fall back to the
+      // changed the selection under the pointer. Fall back to the
       // live state for keyboard-invoked menus.
       const preClick = preClickRef.current;
       preClickRef.current = null;

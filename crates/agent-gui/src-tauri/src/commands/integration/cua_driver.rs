@@ -10,7 +10,7 @@ use tauri::AppHandle;
 
 use crate::services::cua_driver::installed_apps::InstalledApp;
 use crate::services::cua_driver::{
-    self, CuaDriverPermissions, CuaDriverProbe, InstallCommandPreview, SelfIdentity, SelfWindowRect,
+    self, CuaDriverProbe, InstallCommandPreview, SelfIdentity, SelfWindowRect,
 };
 
 /// 探测二进制位置、版本与 MCP 调用方式。未安装返回 `installed: false`，
@@ -43,25 +43,6 @@ pub async fn cua_driver_install(app: AppHandle) -> Result<CuaDriverProbe, String
         .map_err(|error| format!("cua_driver_install join failed: {error}"))?
 }
 
-/// 读取 macOS 的 Accessibility / Screen Recording 授权状态。只读，
-/// 不触发系统授权弹窗。非 macOS 返回 `supported: false`。
-#[tauri::command(rename_all = "camelCase")]
-pub async fn cua_driver_permissions_status() -> Result<CuaDriverPermissions, String> {
-    tauri::async_runtime::spawn_blocking(cua_driver::permissions_status)
-        .await
-        .map_err(|error| format!("cua_driver_permissions_status join failed: {error}"))
-}
-
-/// 触发上游的授权引导：拉起 CuaDriver.app 并请求两项权限。会弹系统
-/// 对话框——授权归属 CuaDriver.app（而非 LiveAgent），这是上游推荐的
-/// 唯一正确路径。
-#[tauri::command(rename_all = "camelCase")]
-pub async fn cua_driver_permissions_grant() -> Result<CuaDriverPermissions, String> {
-    tauri::async_runtime::spawn_blocking(cua_driver::permissions_grant)
-        .await
-        .map_err(|error| format!("cua_driver_permissions_grant join failed: {error}"))?
-}
-
 /// LiveAgent 自身的进程身份。前端用它把 cua-driver 的窗口 / 应用列表里
 /// 属于宿主的记录裁掉，并拦下直接以宿主 pid 为目标的调用。只读。
 #[tauri::command(rename_all = "camelCase")]
@@ -92,11 +73,8 @@ pub fn cua_driver_frontmost_pid() -> Result<u32, String> {
 /// 以宿主为目标的操作，把它留在候选里只会让用户选中一个必然失败的项。
 /// 只读；扫目录 + 逐个读 plist 有 IO 量，走 spawn_blocking。
 #[tauri::command(rename_all = "camelCase")]
-pub async fn cua_driver_list_installed_apps(app: AppHandle) -> Result<Vec<InstalledApp>, String> {
-    let host_identifier = app.config().identifier.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        cua_driver::installed_apps::list_installed_apps(&host_identifier)
-    })
-    .await
-    .map_err(|error| format!("cua_driver_list_installed_apps join failed: {error}"))
+pub async fn cua_driver_list_installed_apps() -> Result<Vec<InstalledApp>, String> {
+    tauri::async_runtime::spawn_blocking(cua_driver::installed_apps::list_installed_apps)
+        .await
+        .map_err(|error| format!("cua_driver_list_installed_apps join failed: {error}"))
 }

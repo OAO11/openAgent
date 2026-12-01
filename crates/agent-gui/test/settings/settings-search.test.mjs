@@ -166,7 +166,6 @@ test("palette lists individual settings that open the section at the row", () =>
   const build = (settingsSearch) =>
     buildCommandPaletteActions({
       t: en,
-      isMac: true,
       onOpenSettings: (section) => opened.push([section, navigation.takeSettingsAnchor()]),
       settingsSearch,
     }).filter((action) => action.id.startsWith("setting:"));

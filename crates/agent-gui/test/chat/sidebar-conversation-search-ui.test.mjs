@@ -29,7 +29,7 @@ test("sidebar exposes a Codex-style conversation search entry", () => {
   assert.match(sidebarSource, /setConversationSearchOpen\(true\)/);
   assert.match(sidebarSource, /<ConversationSearchDialog/);
   assert.doesNotMatch(sidebarSource, /conversationSearchShortcutLabel|<kbd/);
-  assert.doesNotMatch(sidebarSource, /⌘K \/ Ctrl\+K|event\.key\.toLowerCase\(\) !== "k"/);
+  assert.doesNotMatch(sidebarSource, /event\.key\.toLowerCase\(\) !== "k"/);
 });
 
 test("conversation search uses the configurable desktop shortcut action end to end", () => {

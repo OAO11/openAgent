@@ -13,7 +13,7 @@ export type McpOauthState = "none" | "authorized" | "expired";
 export type McpOauthStatus = {
   state: McpOauthState;
   refreshable: boolean;
-  /** "keychain" | "file" | "unknown"（file = Linux 无 secret-service 的降级存储）。 */
+  /** "keychain" | "file" | "unknown"。 */
   storage: string;
   expiresAtMs?: number;
   issuer?: string;

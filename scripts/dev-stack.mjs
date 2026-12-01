@@ -24,10 +24,7 @@ import { desktopBackendReady } from "./dev-stack-readiness.mjs";
 
 const scriptPath = resolve(import.meta.filename);
 const repoRoot = realpathSync(resolve(import.meta.dirname, ".."));
-const userKey =
-  typeof process.getuid === "function"
-    ? String(process.getuid())
-    : (process.env.USERNAME ?? "user");
+const userKey = process.env.USERNAME ?? "user";
 const stateDir = resolve(
   process.env.LIVEAGENT_DEV_STATE_DIR ?? defaultDevStateDir(repoRoot, userKey),
 );
@@ -164,9 +161,12 @@ async function httpReady(service, requireVisible = false) {
 
 function serviceCommand(service) {
   if (service !== "desktop") fail("only desktop is supported");
+  const pnpm = process.env.npm_execpath;
+  if (!pnpm) fail("Start the desktop stack with pnpm dev:stack");
+  const standalone = /\.exe$/i.test(pnpm);
   return {
-    args: ["--dir", "crates/agent-gui", "tauri", "dev"],
-    command: "pnpm",
+    args: [...(standalone ? [] : [pnpm]), "--dir", "crates/agent-gui", "tauri", "dev"],
+    command: standalone ? pnpm : process.execPath,
     cwd: repoRoot,
     env: {
       ...process.env,
@@ -313,24 +313,11 @@ async function startService(service) {
 }
 
 function killProcessTree(pid, force = false) {
-  if (process.platform === "win32") {
-    const result = spawnSync("taskkill", ["/PID", String(pid), "/T", ...(force ? ["/F"] : [])], {
-      stdio: "ignore",
-      windowsHide: true,
-    });
-    return result.status === 0;
-  }
-  try {
-    process.kill(-pid, force ? "SIGKILL" : "SIGTERM");
-    return true;
-  } catch {
-    try {
-      process.kill(pid, force ? "SIGKILL" : "SIGTERM");
-      return true;
-    } catch {
-      return false;
-    }
-  }
+  const result = spawnSync("taskkill.exe", ["/PID", String(pid), "/T", ...(force ? ["/F"] : [])], {
+    stdio: "ignore",
+    windowsHide: true,
+  });
+  return result.status === 0;
 }
 
 async function stopService(service) {

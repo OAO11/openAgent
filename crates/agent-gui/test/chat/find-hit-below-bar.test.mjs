@@ -51,7 +51,6 @@ async function scrollAfterFind(matchTop) {
       scrollViewport: viewport,
       source,
       scrollToRowKey: () => {},
-      isMac: false,
     });
     openFind = find.openFind;
     const viewportRef = React.useCallback((element) => {

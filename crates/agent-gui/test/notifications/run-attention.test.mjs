@@ -7,7 +7,6 @@ const {
   createUnreadConversationStore,
   diffRunAttention,
   resolveRunAttention,
-  runAttentionBadgeCount,
 } = loader.loadModule("src/lib/notifications/runAttention.ts");
 
 function state({ running = [], approvals = [], questions = [] } = {}) {
@@ -85,13 +84,6 @@ test("a backgrounded window gets a banner; the visible conversation is not marke
       { visibleConversationId: "b", windowFocused: false },
     ),
     { markUnread: false, notify: true },
-  );
-});
-
-test("badge counts each conversation once across unread and blocked sets", () => {
-  assert.equal(
-    runAttentionBadgeCount(new Set(["a", "b"]), new Set(["b", "c"]), new Set(["c", "d"])),
-    4,
   );
 });
 

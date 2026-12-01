@@ -19,11 +19,12 @@
 //
 // Usage:
 //   node scripts/smoke-frontend-bundle.mjs [--app gui] [--dist DIR]
-//     [--browser chromium|webkit|all] [--runs N] [--kbrain-url URL]
+//     [--browser chromium] [--runs N] [--kbrain-url URL]
 //     [--json out.json] [--screenshot out.png] [--cpu-throttle 4 (chromium)]
 // Playwright is not a workspace dependency: install it next to the script
 // runner (`npm i --no-save playwright-core`) or point PLAYWRIGHT_CORE at its
-// entry module. Browsers come from `npx playwright install chromium webkit`.
+// entry module. Set CHROME_PATH to an existing Windows Edge or Chrome executable,
+// or install Playwright's Chromium browser.
 //
 // `--app gui` (default) boots the desktop frontend against the fake K-brain
 // and waits for the main UI. Run it locally after pnpm build:gui.
@@ -66,7 +67,7 @@ export function parseArguments(argv) {
     else if (flag === "--dist") options.dist = path.resolve(take());
     else if (flag === "--browser") {
       const browser = take();
-      options.browsers = browser === "all" ? ["chromium", "webkit"] : [browser];
+      options.browsers = [browser];
     } else if (flag === "--runs") options.runs = Math.max(1, Number(take()) || 1);
     else if (flag === "--kbrain-url") options.kbrainUrl = take().replace(/\/+$/, "");
     else if (flag === "--json") options.json = path.resolve(take());
@@ -76,7 +77,7 @@ export function parseArguments(argv) {
     else throw new Error(`unknown option: ${flag}`);
   }
   for (const browser of options.browsers) {
-    if (browser !== "chromium" && browser !== "webkit") {
+    if (browser !== "chromium") {
       throw new Error(`unsupported browser: ${browser}`);
     }
   }
@@ -234,7 +235,7 @@ function classifyConsole(text) {
 }
 
 async function runOnce(playwright, browserName, options, origin, chunks) {
-  const browser = await playwright[browserName].launch({ headless: true });
+  const browser = await playwright[browserName].launch({ headless: true, executablePath: process.env.CHROME_PATH || undefined });
   const context = await browser.newContext({ viewport: { width: 1280, height: 860 } });
   await routeBackend(context, options.kbrainUrl, origin);
   const page = await context.newPage();

@@ -33,7 +33,7 @@ export const EN_US_COMMON_TRANSLATIONS = {
   "trajectory.toolbar.searchPlaceholder": "Search",
   "trajectory.timeline.aria": "Trajectory timeline",
   "trajectory.timeline.hint":
-    "Drag to zoom/focus; Ctrl/⌘ + wheel zooms; double-click or Esc resets",
+    "Drag to zoom/focus; Ctrl + wheel zooms; double-click or Esc resets",
   "trajectory.timeline.laneInput": "Input",
   "trajectory.timeline.laneModel": "Model",
   "trajectory.timeline.laneTools": "Tools",
@@ -180,7 +180,7 @@ export const EN_US_COMMON_TRANSLATIONS = {
   "chat.annotate.textPlaceholder": "Type text…",
   "chat.annotate.markerPlaceholder": "Label (optional)",
   "chat.annotate.includeNote": "Also send marker labels as a text note",
-  "chat.annotate.hint": "Space + drag or middle mouse to pan; Ctrl/⌘ + scroll to zoom",
+  "chat.annotate.hint": "Space + drag or middle mouse to pan; Ctrl + scroll to zoom",
   "chat.annotate.cancel": "Cancel",
   "chat.annotate.save": "Save",
   "chat.annotate.saving": "Saving…",
@@ -356,7 +356,7 @@ export const EN_US_COMMON_TRANSLATIONS = {
   "chat.conversationDeleteWarning": "This cannot be undone",
   "chat.conversationBulkSelect": "Select multiple",
   "chat.conversationBulkSelectHint":
-    "Select conversations (Shift for a range, Ctrl/Command to toggle one)",
+    "Select conversations (Shift for a range, Ctrl to toggle one)",
   "chat.conversationBulkSelectedCount": "{count} selected",
   "chat.conversationBulkDelete": "Delete selected conversations",
   "chat.conversationBulkDeleteConfirmOne": "Delete 1 conversation?",
@@ -653,7 +653,7 @@ export const EN_US_COMMON_TRANSLATIONS = {
   "chat.safety.sandboxUnavailable": "K-brain cannot sandbox commands on this machine",
   // Follows chat.safety.sandboxUnavailable when run_sandbox.path_protection is false.
   "chat.safety.sandboxNoPathProtection":
-    "protected paths (.liveagent, .git/hooks) can't be kept read-only with the Landlock fallback; install bubblewrap or allow unprivileged user namespaces",
+    "this sandbox cannot keep protected paths (.liveagent, .git/hooks) read-only, so this mode is unavailable",
   "chat.safety.sandboxOfflineUnavailable":
     "K-brain cannot cut the sandbox off from the network on this machine",
   // Windows: K-brain's sandbox setup (POST /v1/sandbox/setup) enables the offline sandbox.

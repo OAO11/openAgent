@@ -32,7 +32,9 @@
       "binaries/k-brain",
       "binaries/k-brain-computer"
     ],
-    "targets": "all",
+    "targets": [
+      "nsis"
+    ],
     "resources": {
       "../browser-extension": "browser-extension",
       "icons/icon-windows.ico": "icons/openagent-logo.ico",
@@ -42,34 +44,23 @@
       "../../../resources/prompts/LICENSE.agency-agents": "licenses/agency-agents-MIT.txt"
     },
     "icon": [
-      "icons/32x32.png",
-      "icons/128x128.png",
-      "icons/128x128@2x.png",
-      "icons/icon.png",
-      "icons/icon.icns",
-      "icons/icon.ico"
+      "icons/32x32-windows.png",
+      "icons/128x128-windows.png",
+      "icons/128x128@2x-windows.png",
+      "icons/icon-windows.png",
+      "icons/icon-windows.ico"
     ],
-    "macOS": {
-      "dmg": {
-        "background": "dmg/background.png",
-        "windowSize": {
-          "width": 660,
-          "height": 400
-        },
-        "appPosition": {
-          "x": 180,
-          "y": 210
-        },
-        "applicationFolderPosition": {
-          "x": 480,
-          "y": 210
-        }
-      }
-    },
     "windows": {
       "nsis": {
-        "installerIcon": "icons/icon.ico",
-        "installerHooks": "windows/installer-hooks.nsh"
+        "installerIcon": "icons/icon-windows.ico",
+        "installerHooks": "windows/installer-hooks.nsh",
+        "compression": "lzma",
+        "installMode": "currentUser",
+        "displayLanguageSelector": true,
+        "languages": [
+          "SimpChinese",
+          "English"
+        ]
       }
     }
   },

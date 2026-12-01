@@ -1,31 +1,5 @@
-//! 已安装应用枚举，供输入框 @ 提及（computer use 的操作目标）。
-//!
-//! 语义是「已安装」而不是「正在运行」——cua-driver 自己的 `list_apps`
-//! 报告的是运行中的进程，而 @ 提及要的是"打开 Safari 做…"这类还没
-//! 启动的目标，所以宿主自己扫应用目录。
-//!
-//! macOS：扫 `/Applications`、`/System/Applications` 与 `~/Applications`
-//! 的顶层 `.app` bundle，读 `Contents/Info.plist` 取 bundle id 与显示名。
-//!
-//! Windows：扫系统与用户两处开始菜单 `Programs` 目录下的 `.lnk` 快捷
-//! 方式（这正是"用户可启动的已安装应用"的用户认知边界），解析快捷方式
-//! 拿到目标 `.exe` 的绝对路径作稳定身份——Windows 没有 bundle id，
-//! `bundle_id` 留空，前端整条链路（token/身份键/图标注册表）本就以
-//! path 兜底。MSIX/UWP 应用不在开始菜单放 `.lnk`，暂不覆盖。
-//!
-//! 其他平台返回空列表——cua-driver 在那些平台上按进程名/窗口寻址，
-//! 没有等价的"已安装应用"稳定标识，前端对空列表的行为就是不显示应用
-//! 分组，无需平台分支。
-//!
-//! 图标一律交给系统 API 统一取（macOS `NSWorkspace.iconForFile`、
-//! Windows `SHGetFileInfoW`）而不是自己解 `.icns`/`.ico`：现代应用的
-//! 图标常在 Assets.car / 资源段里，清单字段根本不存在，只有系统 API
-//! 能统一取到。取回后转 32px PNG data URL（弹层行渲染 16 逻辑像素，
-//! 32 物理像素覆盖 retina/高 DPI），随列表一次性返回——列表在会话内
-//! 只取一次，几百 KB 的一次性载荷可接受，换来前端零额外往返。
-//!
-//! 宿主自己（LiveAgent.app）被有意从结果中剔除：`cuaSelfGuard` 会拒绝
-//! 一切以宿主为目标的操作，把它留在候选里等于让用户选一个必然失败的项。
+//! Discover Start Menu shortcuts, excluding the host executable. Windows apps
+//! are addressed by executable path; the wire-format bundle ID stays empty.
 
 use serde::Serialize;
 
@@ -33,8 +7,7 @@ use serde::Serialize;
 #[serde(rename_all = "camelCase")]
 pub struct InstalledApp {
     pub name: String,
-    /// macOS bundle id。理论上 Info.plist 可以缺失它；此时不返回该项，
-    /// 因为没有稳定身份的应用无法被 CUA 工具可靠寻址。
+    /// Reserved for the shared application identity protocol.
     pub bundle_id: String,
     pub path: String,
     /// `data:image/png;base64,…` 形式的应用图标；取不到时省略，前端
@@ -45,139 +18,13 @@ pub struct InstalledApp {
 
 /// 枚举已安装应用，按名称排序、按稳定身份去重。
 ///
-/// `exclude_bundle_id` 是宿主自己的 bundle id（来自 tauri 配置），在
-/// macOS 上恒被剔除，见模块注释；Windows 没有 bundle id 概念，宿主按
-/// 当前进程的 exe 路径剔除，该参数不参与。
-pub fn list_installed_apps(exclude_bundle_id: &str) -> Vec<InstalledApp> {
-    #[cfg(target_os = "macos")]
-    {
-        list_macos_apps(exclude_bundle_id)
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let _ = exclude_bundle_id;
-        windows::list_windows_apps()
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        let _ = exclude_bundle_id;
-        Vec::new()
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn list_macos_apps(exclude_bundle_id: &str) -> Vec<InstalledApp> {
-    use std::collections::BTreeMap;
-    use std::path::PathBuf;
-
-    let mut roots: Vec<PathBuf> = vec![
-        PathBuf::from("/Applications"),
-        PathBuf::from("/System/Applications"),
-        PathBuf::from("/System/Applications/Utilities"),
-    ];
-    if let Some(home) = dirs::home_dir() {
-        roots.push(home.join("Applications"));
-    }
-
-    // BTreeMap 一步拿到"按 bundle id 去重 + 稳定序"。用户目录排在系统
-    // 目录之后，同 id 时保留先见的系统安装路径。
-    let mut by_bundle_id: BTreeMap<String, InstalledApp> = BTreeMap::new();
-    for root in roots {
-        let Ok(entries) = std::fs::read_dir(&root) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|ext| ext.to_str()) != Some("app") {
-                continue;
-            }
-            let Some(app) = read_macos_app_bundle(&path) else {
-                continue;
-            };
-            if app.bundle_id.eq_ignore_ascii_case(exclude_bundle_id) {
-                continue;
-            }
-            by_bundle_id.entry(app.bundle_id.clone()).or_insert(app);
-        }
-    }
-
-    let mut apps: Vec<InstalledApp> = by_bundle_id.into_values().collect();
-    apps.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-    apps
-}
-
-#[cfg(target_os = "macos")]
-fn read_macos_app_bundle(path: &std::path::Path) -> Option<InstalledApp> {
-    let info = plist::Value::from_file(path.join("Contents/Info.plist")).ok()?;
-    let dict = info.as_dictionary()?;
-    let string_of = |key: &str| {
-        dict.get(key)
-            .and_then(|value| value.as_string())
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned)
-    };
-    let bundle_id = string_of("CFBundleIdentifier")?;
-    // 显示名优先；bundle 目录名（去掉 .app）永远存在，作最终兜底。
-    let name = string_of("CFBundleDisplayName")
-        .or_else(|| string_of("CFBundleName"))
-        .or_else(|| {
-            path.file_stem()
-                .and_then(|stem| stem.to_str())
-                .map(str::to_owned)
-        })?;
-    Some(InstalledApp {
-        name,
-        bundle_id,
-        icon_data_url: macos_app_icon_data_url(path),
-        path: path.to_string_lossy().into_owned(),
-    })
-}
-
-/// 应用图标 → 32px PNG data URL。见模块注释：必须走 NSWorkspace，
-/// Assets.car 时代自己解 .icns 会大面积取不到图标。
-///
-/// 提取路径是 `CGImageForProposedRect(32×32)` → `NSBitmapImageRep` →
-/// PNG：NSImage 会按 proposed rect 只解码最匹配的那一档分辨率。不要换回
-/// `TIFFRepresentation`——它把 16→1024 全部分辨率都物化（实测 15 个应用
-/// 1GB / 8 秒），而这条路径全程 <1 秒。
-///
-/// AppKit 的图像对象没有标注 Send/Sync，全程只在当前调用栈上使用、不跨
-/// 线程持有；iconForFile 与位图转换都是无 UI 的解码操作，允许后台线程
-/// 调用（NSImage 线程安全清单），配合调用方的 spawn_blocking 安全。
-#[cfg(target_os = "macos")]
-fn macos_app_icon_data_url(path: &std::path::Path) -> Option<String> {
-    use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
-    use objc2::AnyThread;
-    use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSWorkspace};
-    use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString};
-
-    /// 弹层行渲染 16 逻辑像素；32 物理像素在 retina 下 1:1。
-    const TARGET_PIXELS: f64 = 32.0;
-
-    let icon = NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(path.to_str()?));
-    let mut proposed = NSRect {
-        origin: NSPoint { x: 0.0, y: 0.0 },
-        size: NSSize {
-            width: TARGET_PIXELS,
-            height: TARGET_PIXELS,
-        },
-    };
-    let cg_image = unsafe { icon.CGImageForProposedRect_context_hints(&mut proposed, None, None) }?;
-    let bitmap = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &cg_image);
-    let png = unsafe {
-        bitmap.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())
-    }?;
-    Some(format!(
-        "data:image/png;base64,{}",
-        BASE64_STANDARD.encode(png.to_vec())
-    ))
+pub fn list_installed_apps() -> Vec<InstalledApp> {
+    windows::list_windows_apps()
 }
 
 /// MS-SHLLINK（`.lnk`）的最小子集解析：只提取目标绝对路径。
 ///
-/// 纯字节解析、不碰任何 Windows API，因此无条件编译——单元测试在
-/// macOS/Linux CI 上照跑。取路径的优先级与 shell 的解析一致：
+/// 纯字节解析。取路径的优先级与 shell 的解析一致：
 /// LinkInfo 的 LocalBasePath（Unicode 偏移优先，ANSI 兜底）→
 /// ExtraData 的 EnvironmentVariableDataBlock（安装器常用
 /// `%ProgramFiles%\…` 形态，需展开环境变量）。两者都没有（如指向
@@ -382,18 +229,16 @@ mod lnk {
     }
 }
 
-#[cfg(target_os = "windows")]
 mod windows {
     use super::{lnk, InstalledApp};
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
 
-    /// 与 macOS 一致：弹层行渲染 16 逻辑像素，32 物理像素覆盖高 DPI。
+    /// 弹层行渲染 16 逻辑像素，32 物理像素覆盖高 DPI。
     /// SHGFI_LARGEICON 取回的正是系统大图标（默认 32×32）。
     pub fn list_windows_apps() -> Vec<InstalledApp> {
         let mut roots: Vec<PathBuf> = Vec::new();
-        // 系统开始菜单在前、用户在后：同一目标先见者胜，对齐 macOS
-        // "系统安装路径优先"的去重取向。
+        // 系统开始菜单在前、用户在后；同一目标先见者优先。
         if let Ok(program_data) = std::env::var("ProgramData") {
             roots.push(PathBuf::from(program_data).join(r"Microsoft\Windows\Start Menu\Programs"));
         }
@@ -401,6 +246,10 @@ mod windows {
             roots.push(PathBuf::from(app_data).join(r"Microsoft\Windows\Start Menu\Programs"));
         }
 
+        list_from_roots(roots)
+    }
+
+    pub(super) fn list_from_roots(roots: Vec<PathBuf>) -> Vec<InstalledApp> {
         let host_exe = std::env::current_exe()
             .ok()
             .map(|path| normalize_identity(&path.to_string_lossy()));
@@ -521,7 +370,7 @@ mod windows {
     }
 
     /// 目标 exe 的系统图标 → 32px PNG data URL。取图标交给
-    /// `SHGetFileInfoW`（与 macOS 交给 NSWorkspace 同理，见模块注释），
+    /// `SHGetFileInfoW`，
     /// HICON → GDI 位图取 BGRA 像素 → `image` crate 编码 PNG。
     fn app_icon_data_url(target: &Path) -> Option<String> {
         use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
@@ -682,34 +531,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn excluded_bundle_id_never_appears() {
-        // 非 macOS 平台列表恒空，断言自然成立；macOS 上跑真实扫描，
-        // 用一个必然存在的系统应用当宿主替身验证剔除逻辑。
-        let apps = list_installed_apps("com.apple.finder");
-        assert!(apps
-            .iter()
-            .all(|app| !app.bundle_id.eq_ignore_ascii_case("com.apple.finder")));
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn macos_listing_is_sorted_and_deduplicated() {
-        let apps = list_installed_apps("");
-        let mut names: Vec<String> = apps.iter().map(|app| app.name.to_lowercase()).collect();
-        let mut sorted = names.clone();
-        sorted.sort();
-        assert_eq!(names, sorted);
-        names.clear();
-        let mut ids: Vec<&str> = apps.iter().map(|app| app.bundle_id.as_str()).collect();
-        ids.sort_unstable();
-        ids.dedup();
-        assert_eq!(ids.len(), apps.len());
-    }
-
-    #[cfg(target_os = "windows")]
-    #[test]
     fn windows_listing_is_sorted_deduplicated_and_path_addressed() {
-        let apps = list_installed_apps("com.xiaofei.liveagent");
+        let tmp = tempfile::tempdir().unwrap();
+        let exe = tmp.path().join("Editor.exe");
+        std::fs::write(&exe, b"test fixture").unwrap();
+        let mut target = exe.to_string_lossy().as_bytes().to_vec();
+        target.push(0);
+        let link = local_path_link(&target);
+        for name in ["Editor.lnk", "Editor duplicate.lnk"] {
+            std::fs::write(tmp.path().join(name), &link).unwrap();
+        }
+        let apps = windows::list_from_roots(vec![tmp.path().to_path_buf()]);
+        assert_eq!(apps.len(), 1);
         let names: Vec<String> = apps.iter().map(|app| app.name.to_lowercase()).collect();
         let mut sorted = names.clone();
         sorted.sort();
@@ -742,9 +575,7 @@ mod tests {
         data
     }
 
-    #[test]
-    fn lnk_parser_reads_link_info_local_base_path() {
-        let path = b"C:\\Program Files\\Demo\\demo.exe\0";
+    fn local_path_link(path: &[u8]) -> Vec<u8> {
         let path_offset = 0x1Cu32;
         // 后缀偏移指向路径的结尾 NUL → 空后缀。
         let suffix_offset = path_offset + path.len() as u32 - 1;
@@ -761,6 +592,12 @@ mod tests {
 
         let mut data = lnk_header(1 << 1); // HasLinkInfo
         data.extend(link_info);
+        data
+    }
+
+    #[test]
+    fn lnk_parser_reads_link_info_local_base_path() {
+        let data = local_path_link(b"C:\\Program Files\\Demo\\demo.exe\0");
         assert_eq!(
             lnk::resolve_target(&data, &|_| None).as_deref(),
             Some("C:\\Program Files\\Demo\\demo.exe"),

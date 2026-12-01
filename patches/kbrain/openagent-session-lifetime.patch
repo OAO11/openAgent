@@ -1,0 +1,305 @@
+diff --git a/internal/agent/agent.go b/internal/agent/agent.go
+index ce431c3..ab1a3fe 100644
+--- a/internal/agent/agent.go
++++ b/internal/agent/agent.go
+@@ -769,8 +769,8 @@ func (a *Agent) turnPending(ctx context.Context, input string, parts []ai.Conten
+ 	// stop; every other exit runs them here, where a block is ignored.
+ 	stopRan := false
+ 	defer func() {
+-		if !stopRan {
+-			_ = a.runHook(context.WithoutCancel(ctx), hooks.Event{Name: hooks.Stop})
++		if !stopRan && ctx.Err() == nil {
++			_ = a.runHook(ctx, hooks.Event{Name: hooks.Stop})
+ 		}
+ 	}()
+ 	messageID := newMessageID()
+@@ -833,6 +833,9 @@ func (a *Agent) turnPending(ctx context.Context, input string, parts []ai.Conten
+ 	stopBlocks := 0
+ 	badArgRounds := 0
+ 	for {
++		if err := ctx.Err(); err != nil {
++			return "", err
++		}
+ 		lifecycle.startRound()
+ 		if a.MaxTurns > 0 && rounds >= a.MaxTurns {
+ 
+@@ -882,7 +885,7 @@ func (a *Agent) turnPending(ctx context.Context, input string, parts []ai.Conten
+ 			ev.OnUsage(usage)
+ 		}
+ 		if err != nil {
+-			if !a.compacted && ai.IsContextLimit(err) && ctx.Err() == nil {
++			if !manualCompactionOnly(ctx) && !a.compacted && ai.IsContextLimit(err) && ctx.Err() == nil {
+ 				a.learnContextLimit(err)
+ 				a.compacted = true
+ 				took := len(a.Messages)
+@@ -1096,8 +1099,17 @@ func (a *Agent) threshold() float64 {
+ 	return defaultCompactThreshold
+ }
+ 
++type manualCompactionKey struct{}
++
++// WithManualCompactionOnly leaves summarization to the explicit desktop command.
++func WithManualCompactionOnly(ctx context.Context) context.Context {
++	return context.WithValue(ctx, manualCompactionKey{}, true)
++}
++
++func manualCompactionOnly(ctx context.Context) bool { return ctx.Value(manualCompactionKey{}) == true }
++
+ func (a *Agent) maybeCompact(ctx context.Context, ev Events) error {
+-	if a.ContextLimit == 0 {
++	if manualCompactionOnly(ctx) || a.ContextLimit == 0 {
+ 		return nil
+ 	}
+ 	limit := int(a.threshold() * float64(a.ContextLimit))
+@@ -1132,7 +1144,7 @@ func (a *Agent) maybeCompact(ctx context.Context, ev Events) error {
+ // room that is left, so a model with a large output limit does not compact
+ // long before the threshold.
+ func (a *Agent) maybeCompactForRequest(ctx context.Context, ev Events) error {
+-	if a.compacted || a.ContextLimit <= 0 || a.MaxTokens <= 0 {
++	if manualCompactionOnly(ctx) || a.compacted || a.ContextLimit <= 0 || a.MaxTokens <= 0 {
+ 		return nil
+ 	}
+ 	messages := a.MessagesSnapshot()
+diff --git a/internal/agent/background.go b/internal/agent/background.go
+index 6bb251b..9dd6a46 100644
+--- a/internal/agent/background.go
++++ b/internal/agent/background.go
+@@ -451,7 +451,9 @@ func (a *Agent) launchBackground(t *BackgroundTask) {
+ 		a.bg.mu.Unlock()
+ 		a.bg.settle(id, status, text)
+ 
+-		a.Notify(fmt.Sprintf("[subagent %s %s] %s\n\n%s", id, status, description, capReport(text)))
++		if status != TaskCancelled {
++			a.Notify(fmt.Sprintf("[subagent %s %s] %s\n\n%s", id, status, description, capReport(text)))
++		}
+ 	})
+ }
+ 
+diff --git a/internal/backend/compact.go b/internal/backend/compact.go
+index ebeb5cc..4a49a19 100644
+--- a/internal/backend/compact.go
++++ b/internal/backend/compact.go
+@@ -12,6 +12,7 @@ import (
+ 	"path/filepath"
+ 	"strings"
+ 	"sync"
++	"time"
+ 
+ 	"github.com/Stack-Cairn/K-brain/internal/agent"
+ 	"github.com/Stack-Cairn/K-brain/internal/protocol"
+@@ -112,7 +113,7 @@ func (s *Server) compactSession(w http.ResponseWriter, r *http.Request, id strin
+ 	runID := newRunID()
+ 	rt.runID = runID
+ 	rt.runDone = false
+-	ctx, cancel := context.WithCancel(context.Background())
++	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+ 	rt.cancel = cancel
+ 	agentRef := rt.agent
+ 	recorder := rt.recorder
+@@ -208,7 +209,7 @@ func (s *Server) executeCompaction(rt *runtimeSession, ctx context.Context, canc
+ 		return
+ 	}
+ 	state := "failed"
+-	if errors.Is(compactErr, context.Canceled) || errors.Is(compactErr, context.DeadlineExceeded) {
++	if errors.Is(compactErr, context.Canceled) {
+ 		state = "cancelled"
+ 	}
+ 	terminal := protocol.RunTerminal{State: state, Error: compactErr.Error()}
+diff --git a/internal/backend/openagent_session_lifetime_test.go b/internal/backend/openagent_session_lifetime_test.go
+new file mode 100644
+index 0000000..351b94d
+--- /dev/null
++++ b/internal/backend/openagent_session_lifetime_test.go
+@@ -0,0 +1,112 @@
++package backend
++
++import (
++	"bytes"
++	"errors"
++	"net/http"
++	"testing"
++	"time"
++
++	"github.com/Stack-Cairn/K-brain/internal/agent"
++	"github.com/Stack-Cairn/K-brain/internal/protocol"
++	"github.com/Stack-Cairn/K-brain/internal/session"
++)
++
++func TestOpenAgentBackgroundStopDoesNotWakeSession(t *testing.T) {
++	store, err := session.Open(t.TempDir())
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer store.Close()
++	c := &bgSubagentClient{release: make(chan struct{})}
++	defer close(c.release)
++	s, server := newToolHistoryServer(t, store, t.TempDir(), c)
++	id := createTestSession(t, server.URL).ID
++	rt, err := s.loadRuntimeByID(id)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer s.releaseRuntime(rt)
++	startHandoffRun(t, server.URL, rt)
++	waitRunTerminal(t, rt, "user-run")
++	task := backgroundTask(t, rt)
++	if code := postSubagentCancel(t, server.URL, id, task.ID); code != http.StatusAccepted {
++		t.Fatal(code)
++	}
++	if ended := waitTaskSettled(t, rt, task.ID); ended.Status != agent.TaskCancelled {
++		t.Fatal(ended.Status)
++	}
++	deadline := time.After(250 * time.Millisecond)
++	for {
++		c.mu.Lock()
++		calls := c.parent
++		c.mu.Unlock()
++		if calls != 2 {
++			t.Fatalf("unexpected upstream request after child cancellation: %d calls", calls)
++		}
++		select {
++		case <-deadline:
++			return
++		case <-time.After(10 * time.Millisecond):
++		}
++	}
++}
++
++func TestOpenAgentFailureHoldsWakesUntilUserContinues(t *testing.T) {
++	store, err := session.Open(t.TempDir())
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer store.Close()
++	c := &scriptedClient{streamErr: errors.New("upstream request failed")}
++	s, http := newTestServer(t, store, t.TempDir(), c)
++	id := createTestSession(t, http.URL).ID
++	runRequest(t, http.URL, id, "first", "hello")
++	e := waitForRun(t, http.URL, id, 0)
++	if e[len(e)-1].Type != protocol.EventRunFailed {
++		t.Fatal(e)
++	}
++	rt := s.loadedRuntime(id)
++	defer s.releaseRuntime(rt)
++	rt.wake.mu.Lock()
++	held := rt.wake.held
++	rt.wake.mu.Unlock()
++	if !held {
++		t.Fatal("failed turn can still be restarted by background notices")
++	}
++	c.mu.Lock()
++	c.streamErr = nil
++	c.response = "recovered"
++	c.mu.Unlock()
++	runRequest(t, http.URL, id, "second", "continue")
++	e = waitForRun(t, http.URL, id, e[len(e)-1].Seq)
++	if e[len(e)-1].Type != protocol.EventRunCompleted {
++		t.Fatal(e)
++	}
++}
++
++func TestOpenAgentOrdinaryTurnDoesNotStartCompaction(t *testing.T) {
++	store, err := session.Open(t.TempDir())
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer store.Close()
++	s, http := newTestServer(t, store, t.TempDir(), &scriptedClient{response: "answer"})
++	id := createTestSession(t, http.URL).ID
++	rt, err := s.loadRuntimeByID(id)
++	if err != nil {
++		t.Fatal(err)
++	}
++	rt.agent.ContextLimit = 1
++	s.releaseRuntime(rt)
++	runRequest(t, http.URL, id, "short", "hello")
++	es := waitForRun(t, http.URL, id, 0)
++	for _, e := range es {
++		if e.Type == protocol.EventCompactionStarted || bytes.Contains(e.Payload, []byte(`"compacting"`)) {
++			t.Fatal("unexpected auto compaction")
++		}
++	}
++	if es[len(es)-1].Type != protocol.EventRunCompleted {
++		t.Fatal(es)
++	}
++}
+diff --git a/internal/backend/run_start.go b/internal/backend/run_start.go
+index f4019c5..156190e 100644
+--- a/internal/backend/run_start.go
++++ b/internal/backend/run_start.go
+@@ -116,6 +116,14 @@ func (s *Server) startCanonicalRunWith(ctx context.Context, rt *runtimeSession,
+ 	if rt.activeLocked() {
+ 		return fail(409, errSessionBusy)
+ 	}
++	if isWakeRun(ctx) {
++		rt.wake.mu.Lock()
++		held := rt.wake.held
++		rt.wake.mu.Unlock()
++		if held {
++			return fail(410, "wake cancelled")
++		}
++	}
+ 	lease, status, err := s.acquireRunLeaseLocked(rt)
+ 	if err != nil {
+ 		return fail(status, err.Error())
+diff --git a/internal/backend/server.go b/internal/backend/server.go
+index e97e20d..7ad683f 100644
+--- a/internal/backend/server.go
++++ b/internal/backend/server.go
+@@ -1544,6 +1544,7 @@ func (s *Server) startRun(w http.ResponseWriter, r *http.Request, id string) {
+ 
+ // end cancels ctx once the run is over; a stop that came first keeps its own cause.
+ func (s *Server) executeRun(rt *runtimeSession, ctx context.Context, end func(), runID string, in protocol.PromptRequest, options protocol.RunOptions, sandboxPolicy *sandbox.Policy) {
++	ctx = agent.WithManualCompactionOnly(ctx)
+ 	progress := &runProgress{started: time.Now(), publish: rt.publish}
+ 	progress.phase("preparing")
+ 	rt.mu.Lock()
+@@ -1895,7 +1896,11 @@ func (s *Server) executeRun(rt *runtimeSession, ctx context.Context, end func(),
+ 	// A terminal lets clients close the stream and submit another run. On
+ 	// cancellation, join children that inherited it before exposing that terminal,
+ 	// so their persisted results cannot arrive after the stream has ended.
+-	if ctx.Err() != nil {
++	if err != nil || ctx.Err() != nil {
++		rt.mu.Lock()
++		rt.holdWakesLocked(false, true)
++		rt.mu.Unlock()
++		rt.agent.Tasks().CancelRunning()
+ 		rt.agent.WaitCancelledTasks()
+ 	}
+ 	if previews != nil {
+@@ -2216,12 +2221,12 @@ func (s *Server) cancelRun(w http.ResponseWriter, r *http.Request, id, run strin
+ 		writeJSONError(w, http.StatusConflict, "run is not active")
+ 		return
+ 	}
+-	cancel := rt.cancel
+-	// Stopping a turn the backend started on its own also keeps it from starting
+-	// another until someone else starts a run.
+-	rt.holdWakesLocked(true, false)
++	rt.holdWakesLocked(false, true)
++	rt.cancel()
++	if rt.agent != nil {
++		rt.agent.Tasks().CancelRunning()
++	}
+ 	rt.mu.Unlock()
+-	cancel()
+ 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+ }
+ func (s *Server) closeSession(w http.ResponseWriter, r *http.Request, id string) {
+diff --git a/internal/backend/subagents.go b/internal/backend/subagents.go
+index c4e6503..bc05cfd 100644
+--- a/internal/backend/subagents.go
++++ b/internal/backend/subagents.go
+@@ -129,7 +129,12 @@ func (rt *runtimeSession) stopSubagent(id string) (known, stopped bool) {
+ 		stop()
+ 		return true, true
+ 	}
+-	if running && rt.agent != nil && rt.agent.Tasks().Cancel(id) {
++	// The registry owns background tasks and follow-ups. Their journaled UI
++	// status can lag registration, or still describe a previous completed turn.
++	rt.mu.Lock()
++	ag := rt.agent
++	rt.mu.Unlock()
++	if ag != nil && ag.Tasks().Cancel(id) {
+ 		return true, true
+ 	}
+ 	return sub != nil, false

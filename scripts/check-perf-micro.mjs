@@ -4,9 +4,8 @@
 //
 // Wall-clock numbers on shared CI runners are noisy, and they also differ by
 // engine and memory bandwidth in ways a CPU calibration does not capture
-// (the SSE split measured ~4x slower, normalized, on Node 22 / ubuntu than
-// on the Node 26 machine that recorded the baseline). So the gate is built on
-// signals that survive a slow, busy or different machine:
+// because the Node version and runner hardware can both change. Use signals
+// that survive a slow, busy or different machine:
 //   - scaling ratios are the primary gate: cost for 8x the event size (SSE),
 //     re-projection vs. fresh projection. They need
 //     no baseline, are the same on any engine, and catch the regressions that
@@ -38,7 +37,7 @@ export const BASELINE_FILE = path.join(repoRoot, "scripts/budgets/perf-micro-bas
 //   exact: value may not drift more than `tolerance` (relative) from baseline;
 //   info:  reported only.
 //
-// Limits (observed: Node 26 / macOS arm64 baseline machine, Node 22 / ubuntu CI):
+// Limits observed with different Node versions and runner hardware:
 //   - SSE 16 MB / 2 MB: linear work gives 5-10, idle or with every core
 //     busy; a splitter that re-joins its buffer per chunk gives ~100.
 //     Limit 30. The sizes stay small on purpose: past ~16 MB the per-MB cost

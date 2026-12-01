@@ -162,13 +162,13 @@ export const ZH_CN_SETTINGS_TRANSLATIONS = {
   "settings.notificationsGroup": "通知",
   "settings.runNotifications": "后台对话通知",
   "settings.runNotificationsDesc":
-    "窗口不在前台时，对话完成或需要你批准、回答，会发送系统通知（点击直接打开该对话），并在 Dock 图标显示角标；在其他对话中完成的回复会在侧栏显示未读圆点。仅保存在本机。",
+    "窗口不在前台时，对话完成或需要你批准、回答，会发送系统通知（点击直接打开该对话）；在其他对话中完成的回复会在侧栏显示未读圆点。仅保存在本机。",
   "settings.runCompletionSound": "对话完成提示音",
   "settings.runCompletionSoundDesc":
     "窗口不在前台时，对话运行完成会播放一声简短提示音；与系统通知开关互不影响。仅保存在本机。",
   "settings.notificationTest": "测试系统通知",
   "settings.notificationTestHint":
-    "请求通知权限并发送测试通知。请在 macOS 系统设置中允许横幅；专注模式可能隐藏横幅。",
+    "请求通知权限并发送测试通知。如未看到横幅，请检查 Windows 设置中的通知和勿扰模式。",
   "settings.notificationSubmitted":
     "系统已接受测试通知。请检查横幅或通知中心；接受请求不代表横幅已显示。",
   "settings.defaultTimeZoneDesc":
@@ -330,24 +330,17 @@ export const ZH_CN_SETTINGS_TRANSLATIONS = {
   "settings.cuaDriver.stepNext": "下一步",
   "settings.cuaDriver.stepPending": "待完成",
   "settings.cuaDriver.goToStep": "前往：{step}",
-  "settings.cuaDriver.permissionsGuide":
-    "点击前往授权，在系统设置中为 CuaDriver 开启辅助功能和屏幕录制权限，再返回这里检查。",
   "settings.cuaDriver.enablePreview":
     "启用后，AI 可以按审批策略识别屏幕内容并操作桌面。你可以随时关闭。",
   "settings.cuaDriver.installFirst": "完成驱动安装后，即可进行此步骤。",
-  "settings.cuaDriver.permissionsFirst": "完成系统授权后，即可启用。",
   "settings.cuaDriver.setupTitle": "开始使用",
   "settings.cuaDriver.setupInstall": "安装驱动",
-  "settings.cuaDriver.setupPermissions": "系统授权",
   "settings.cuaDriver.setupEnable": "启用",
   "settings.cuaDriver.setupInstallDesc":
-    "先安装桌面操作驱动，再完成系统授权，最后启用 Computer Use。",
-  "settings.cuaDriver.setupPermissionsDesc":
-    "驱动已安装。下一步检查系统权限，允许识别屏幕内容和操作桌面。",
+    "先安装桌面操作驱动，然后启用 Computer Use。",
   "settings.cuaDriver.setupReadyDesc":
     "准备工作已完成。启用后，AI 可以按审批策略使用桌面操作工具。",
-  "settings.cuaDriver.setupContinue": "检查并完成授权",
-  "settings.cuaDriver.setupDialogDesc": "安装驱动 → 系统授权 → 启用。完成当前步骤后继续下一步。",
+  "settings.cuaDriver.setupDialogDesc": "安装驱动后即可启用 Computer Use。",
   "settings.cuaDriver.manageTitle": "管理设置",
   "settings.cuaDriver.manageDesc": "查看驱动信息，调整审批策略与运行参数。",
   "settings.cuaDriver.manageAction": "管理",
@@ -355,10 +348,8 @@ export const ZH_CN_SETTINGS_TRANSLATIONS = {
   "settings.cuaDriver.title": "Computer Use",
   "settings.cuaDriver.heroDesc": "赋予 AI 模拟点击、键盘输入与屏幕感知等约 60 项本地桌面操作能力。",
   "settings.cuaDriver.heroChecking": "正在检测…",
-  "settings.cuaDriver.heroNeedsGrant": "需要系统授权",
   "settings.cuaDriver.heroReady": "驱动已就绪",
   "settings.cuaDriver.stepInstall": "安装驱动",
-  "settings.cuaDriver.stepGrant": "系统授权",
   "settings.cuaDriver.stepEnable": "启用",
   "settings.cuaDriver.groupDriver": "驱动引擎",
   "settings.cuaDriver.recheck": "检测",
@@ -375,15 +366,6 @@ export const ZH_CN_SETTINGS_TRANSLATIONS = {
     "将从 {url} 下载并执行官方安装脚本，请确认命令内容（也可复制到终端手动运行）：",
   "settings.cuaDriver.confirmRun": "确认运行",
   "settings.cuaDriver.confirmCancel": "取消",
-  "settings.cuaDriver.permissionsTitle": "macOS 系统授权",
-  "settings.cuaDriver.permissionsDesc":
-    "需要辅助功能与屏幕录制权限，由 CuaDriver.app 独立代理持有，宿主无需提权。",
-  "settings.cuaDriver.permAccessibility": "辅助功能",
-  "settings.cuaDriver.permScreenRecording": "屏幕录制",
-  "settings.cuaDriver.permNotGranted": "未授权",
-  "settings.cuaDriver.permissionsGranted": "已授权（归属 {bundleId}）",
-  "settings.cuaDriver.grantPermissions": "前往授权",
-  "settings.cuaDriver.statusGranted": "已授权",
   "settings.cuaDriver.enable": "启用 Computer Use",
   "settings.cuaDriver.disable": "停用 Computer Use",
   "settings.cuaDriver.groupSecurity": "安全与审批",
@@ -412,14 +394,9 @@ export const ZH_CN_SETTINGS_TRANSLATIONS = {
   "settings.cuaDriver.commandDriftRealign": "对齐到探测结果",
   "settings.cuaDriver.statusActive": "已启用",
   "settings.cuaDriver.statusNotInstalled": "未安装驱动",
-  "settings.cuaDriver.permissionsPending": "尚未授权",
   "settings.cuaDriver.groupBehavior": "行为",
-  "settings.cuaDriver.permissionsChecking": "正在检查授权…",
-  "settings.cuaDriver.permissionsUnknown": "无法读取状态",
   "settings.cuaDriver.desktopOnlyInstall":
     "安装需要在桌面端完成：安装脚本在桌面主机上联网下载并执行，须由使用那台机器的人确认命令全文。",
-  "settings.cuaDriver.desktopOnlyGrant":
-    "授权需要在桌面端完成：系统授权对话框只会出现在桌面主机的屏幕上。",
   "settings.cuaDriver.desktopOnlyRuntime":
     "当前运行面无法读取 Computer Use 状态：这个浏览器宿主背后没有桌面端。请在桌面应用或已连接桌面端的 Gateway WebUI 中查看。",
   "settings.navShortcuts": "快捷键",

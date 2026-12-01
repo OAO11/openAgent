@@ -1,6 +1,5 @@
 import * as React from "react";
 
-import { isMacLikePlatform } from "../../lib/shared/platform";
 import { formatShortcutLabel, shortcutAriaKeys } from "../../lib/shortcuts/shortcutKeys";
 import { KbdShortcut } from "./kbd";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./tooltip";
@@ -25,7 +24,6 @@ export type ShortcutTooltipProps = TooltipContentPlacement &
     triggerDisabled?: boolean;
     delay?: number;
     closeOnClick?: boolean;
-    isMac?: boolean;
   };
 
 /**
@@ -43,7 +41,6 @@ export const ShortcutTooltip = React.forwardRef<HTMLButtonElement, ShortcutToolt
       triggerDisabled = false,
       delay = 300,
       closeOnClick = true,
-      isMac,
       side = "top",
       align,
       sideOffset,
@@ -51,8 +48,7 @@ export const ShortcutTooltip = React.forwardRef<HTMLButtonElement, ShortcutToolt
     },
     ref,
   ) {
-    const mac = isMac ?? isMacLikePlatform();
-    const fallbackTitle = shortcut ? `${label} (${formatShortcutLabel(shortcut, mac)})` : label;
+    const fallbackTitle = shortcut ? `${label} (${formatShortcutLabel(shortcut)})` : label;
     return (
       <Tooltip disabled={triggerDisabled}>
         <TooltipTrigger
@@ -60,7 +56,7 @@ export const ShortcutTooltip = React.forwardRef<HTMLButtonElement, ShortcutToolt
           delay={delay}
           closeOnClick={closeOnClick}
           render={children}
-          {...(shortcut ? { "aria-keyshortcuts": shortcutAriaKeys(shortcut, mac) } : null)}
+          {...(shortcut ? { "aria-keyshortcuts": shortcutAriaKeys(shortcut) } : null)}
           {...(triggerDisabled ? { title: fallbackTitle } : null)}
           {...triggerProps}
         />
@@ -70,7 +66,6 @@ export const ShortcutTooltip = React.forwardRef<HTMLButtonElement, ShortcutToolt
             {shortcut ? (
               <KbdShortcut
                 shortcut={shortcut}
-                isMac={mac}
                 size="sm"
                 className="-my-0.5"
                 keyClassName="border-popover-foreground/15 text-popover-foreground/70"

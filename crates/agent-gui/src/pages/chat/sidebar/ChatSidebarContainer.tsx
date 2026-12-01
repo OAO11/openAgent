@@ -21,9 +21,7 @@ import { sortWorkspaceProjectsByActivity } from "@liveagent/ui/lib/workspaceProj
 import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import {
   DesktopSidebarBrand,
-  DesktopSidebarTitleBar,
   DesktopSidebarUpdate,
-  hideDesktopSidebarCloseButton,
 } from "../../../agent-ui-adapters/sidebarChrome";
 import type { AppUpdateController } from "../../../lib/appUpdates";
 import { normalizeConversationTitle } from "../../../lib/chat/page/chatPageHelpers";
@@ -270,9 +268,7 @@ export function ChatSidebarContainer(props: ChatSidebarContainerProps) {
       onConversationOpenInWorkbenchSplit={props.onConversationOpenInWorkbenchSplit}
       workbenchConversationStates={props.workbenchConversationStates}
       onProjectWorkbenchDragIntent={props.onProjectWorkbenchDragIntent}
-      headerTop={<DesktopSidebarTitleBar />}
       brand={<DesktopSidebarBrand />}
-      hideCloseButton={hideDesktopSidebarCloseButton()}
       footerTrailing={<DesktopSidebarUpdate appUpdate={props.appUpdate} />}
     />
   );

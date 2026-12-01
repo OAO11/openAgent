@@ -1,6 +1,5 @@
 import "@liveagent/ui/i18n/namespaces/projectTools";
 import {
-  WorkspaceOverlayTitleBar,
   workspaceOverlayStackClassName,
 } from "@liveagent/adapters/workspacePreview";
 import {
@@ -352,7 +351,6 @@ export function WorkspaceSshTerminalOverlay(props: WorkspaceSshTerminalOverlayPr
           : "pointer-events-none -translate-x-2 opacity-0 shadow-lg",
       )}
     >
-      <WorkspaceOverlayTitleBar />
       <div
         className={cn(
           "flex h-11 shrink-0 items-center gap-2",

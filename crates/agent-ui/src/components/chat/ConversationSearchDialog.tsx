@@ -64,7 +64,7 @@ type ConversationSearchDialogProps = {
   currentWorkdir?: string;
   onSelectConversation: (id: string, options?: ConversationOpenOptions) => void;
   /**
-   * "palette" (Cmd/Ctrl+K) lists host actions next to the conversations;
+   * "palette" (Ctrl+K) lists host actions next to the conversations;
    * "search" (sidebar button / configured search shortcut) stays a pure
    * conversation search.
    */

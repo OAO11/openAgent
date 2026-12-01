@@ -485,7 +485,7 @@ export const ImagePreview = memo(function ImagePreview(props: ImagePreviewProps)
           if (event.defaultPrevented || (event.target as HTMLElement).closest('[role="menu"]'))
             return;
           if (
-            (event.ctrlKey || event.metaKey) &&
+            event.ctrlKey &&
             !event.altKey &&
             event.key.toLowerCase() === "c" &&
             !window.getSelection()?.toString()

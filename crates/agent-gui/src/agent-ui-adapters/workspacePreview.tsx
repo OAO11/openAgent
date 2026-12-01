@@ -1,5 +1,4 @@
 import { invoke } from "@liveagent/app/shims/tauriCore";
-import { MacOsTitleBarSpacer } from "../components/MacOsTitleBarSpacer";
 import { readClipboardText } from "../lib/system/clipboardText";
 
 export const supportsExternalWorkspaceOpen = true;
@@ -24,8 +23,4 @@ export async function copyWorkspacePreviewImage(request: { data: string; mimeTyp
     data_base64: request.data,
     mime_type: request.mimeType,
   });
-}
-
-export function WorkspaceOverlayTitleBar() {
-  return <MacOsTitleBarSpacer className="bg-muted/45" />;
 }

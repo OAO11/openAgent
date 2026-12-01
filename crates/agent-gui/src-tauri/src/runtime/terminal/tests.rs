@@ -1,7 +1,5 @@
 use portable_pty::CommandBuilder;
 
-use crate::runtime::project_path::project_path_key as normalize_project_path_key;
-
 use super::*;
 
 #[test]
@@ -156,7 +154,7 @@ fn terminal_shell_env_scrubs_npm_prefix() {
     command.env("NPM_CONFIG_PREFIX", "/tmp/npm-prefix");
     command.env("TERM", "dumb");
 
-    configure_terminal_shell_env(&mut command, "/bin/sh");
+    configure_terminal_shell_env(&mut command);
 
     assert!(command.get_env("npm_config_prefix").is_none());
     assert!(command.get_env("NPM_CONFIG_PREFIX").is_none());
@@ -171,15 +169,6 @@ fn terminal_shell_env_scrubs_npm_prefix() {
         Some("truecolor")
     );
     assert!(command.get_env("PROMPT_EOL_MARK").is_none());
-}
-
-#[test]
-fn zsh_terminal_shell_disables_prompt_sp() {
-    assert_eq!(
-        unix_shell_args("/bin/zsh"),
-        vec!["-o".to_string(), "NO_PROMPT_SP".to_string()]
-    );
-    assert!(unix_shell_args("/bin/bash").is_empty());
 }
 
 #[test]
@@ -345,7 +334,7 @@ fn canonicalize_workdir_within_rejects_paths_outside_the_project() {
         "unexpected error: {traversal}"
     );
 
-    let unrelated = if cfg!(windows) { r"C:\Windows" } else { "/etc" };
+    let unrelated = { r"C:\Windows" };
     let absolute = canonicalize_workdir_within(unrelated, &root)
         .expect_err("unrelated absolute path is rejected");
     assert!(
@@ -357,25 +346,6 @@ fn canonicalize_workdir_within_rejects_paths_outside_the_project() {
     assert!(
         home.contains("outside the current project") || home.contains("workdir"),
         "unexpected error: {home}"
-    );
-}
-
-#[cfg(unix)]
-#[test]
-fn canonicalize_workdir_within_rejects_symlink_escapes() {
-    let project = tempfile::tempdir().expect("project root");
-    let outside = tempfile::tempdir().expect("outside root");
-    let link = project.path().join("escape");
-    std::os::unix::fs::symlink(outside.path(), &link).expect("create escaping symlink");
-
-    let error = canonicalize_workdir_within(
-        &link.display().to_string(),
-        &project.path().display().to_string(),
-    )
-    .expect_err("symlink pointing outside the project is rejected");
-    assert!(
-        error.contains("outside the current project"),
-        "unexpected error: {error}"
     );
 }
 
@@ -473,15 +443,6 @@ fn terminal_output_bytes_cross_the_webview_as_base64_and_round_trip() {
     }))
     .unwrap();
     assert_eq!(legacy.bytes, euro);
-}
-
-fn test_session_record() -> TerminalSessionRecord {
-    serde_json::from_value(serde_json::json!({
-        "id": "t", "projectPathKey": "/p", "cwd": "/p", "shell": "sh", "title": "t",
-        "kind": "local", "pid": null, "cols": 80, "rows": 24, "createdAt": 0, "updatedAt": 0,
-        "finishedAt": null, "exitCode": null, "running": true,
-    }))
-    .unwrap()
 }
 
 /// `cargo test --lib terminal::tests::bench_ -- --ignored --nocapture`

@@ -93,6 +93,36 @@ test("manual compaction requires a mapped backend session without running a fron
   }
 });
 
+for (const scenario of ["stop awaiting receipt", "stream failure", "stream EOF"]) {
+  test(`manual compaction releases backend ownership on ${scenario}`, async () => {
+    const cancellations = [];
+    const receipt = Promise.withResolvers();
+    const posted = Promise.withResolvers();
+    const client = {
+      getSession: async () => ({ revision: "rev" }),
+      compactSession: () => { posted.resolve(); return receipt.promise; },
+      async subscribe() { if (scenario === "stream failure") throw new Error("disconnected"); },
+      async cancelRun(session, run) { cancellations.push([session, run]); },
+    };
+    const isolated = createTsModuleLoader({ mocks: {
+      react: { useCallback: (callback) => callback },
+      "../../../lib/kbrain/client": { createKBrainClient: () => client },
+      "../../../lib/kbrain/mapping": { getKBrainSessionId: () => "backend" },
+      "../../../lib/kbrain/runtimeConnection": { getConfiguredKBrainConnection: () => ({}) },
+    }});
+    const { useManualCompaction, cancelManualCompaction } = isolated.loadModule("src/pages/chat/runtime/useManualCompaction.ts");
+    const compact = useManualCompaction();
+    const pending = compact({ conversationId: "local" });
+    await posted.promise;
+    assert.equal((await compact({ conversationId: "local" })).status, "busy");
+    if (scenario === "stop awaiting receipt") cancelManualCompaction("local");
+    receipt.resolve({ run_id: "accepted", accepted_seq: 1 });
+    assert.equal((await pending).status, scenario === "stop awaiting receipt" ? "skipped" : "failed");
+    assert.deepEqual(cancellations, [["backend", "accepted"]]);
+    assert.equal(cancelManualCompaction("local"), false);
+  });
+}
+
 test("send and manual entrypoints contain no frontend compaction execution wiring", () => {
   for (const name of ["useSendChatTurn", "useManualCompaction"]) {
     const source = readFileSync(

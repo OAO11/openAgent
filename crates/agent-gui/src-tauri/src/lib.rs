@@ -11,14 +11,11 @@ use tauri::Manager;
 use tauri::WindowEvent;
 
 const MAIN_WINDOW_LABEL: &str = "main";
-/// 等待原生全屏退出完成的兜底时长;超时仍未收到通知就直接隐藏。
-#[cfg(target_os = "macos")]
-const FULLSCREEN_EXIT_HIDE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 // openAgent starts at the product default size on every launch.
 // Do not restore a previous size, maximized state, visibility or decorations.
 pub(crate) const WINDOW_STATE_FLAGS: tauri_plugin_window_state::StateFlags =
     tauri_plugin_window_state::StateFlags::empty();
-const TRAY_SHOW_MENU_ON_LEFT_CLICK: bool = !cfg!(target_os = "windows");
+const TRAY_SHOW_MENU_ON_LEFT_CLICK: bool = false;
 /// 统一的「前端动作」事件：托盘菜单与全局快捷键中需要前端语义的动作
 /// （开会话/新建对话/切工作空间/改主题/停止运行等）都经此事件转发，
 /// 两端各自监听并只处理自己拥有的 action（App.tsx / ChatPage.tsx）。
@@ -198,7 +195,6 @@ macro_rules! app_invoke_handler {
             commands::app::app_window_pinned,
             commands::app::app_toggle_window_pin,
             commands::app::app_confirmed_exit,
-            commands::app::app_macos_traffic_light_metrics,
             commands::tray::app_tray_menu_sync,
             // Hooks
             commands::hook::hook_run_script,
@@ -211,7 +207,6 @@ macro_rules! app_invoke_handler {
             commands::planning::planning_set_labels,
             commands::planning::planning_notification_test,
             commands::notifications::chat_notification_deliver,
-            commands::notifications::app_set_badge_count,
             commands::planning::planning_subscription,
             commands::planning::planning_import,
             commands::cron::cron_validate_expression,
@@ -322,8 +317,6 @@ macro_rules! app_invoke_handler {
             commands::cua_driver::cua_driver_probe,
             commands::cua_driver::cua_driver_install_command,
             commands::cua_driver::cua_driver_install,
-            commands::cua_driver::cua_driver_permissions_status,
-            commands::cua_driver::cua_driver_permissions_grant,
             commands::cua_driver::cua_driver_self_identity,
             commands::cua_driver::cua_driver_self_windows,
             commands::cua_driver::cua_driver_frontmost_pid,
@@ -598,77 +591,11 @@ fn run_shortcut_action(app: &tauri::AppHandle, action: &str) {
     dispatch_app_action(app, action);
 }
 
-/// 关闭按钮默认隐藏到托盘。macOS 原生全屏下直接隐藏会在独立 Space 留下一块黑屏,
-/// 所以先退出全屏,等 AppKit 发出 `NSWindowDidExitFullScreenNotification` 再隐藏
-/// (见 [`install_fullscreen_exit_observer`])。
-fn hide_main_window_on_close(window: &tauri::Window, hide_after_fullscreen_exit: &Arc<AtomicBool>) {
-    #[cfg(target_os = "macos")]
-    if window.is_fullscreen().unwrap_or(false) {
-        if hide_after_fullscreen_exit.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        if let Err(error) = window.set_fullscreen(false) {
-            eprintln!("failed to leave fullscreen before hiding LiveAgent window: {error}");
-            hide_after_fullscreen_exit.store(false, Ordering::SeqCst);
-        } else {
-            // 兜底:退出通知没到(过渡被打断等)时,也不能让关闭按钮失效。
-            let window = window.clone();
-            let pending = Arc::clone(hide_after_fullscreen_exit);
-            std::thread::spawn(move || {
-                std::thread::sleep(FULLSCREEN_EXIT_HIDE_TIMEOUT);
-                if pending.swap(false, Ordering::SeqCst) {
-                    let _ = window.hide();
-                }
-            });
-            return;
-        }
-    }
-    #[cfg(not(target_os = "macos"))]
-    let _ = hide_after_fullscreen_exit;
-
+/// 关闭按钮默认隐藏到托盘。
+fn hide_main_window_on_close(window: &tauri::Window) {
     if let Err(error) = window.hide() {
         eprintln!("failed to hide LiveAgent window on close: {error}");
     }
-}
-
-/// tao 在 `set_fullscreen(false)` 调用后立刻清掉自身的全屏状态,NSWindow 的
-/// styleMask 也在过渡开始时就去掉 FullScreen 位;而 AppKit 在过渡结束、切回原
-/// Space 时会重新显示窗口,在那之前隐藏会被撤销。只有 didExit 通知代表真正结束。
-#[cfg(target_os = "macos")]
-fn install_fullscreen_exit_observer(
-    app: &tauri::App,
-    hide_after_fullscreen_exit: Arc<AtomicBool>,
-) -> tauri::Result<()> {
-    use objc2_app_kit::{NSWindow, NSWindowDidExitFullScreenNotification};
-    use objc2_foundation::{NSNotification, NSNotificationCenter};
-
-    let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) else {
-        return Ok(());
-    };
-    let ns_window_ptr = window.ns_window()?;
-    if ns_window_ptr.is_null() {
-        return Ok(());
-    }
-    let ns_window: &NSWindow = unsafe { &*ns_window_ptr.cast::<NSWindow>() };
-
-    let block = block2::RcBlock::new(move |_: std::ptr::NonNull<NSNotification>| {
-        if hide_after_fullscreen_exit.swap(false, Ordering::SeqCst) {
-            if let Err(error) = window.hide() {
-                eprintln!("failed to hide LiveAgent window after leaving fullscreen: {error}");
-            }
-        }
-    });
-    let observer = unsafe {
-        NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
-            Some(NSWindowDidExitFullScreenNotification),
-            Some(ns_window),
-            None,
-            &block,
-        )
-    };
-    // 主窗口与应用同生命周期,观察者无需注销。
-    std::mem::forget(observer);
-    Ok(())
 }
 
 /// Starts the loopback host bridge and keeps it registered with K-brain. A
@@ -717,8 +644,14 @@ fn request_app_exit(
 ) {
     let running_count = terminal_registry.running_session_count();
     if running_count > 0 {
-        let confirmation = Arc::clone(app.state::<Arc<runtime::exit_confirmation::ExitConfirmation>>().inner());
-        let terminals = Arc::clone(app.state::<Arc<runtime::terminal::TerminalSessionRegistry>>().inner());
+        let confirmation = Arc::clone(
+            app.state::<Arc<runtime::exit_confirmation::ExitConfirmation>>()
+                .inner(),
+        );
+        let terminals = Arc::clone(
+            app.state::<Arc<runtime::terminal::TerminalSessionRegistry>>()
+                .inner(),
+        );
         let allow_exit = Arc::clone(app.state::<Arc<AtomicBool>>().inner());
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
@@ -744,9 +677,12 @@ fn request_app_exit(
                 eprintln!("failed to close terminals before exit: {error}");
                 rfd::AsyncMessageDialog::new()
                     .set_title("openAgent")
-                    .set_description(format!("无法关闭终端，应用未退出。\nCould not close terminals: {error}"))
+                    .set_description(format!(
+                        "无法关闭终端，应用未退出。\nCould not close terminals: {error}"
+                    ))
                     .set_level(rfd::MessageLevel::Error)
-                    .show().await;
+                    .show()
+                    .await;
             }
         });
         return;
@@ -785,7 +721,7 @@ fn configure_system_tray(app: &tauri::App) -> tauri::Result<()> {
             } => {
                 // Windows 惯例：左键单击即激活主窗口（菜单在右键）。
                 // 其他平台左键弹菜单（TRAY_SHOW_MENU_ON_LEFT_CLICK）。
-                if cfg!(target_os = "windows") {
+                {
                     if let Err(error) = show_main_window(tray.app_handle()) {
                         eprintln!("failed to show LiveAgent window from tray click: {error}");
                     }
@@ -794,31 +730,10 @@ fn configure_system_tray(app: &tauri::App) -> tauri::Result<()> {
             _ => {}
         });
 
-    #[cfg(target_os = "macos")]
     {
-        match tauri::image::Image::from_bytes(include_bytes!("../icons/tray-icon-macos.png")) {
-            Ok(icon) => {
-                tray_builder = tray_builder.icon(icon).icon_as_template(true);
-            }
-            Err(error) => {
-                eprintln!("failed to load macOS tray icon: {error}");
-                if let Some(icon) = app.default_window_icon() {
-                    tray_builder = tray_builder.icon(icon.clone());
-                }
-            }
-        }
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray-icon-windows.png"))?;
+        let icon =
+            tauri::image::Image::from_bytes(include_bytes!("../icons/tray-icon-windows.png"))?;
         tray_builder = tray_builder.icon(icon);
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        if let Some(icon) = app.default_window_icon() {
-            tray_builder = tray_builder.icon(icon.clone());
-        }
     }
 
     let tray = tray_builder.build(app)?;
@@ -833,7 +748,6 @@ fn configure_system_tray(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "windows")]
 fn configure_windows_window_chrome(app: &tauri::App) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
         window.set_decorations(false)?;
@@ -842,7 +756,6 @@ fn configure_windows_window_chrome(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // 最早期钩子:若本进程是 Windows 沙箱的自我再执行启动器(__sandbox_exec),
     // 就在此建立受限令牌并运行真实命令,以其退出码退出——绝不继续初始化 Tauri。
@@ -852,13 +765,15 @@ pub fn run() {
     if let Err(error) = runtime::data_home::prepare_install_data() {
         let message = format!("无法写入 openAgent 安装目录下的 data 文件夹：{error}\n请将 openAgent 安装到当前用户有写入权限的目录，例如 D:\\software\\openAgent。");
         eprintln!("{message}");
-        #[cfg(windows)]
         unsafe {
             let text: Vec<u16> = message.encode_utf16().chain(Some(0)).collect();
             let title: Vec<u16> = "openAgent".encode_utf16().chain(Some(0)).collect();
             windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(
-                std::ptr::null_mut(), text.as_ptr(), title.as_ptr(),
-                windows_sys::Win32::UI::WindowsAndMessaging::MB_OK | windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONERROR,
+                std::ptr::null_mut(),
+                text.as_ptr(),
+                title.as_ptr(),
+                windows_sys::Win32::UI::WindowsAndMessaging::MB_OK
+                    | windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONERROR,
             );
         }
         std::process::exit(1);
@@ -867,7 +782,10 @@ pub fn run() {
     // before the relocatable root is cached or any native writer is initialized.
     if let Err(error) = commands::data_dir::prepare_startup() {
         eprintln!("{error}");
-        rfd::MessageDialog::new().set_title("openAgent 数据目录").set_description(error).show();
+        rfd::MessageDialog::new()
+            .set_title("openAgent 数据目录")
+            .set_description(error)
+            .show();
         return;
     }
     let mut context = tauri::generate_context!();
@@ -881,7 +799,11 @@ pub fn run() {
         }
     }
     let window_state_file = runtime::data_home::data_root()
-        .map(|root| root.join("window-state.json").to_string_lossy().into_owned())
+        .map(|root| {
+            root.join("window-state.json")
+                .to_string_lossy()
+                .into_owned()
+        })
         .expect("openAgent data directory");
 
     // 必须先于任何 tauri::async_runtime 调用:换成栈更大的 tokio 运行时,
@@ -908,7 +830,6 @@ pub fn run() {
     let terminal_registry = Arc::new(runtime::terminal::TerminalSessionRegistry::default());
     let git_clone_task_registry = Arc::new(commands::git::GitCloneTaskRegistry::default());
     let allow_exit = Arc::new(AtomicBool::new(false));
-    let hide_after_fullscreen_exit = Arc::new(AtomicBool::new(false));
     let close_window_behavior = Arc::new(commands::app::CloseWindowBehaviorState::new(
         commands::app::CLOSE_WINDOW_BEHAVIOR_MINIMIZE,
     ));
@@ -974,7 +895,9 @@ pub fn run() {
         )
         .manage(Arc::new(commands::app::GlobalShortcutRegistry::default()))
         .manage(Arc::new(commands::app::FrontendReadyState::default()))
-        .manage(Arc::new(runtime::exit_confirmation::ExitConfirmation::default()))
+        .manage(Arc::new(
+            runtime::exit_confirmation::ExitConfirmation::default(),
+        ))
         .manage(Arc::new(commands::app::WindowPinState::default()))
         .manage(Arc::new(commands::mcp::McpRuntimeManager::default()))
         .manage(Arc::clone(&memory_store))
@@ -1019,12 +942,11 @@ pub fn run() {
             let git_clone_task_registry = Arc::clone(&git_clone_task_registry);
             let provider_usage_service = Arc::clone(&provider_usage_service);
             let embedded_browser_manager = Arc::clone(&embedded_browser_manager);
-            #[cfg(target_os = "macos")]
-            let hide_after_fullscreen_exit = Arc::clone(&hide_after_fullscreen_exit);
             move |app| {
                 let setup_started = std::time::Instant::now();
                 if runtime::data_home::install_local() {
-                    let root = runtime::data_home::data_root().expect("installation data directory");
+                    let root =
+                        runtime::data_home::data_root().expect("installation data directory");
                     for config in &app.config().app.windows {
                         tauri::WebviewWindowBuilder::from_config(app, config)?
                             .data_directory(root.join("webview"))
@@ -1034,14 +956,7 @@ pub fn run() {
                 commands::history_db::initialize_history_db()?;
                 configure_system_tray(app)?;
                 services::planning::notification::install(app.handle());
-                #[cfg(target_os = "windows")]
                 configure_windows_window_chrome(app)?;
-                #[cfg(target_os = "macos")]
-                install_fullscreen_exit_observer(app, hide_after_fullscreen_exit)?;
-                #[cfg(target_os = "macos")]
-                if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
-                    runtime::webview_background::keep_webview_live_when_covered(&window);
-                }
                 if let Err(error) = commands::settings::initialize_system_proxy_from_db() {
                     eprintln!("failed to initialize system proxy state: {error}");
                 }
@@ -1112,7 +1027,7 @@ pub fn run() {
                     if commands::app::is_close_window_exit(&close_window_behavior) {
                         request_app_exit(window.app_handle(), &allow_exit, &terminal_registry);
                     } else {
-                        hide_main_window_on_close(window, &hide_after_fullscreen_exit);
+                        hide_main_window_on_close(window);
                     }
                 }
             }
@@ -1122,12 +1037,6 @@ pub fn run() {
         .expect("error while building tauri application");
 
     app.run(move |_app, event| match event {
-        #[cfg(target_os = "macos")]
-        tauri::RunEvent::Reopen { .. } => {
-            if let Err(error) = show_main_window(_app) {
-                eprintln!("failed to show LiveAgent window from dock reopen: {error}");
-            }
-        }
         tauri::RunEvent::ExitRequested { api, .. } => {
             if !allow_exit.load(Ordering::SeqCst) {
                 let running_count = terminal_registry.running_session_count();
@@ -1157,7 +1066,7 @@ pub fn run() {
             }
         }
         tauri::RunEvent::Exit => {
-            // Native macOS termination can bypass ExitRequested; Drop is not guaranteed.
+            // Drop is not guaranteed during native termination.
             unregister_host_bridge(_app);
             // headless 面板浏览器没有可见窗口，漏杀会一直残留：这里再兜底一次。
             embedded_browser_manager.shutdown_cleanup();

@@ -12,8 +12,8 @@ import {
  * every place that handles a shortcut, lists it in the command palette or shows
  * it in settings reads the binding from here.
  *
- * Bindings use `Mod` for ⌘ (macOS) / Ctrl (elsewhere). Defaults avoid chords
- * the browser keeps for itself (Ctrl/⌘+N/T/W, Ctrl+Tab, ⌘⇧[ ]) and text
+ * Bindings use `Mod` as an alias for Ctrl. Defaults avoid chords
+ * the browser keeps for itself (Ctrl+N/T/W, Ctrl+Tab) and text
  * editing chords inside the composer.
  */
 export type ShortcutCommandId =
@@ -66,7 +66,7 @@ export const SHORTCUT_COMMANDS: readonly ShortcutCommand[] = [
     defaultBinding: "Mod+KeyK",
   },
   {
-    // Opens the palette in its `@` file scope. ⌘P / Ctrl+P is free in the app:
+    // Opens the palette in its `@` file scope. Ctrl+P is free in the app:
     // the desktop webview cancels its print default, and browsers let pages
     // take the chord.
     id: "quickOpenFile",
@@ -337,29 +337,26 @@ export function isShortcutOverridden(
 /** Concrete binding for the platform (`Mod` resolved); "" when unbound. */
 export function getResolvedShortcutBinding(
   id: ShortcutCommandId,
-  isMac: boolean,
   overrides?: ShortcutOverrides,
 ): string {
-  return resolveAccelerator(getShortcutBinding(id, overrides), isMac);
+  return resolveAccelerator(getShortcutBinding(id, overrides));
 }
 
-/** Display label such as "⇧⌘O" / "Ctrl+Shift+O"; undefined when unbound. */
+/** Display label such as "Ctrl+Shift+O"; undefined when unbound. */
 export function formatShortcutCommand(
   id: ShortcutCommandId,
-  isMac: boolean,
   overrides?: ShortcutOverrides,
 ): string | undefined {
   const binding = getShortcutBinding(id, overrides);
-  return binding ? formatShortcutLabel(binding, isMac) : undefined;
+  return binding ? formatShortcutLabel(binding) : undefined;
 }
 
 /** Shortcut label for a command palette row, if a command runs that row. */
 export function formatPaletteActionShortcut(
   paletteActionId: string,
-  isMac: boolean,
 ): string | undefined {
   const command = COMMANDS_BY_PALETTE_ACTION.get(paletteActionId);
-  return command ? formatShortcutCommand(command.id, isMac) : undefined;
+  return command ? formatShortcutCommand(command.id) : undefined;
 }
 
 type ShortcutCommandEvent = Pick<
@@ -382,22 +379,20 @@ type ShortcutCommandEvent = Pick<
 export function matchesShortcutCommand(
   event: ShortcutCommandEvent,
   id: ShortcutCommandId,
-  isMac: boolean,
 ): boolean {
   if (areInAppShortcutsSuspended()) return false;
   const binding = getShortcutBinding(id);
-  if (!binding || !matchesAccelerator(event, binding, isMac)) return false;
-  return canShortcutFireFromTarget(event, resolveAccelerator(binding, isMac));
+  if (!binding || !matchesAccelerator(event, binding)) return false;
+  return canShortcutFireFromTarget(event, resolveAccelerator(binding));
 }
 
 /** Command ids sharing one concrete chord; every id maps to the others it collides with. */
 export function findShortcutConflicts(
   bindings: ReadonlyArray<{ id: string; accelerator: string }>,
-  isMac: boolean,
 ): Map<string, string[]> {
   const byChord = new Map<string, string[]>();
   for (const { id, accelerator } of bindings) {
-    const chord = resolveAccelerator(accelerator, isMac);
+    const chord = resolveAccelerator(accelerator);
     if (!chord) continue;
     const ids = byChord.get(chord) ?? [];
     ids.push(id);

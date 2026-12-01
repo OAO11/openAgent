@@ -5,9 +5,8 @@ import { createTsModuleLoader } from "../helpers/load-ts-module.mjs";
 const loader = createTsModuleLoader();
 const guard = loader.loadModule("src/lib/system/webviewNavigationGuard.ts");
 
-const PROD = { isMac: false, allowReloadChords: false };
-const PROD_MAC = { isMac: true, allowReloadChords: false };
-const DEV = { isMac: false, allowReloadChords: true };
+const PROD = { allowReloadChords: false };
+const DEV = { allowReloadChords: true };
 
 function key(overrides) {
   return {
@@ -29,13 +28,11 @@ test("刷新全家桶在生产配置下全部拦截", () => {
     key({ key: "BrowserRefresh", code: "BrowserRefresh" }),
     key({ key: "r", code: "KeyR", ctrlKey: true }),
     key({ key: "R", code: "KeyR", ctrlKey: true, shiftKey: true }),
-    key({ key: "r", code: "KeyR", metaKey: true }),
     // 西里尔布局：key 为本地字符，物理键位 code 仍是 KeyR。
     key({ key: "к", code: "KeyR", ctrlKey: true }),
   ];
   for (const event of reloadChords) {
     assert.equal(guard.shouldBlockBrowserKeyDefault(event, PROD), true, JSON.stringify(event));
-    assert.equal(guard.shouldBlockBrowserKeyDefault(event, PROD_MAC), true, JSON.stringify(event));
   }
 });
 
@@ -55,7 +52,7 @@ test("dev 配置放行刷新组合键，但仍拦其余浏览器加速键", () =
   );
 });
 
-test("Ctrl/Cmd 组合的打印、查找、保存、打开、查看源码被拦截", () => {
+test("Ctrl 组合的打印、查找、保存、打开、查看源码被拦截", () => {
   for (const [k, code] of [
     ["p", "KeyP"],
     ["f", "KeyF"],
@@ -69,9 +66,9 @@ test("Ctrl/Cmd 组合的打印、查找、保存、打开、查看源码被拦�
       `Ctrl+${k}`,
     );
     assert.equal(
-      guard.shouldBlockBrowserKeyDefault(key({ key: k, code, metaKey: true }), PROD_MAC),
-      true,
-      `Cmd+${k}`,
+      guard.shouldBlockBrowserKeyDefault(key({ key: k, code, metaKey: true }), PROD),
+      false,
+      `Win+${k}`,
     );
   }
 });
@@ -91,17 +88,12 @@ test("F3/F7 与键盘导航媒体键被拦截", () => {
   }
 });
 
-test("Alt+方向键历史导航只在非 mac 拦截（mac 上是分词移动光标）", () => {
+test("Alt+方向键历史导航被拦截", () => {
   for (const k of ["ArrowLeft", "ArrowRight", "Home"]) {
     assert.equal(
       guard.shouldBlockBrowserKeyDefault(key({ key: k, code: k, altKey: true }), PROD),
       true,
-      `win/linux Alt+${k}`,
-    );
-    assert.equal(
-      guard.shouldBlockBrowserKeyDefault(key({ key: k, code: k, altKey: true }), PROD_MAC),
-      false,
-      `mac Option+${k}`,
+      `Alt+${k}`,
     );
   }
   // 不带 Alt 的方向键永不拦截。
@@ -164,7 +156,7 @@ function fakeEvent(overrides) {
 
 test("安装器：keydown 捕获阶段拦截 F5，卸载后不再拦", () => {
   const win = createFakeWindow();
-  const uninstall = guard.installWebviewNavigationGuard({ isMac: false }, win);
+  const uninstall = guard.installWebviewNavigationGuard({}, win);
 
   const keydownEntry = win.listeners.find((entry) => entry.type === "keydown");
   assert.ok(keydownEntry, "keydown 已注册");
@@ -180,7 +172,7 @@ test("安装器：keydown 捕获阶段拦截 F5，卸载后不再拦", () => {
 
 test("安装器：鼠标侧键前进/后退被取消，普通点击不受影响", () => {
   const win = createFakeWindow();
-  const uninstall = guard.installWebviewNavigationGuard({ isMac: false }, win);
+  const uninstall = guard.installWebviewNavigationGuard({}, win);
 
   const back = fakeEvent({ button: 3 });
   win.dispatch("mouseup", back);
@@ -199,7 +191,7 @@ test("安装器：鼠标侧键前进/后退被取消，普通点击不受影响"
 
 test("安装器：页内拖放兜底取消导航，可编辑目标与已处理事件放行", () => {
   const win = createFakeWindow();
-  const uninstall = guard.installWebviewNavigationGuard({ isMac: false }, win);
+  const uninstall = guard.installWebviewNavigationGuard({}, win);
 
   // 未被任何组件处理的拖放：取消默认导航并标记不可放置。
   const dataTransfer = { dropEffect: "copy" };
@@ -235,14 +227,14 @@ test("安装器：页内拖放兜底取消导航，可编辑目标与已处理�
 
 test("安装器：漏接的表单提交被兜底取消；重复安装保持幂等", () => {
   const win = createFakeWindow();
-  const first = guard.installWebviewNavigationGuard({ isMac: false }, win);
+  const first = guard.installWebviewNavigationGuard({}, win);
 
   const submit = fakeEvent({});
   win.dispatch("submit", submit);
   assert.equal(submit.defaultPrevented, true);
 
   const before = win.listeners.length;
-  const second = guard.installWebviewNavigationGuard({ isMac: false }, win);
+  const second = guard.installWebviewNavigationGuard({}, win);
   assert.equal(win.listeners.length, before, "重复安装先卸载旧监听器");
 
   second();

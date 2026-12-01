@@ -15,7 +15,7 @@ const managed = (over = {}) => ({
   id: "cua-driver",
   enabled: true,
   transport: "stdio",
-  command: "/Users/x/.local/bin/cua-driver",
+  command: "D:/UserTools/cua-driver.exe",
   args: ["mcp"],
   url: "",
   timeoutMs: 60_000,
@@ -123,37 +123,37 @@ test("超时钳制：非法值回落，合法值夹在上下限之间", () => {
 test("条目由探测结果生成，manifest 给的调用方式优先于裸路径", () => {
   const config = form.buildCuaServerConfig({
     installed: true,
-    path: "/usr/local/bin/cua-driver",
-    mcpCommand: "/Users/x/.local/bin/cua-driver",
+    path: "D:/Tools/cua-driver.exe",
+    mcpCommand: "D:/UserTools/cua-driver.exe",
     mcpArgs: ["mcp", "--verbose"],
   });
   assert.equal(config.id, "cua-driver");
-  assert.equal(config.command, "/Users/x/.local/bin/cua-driver");
+  assert.equal(config.command, "D:/UserTools/cua-driver.exe");
   assert.deepEqual(config.args, ["mcp", "--verbose"]);
 
-  // manifest 没给就回落。刻意不带 --direct：那会让 TCC 归属落到宿主身上。
-  const fallback = form.buildCuaServerConfig({ installed: true, path: "/usr/local/bin/cua-driver" });
-  assert.equal(fallback.command, "/usr/local/bin/cua-driver");
+  // manifest 没给就回落。使用标准的 MCP 参数。
+  const fallback = form.buildCuaServerConfig({ installed: true, path: "D:/Tools/cua-driver.exe" });
+  assert.equal(fallback.command, "D:/Tools/cua-driver.exe");
   assert.deepEqual(fallback.args, ["mcp"]);
   assert.equal(fallback.args.includes("--direct"), false);
 });
 
 test("显示的是将要执行的命令，不是碰巧探测到的那个", () => {
-  const probe = { installed: true, path: "/usr/local/bin/cua-driver" };
-  const entry = managed({ command: "/opt/custom/cua-driver" });
+  const probe = { installed: true, path: "D:/Tools/cua-driver.exe" };
+  const entry = managed({ command: "D:/Custom/cua-driver.exe" });
 
-  assert.equal(form.cuaDisplayCommand(entry, probe), "/opt/custom/cua-driver");
+  assert.equal(form.cuaDisplayCommand(entry, probe), "D:/Custom/cua-driver.exe");
   // 没有条目时才退回探测路径。
-  assert.equal(form.cuaDisplayCommand(undefined, probe), "/usr/local/bin/cua-driver");
+  assert.equal(form.cuaDisplayCommand(undefined, probe), "D:/Tools/cua-driver.exe");
   assert.equal(form.cuaDisplayCommand(undefined, null), null);
 });
 
 test("配置漂移：两者不一致时报出来，一致或信息不全时不报", () => {
-  const probe = { installed: true, path: "/usr/local/bin/cua-driver" };
+  const probe = { installed: true, path: "D:/Tools/cua-driver.exe" };
 
-  assert.deepEqual(form.cuaCommandDrift(managed({ command: "/opt/custom/cua-driver" }), probe), {
-    configured: "/opt/custom/cua-driver",
-    probed: "/usr/local/bin/cua-driver",
+  assert.deepEqual(form.cuaCommandDrift(managed({ command: "D:/Custom/cua-driver.exe" }), probe), {
+    configured: "D:/Custom/cua-driver.exe",
+    probed: "D:/Tools/cua-driver.exe",
   });
   assert.equal(form.cuaCommandDrift(managed({ command: probe.path }), probe), null);
   assert.equal(form.cuaCommandDrift(undefined, probe), null);
@@ -161,48 +161,35 @@ test("配置漂移：两者不一致时报出来，一致或信息不全时不�
 
   // 比的是实际会启动的那条：manifest 给了调用方式就以它为准。
   assert.equal(
-    form.cuaCommandDrift(managed({ command: "/from/manifest/cua-driver" }), {
+    form.cuaCommandDrift(managed({ command: "D:/Manifest/cua-driver.exe" }), {
       installed: true,
-      path: "/usr/local/bin/cua-driver",
-      mcpCommand: "/from/manifest/cua-driver",
+      path: "D:/Tools/cua-driver.exe",
+      mcpCommand: "D:/Manifest/cua-driver.exe",
     }),
     null,
   );
 });
 
 test("对齐命令只改 command / args，其余自定义保留", () => {
-  const entry = managed({ command: "/stale/cua-driver", args: ["mcp"], timeoutMs: 123_000 });
+  const entry = managed({ command: "D:/Old/cua-driver.exe", args: ["mcp"], timeoutMs: 123_000 });
   const next = form.realignCuaServerConfig(entry, {
     installed: true,
-    path: "/usr/local/bin/cua-driver",
+    path: "D:/Tools/cua-driver.exe",
     mcpArgs: ["mcp", "--verbose"],
   });
-  assert.equal(next.command, "/usr/local/bin/cua-driver");
+  assert.equal(next.command, "D:/Tools/cua-driver.exe");
   assert.deepEqual(next.args, ["mcp", "--verbose"]);
   assert.equal(next.timeoutMs, 123_000, "用户改过的超时不该被顺手覆盖");
   assert.equal(next.enabled, true);
 });
 
 test("探测缓存按 TTL 过期", () => {
-  const probe = { installed: true, path: "/usr/local/bin/cua-driver" };
-  const permissions = { supported: true, accessibility: true, screenRecording: true };
+  const probe = { installed: true, path: "D:/Tools/cua-driver.exe" };
 
   assert.equal(form.readCuaProbeCache(0), null);
 
-  form.writeCuaProbeCache(probe, permissions, 1_000);
+  form.writeCuaProbeCache(probe, 1_000);
   assert.equal(form.readCuaProbeCache(1_000)?.probe, probe);
   assert.equal(form.readCuaProbeCache(1_000 + form.CUA_PROBE_CACHE_TTL_MS)?.probe, probe);
   assert.equal(form.readCuaProbeCache(1_001 + form.CUA_PROBE_CACHE_TTL_MS), null);
-});
-
-test("授权状态刚变过时只更新那一半，探测结果不作废", () => {
-  const probe = { installed: true, path: "/usr/local/bin/cua-driver" };
-  form.writeCuaProbeCache(probe, null, 1_000);
-
-  const granted = { supported: true, accessibility: true, screenRecording: true };
-  form.patchCuaProbeCachePermissions(granted);
-
-  const cached = form.readCuaProbeCache(1_000);
-  assert.equal(cached?.probe, probe);
-  assert.equal(cached?.permissions, granted);
 });

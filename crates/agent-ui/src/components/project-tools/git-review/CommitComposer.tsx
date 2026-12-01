@@ -211,7 +211,7 @@ export function GitCommitComposer(props: {
         cancelGeneration();
         return;
       }
-      if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+      if (event.key === "Enter" && event.ctrlKey) {
         event.preventDefault();
         handleCommit();
       }

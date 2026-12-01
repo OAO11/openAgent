@@ -35,8 +35,6 @@ tokio-stream = "0.1.18"
 tokio-tungstenite = { version = "0.29.0", features = ["rustls-tls-webpki-roots"] }
 futures-util = "0.3.32"
 async-trait = "0.1.89"
-hmac = "0.12.1"
-sha1 = "0.10.6"
 flate2 = "1.1.8"
 uuid = { version = "1.23.4", features = ["v4"] }
 base64 = "0.22.1"
@@ -48,7 +46,7 @@ walkdir = "2.5.0"
 notify = "8.2.0"
 rfd = "0.17.2"
 # Text and image clipboard access for the desktop image preview actions.
-arboard = { version = "3.6.1", default-features = false, features = ["wayland-data-control", "image-data"] }
+arboard = { version = "3.6.1", default-features = false, features = ["image-data"] }
 # Offline SVG conversion for model image inputs; no browser process is needed.
 resvg = { version = "0.50.0", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }
 image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "webp"] }
@@ -80,24 +78,11 @@ wait-timeout = "0.2.1"
 encoding_rs = "0.8.35"
 chardetng = "0.1.17"
 # MCP OAuth（docs/design/mcp-oauth.md）：token 只进 OS keystore；PKCE/state 熵源。
-keyring = { version = "3.6.3", features = ["apple-native", "windows-native", "sync-secret-service"] }
+keyring = { version = "3.6.3", features = ["windows-native"] }
 getrandom = "0.3.4"
 # 浏览器登录态导入（services/browser/cookie_import）：解密 Chromium Cookies。
-aes = "0.9.1"
-cbc = "0.2.1"
 aes-gcm = { version = "0.11.0", default-features = false, features = ["aes", "alloc"] }
 
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNUserNotificationCenter", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationSettings", "UNNotificationSound", "UNNotificationTrigger", "UNNotificationResponse"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSButton", "NSControl", "NSView", "NSWindow", "NSWorkspace", "NSRunningApplication", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSGraphics", "NSGraphicsContext", "objc2-core-graphics"] }
-objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "AVCaptureDevice", "AVMediaFormat"] }
-objc2 = { version = "0.6", default-features = false, features = ["std"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSBundle", "NSString", "NSData", "NSDictionary", "NSArray", "NSObject", "NSEnumerator", "NSGeometry", "NSNotification", "NSOperation", "block2", "objc2-core-foundation"] }
-block2 = "0.6"
-# 读 .app bundle 的 Info.plist（输入框 @ 应用提及的枚举）。
-plist = "1.10"
-
-[target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Storage_FileSystem",

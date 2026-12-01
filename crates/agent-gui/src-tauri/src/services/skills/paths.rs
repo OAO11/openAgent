@@ -17,7 +17,6 @@ pub fn skills_root_dir() -> Result<PathBuf, String> {
 
 pub(crate) fn skill_root_display(root: &Path) -> String {
     let raw = root.to_string_lossy();
-    #[cfg(windows)]
     {
         if let Some(stripped) = raw.strip_prefix(r"\\?\UNC\") {
             return format!(r"\\{}", stripped).replace('\\', "/");

@@ -13,7 +13,7 @@ import { backendStabilityEnvironment } from './test-kbrain-backend-stability.mjs
 import { createTsModuleLoader } from '../../crates/agent-gui/test/helpers/load-ts-module.mjs';
 const { parseKBrainHealth } = createTsModuleLoader().loadModule('@liveagent/ui/lib/kbrain/health.ts');
 const lock = await readLock();
-const binary = resolve(process.argv[2] ?? join(defaultOutput, `k-brain-${resolveTarget()}${process.platform === 'win32' ? '.exe' : ''}`));
+const binary = resolve(process.argv[2] ?? join(defaultOutput, `k-brain-${resolveTarget()}.exe`));
 const directory = newBuildTemp('smoke-');
 const token = randomUUID();
 let child;

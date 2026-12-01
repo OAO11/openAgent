@@ -11,11 +11,7 @@ export const TIMEOUTS = {
   ui: 15_000,
 };
 
-/**
- * Gives the window a desktop-sized viewport. Under Xvfb without a window
- * manager the app window can come up at its minimum size, which collapses
- * the sidebar into the narrow layout.
- */
+/** Keep the sidebar in its desktop layout. */
 export async function ensureDesktopViewport() {
   const { width } = await browser.getWindowSize();
   if (width >= 1280) return;
@@ -46,10 +42,7 @@ function withDeadline(promise, ms, message) {
 }
 
 /**
- * Waits for the first launch of a session to become interactive. On the
- * Tauri target a WebKitGTK web process occasionally comes up blank and stops
- * answering script calls; relaunching once recovers it, while a second blank
- * launch still fails the spec.
+ * Wait for the desktop viewport and a responsive composer before the spec.
  */
 export async function waitForLaunch() {
   const attempts = target === "tauri" ? 2 : 1;
@@ -72,14 +65,8 @@ export async function waitForLaunch() {
   }
 }
 
-/** The platform modifier for app shortcuts (Cmd on macOS, Ctrl elsewhere). */
-async function primaryModifier() {
-  const isMac = await browser.execute(() => /mac/i.test(navigator.platform));
-  return isMac ? "Meta" : "Control";
-}
-
 /**
- * Opens the command palette with Ctrl/Cmd+K. The sidebar registers its
+ * Opens the command palette with Ctrl+K. The sidebar registers its
  * shortcut listener in an effect after the first render and marks <html> with
  * data-command-palette-ready once it is attached; waiting for that marker
  * (and for no settings surface suppressing the palette) keeps the chord from
@@ -98,10 +85,9 @@ export async function openCommandPalette() {
       ),
     { timeout: TIMEOUTS.ui, timeoutMsg: "command palette shortcut was never registered" },
   );
-  const modifier = await primaryModifier();
   const attempts = 3;
   for (let attempt = 1; ; attempt += 1) {
-    await browser.keys([modifier, "k"]);
+    await browser.keys(["Control", "k"]);
     try {
       await palette.waitForDisplayed({ timeout: 3_000 });
       return palette;
@@ -119,10 +105,7 @@ export async function openCommandPalette() {
 }
 
 /**
- * Types into an input or contenteditable./**
- * Types into an input or contenteditable. WebKitWebDriver drops repeated
- * characters and spaces when sending text key by key, so insert it the way an
- * IME commit does; the element sees the same input events as for typing.
+ * Insert a single IME-style commit so repeated characters and spaces survive.
  */
 export async function insertText(selector, text) {
   await browser.execute(

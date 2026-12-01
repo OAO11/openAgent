@@ -10,9 +10,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use crate::runtime::platform::{
-    expand_tilde_path, maybe_augment_macos_path, shell_basename, strip_windows_verbatim_prefix,
-};
+use crate::runtime::platform::{expand_tilde_path, shell_basename, strip_windows_verbatim_prefix};
 use crate::runtime::process::{configure_child_process_group, terminate_child_process_tree};
 use crate::runtime::sandbox::{self, SandboxOptions, SandboxSpec};
 
@@ -112,7 +110,7 @@ pub struct ShellRunResponse {
     pub platform: String,
     pub profile: String,
     pub shell_family: String,
-    /// 沙箱机制("seatbelt"/"bubblewrap"/"low-integrity-token"/"appcontainer"),
+    /// Windows 沙箱机制（低完整性令牌或 AppContainer），
     /// 未启用沙箱时为 None。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<String>,
@@ -378,7 +376,6 @@ fn is_cancelled(cancel_token: Option<&ShellCancelToken>) -> bool {
         .unwrap_or(false)
 }
 
-#[cfg(windows)]
 fn windows_powershell_command(cmd: &str) -> String {
     [
         "[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)",
@@ -392,12 +389,10 @@ fn windows_powershell_command(cmd: &str) -> String {
     .join("; ")
 }
 
-#[cfg(windows)]
 fn windows_cmd_command(cmd: &str) -> String {
     format!("chcp 65001>nul & {cmd}")
 }
 
-#[cfg(windows)]
 fn normalize_windows_dir_for_compare(p: &Path) -> String {
     strip_windows_verbatim_prefix(p.to_path_buf())
         .to_string_lossy()
@@ -405,7 +400,6 @@ fn normalize_windows_dir_for_compare(p: &Path) -> String {
         .to_ascii_lowercase()
 }
 
-#[cfg(windows)]
 fn windows_dirs_equal(left: &Path, right: &Path) -> bool {
     if normalize_windows_dir_for_compare(left) == normalize_windows_dir_for_compare(right) {
         return true;
@@ -419,7 +413,6 @@ fn windows_dirs_equal(left: &Path, right: &Path) -> bool {
     normalize_windows_dir_for_compare(&left) == normalize_windows_dir_for_compare(&right)
 }
 
-#[cfg(windows)]
 fn is_windows_system_bash_alias_dir(dir: &Path) -> bool {
     let Some(root) = std::env::var_os("SystemRoot") else {
         return false;
@@ -429,7 +422,6 @@ fn is_windows_system_bash_alias_dir(dir: &Path) -> bool {
         .any(|name| windows_dirs_equal(dir, &Path::new(&root).join(name)))
 }
 
-#[cfg(windows)]
 fn is_windows_apps_alias_dir(dir: &Path) -> bool {
     let Some(local) = std::env::var_os("LOCALAPPDATA") else {
         return false;
@@ -442,12 +434,10 @@ fn is_windows_apps_alias_dir(dir: &Path) -> bool {
 
 /// Store 应用注册的 App-Execution-Alias 是 0 字节的 reparse point，`is_file()`
 /// 对它返回 true；真正的 Git Bash 可执行文件不可能是 0 字节。
-#[cfg(windows)]
 fn is_app_execution_alias(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|md| md.len() == 0)
 }
 
-#[cfg(windows)]
 fn is_git_bash_candidate(path: &Path) -> bool {
     if !path.is_file() || is_app_execution_alias(path) {
         return false;
@@ -458,7 +448,6 @@ fn is_git_bash_candidate(path: &Path) -> bool {
     !is_windows_system_bash_alias_dir(parent) && !is_windows_apps_alias_dir(parent)
 }
 
-#[cfg(windows)]
 fn find_git_bash_on_path(path_var: &std::ffi::OsStr) -> Option<PathBuf> {
     for dir in std::env::split_paths(path_var) {
         let candidate = dir.join("bash.exe");
@@ -470,7 +459,6 @@ fn find_git_bash_on_path(path_var: &std::ffi::OsStr) -> Option<PathBuf> {
 }
 
 /// Git Bash 解析（对标 Claude Code）：env 覆盖 → PATH → Git for Windows 默认安装路径。
-#[cfg(windows)]
 fn find_git_bash() -> Option<PathBuf> {
     for var in ["LIVEAGENT_GIT_BASH_PATH", "CLAUDE_CODE_GIT_BASH_PATH"] {
         if let Ok(raw) = std::env::var(var) {
@@ -520,7 +508,6 @@ struct ShellCandidate {
     profile: ShellExecutionProfile,
     program: PathBuf,
     args: Vec<String>,
-    augment_macos_path: bool,
 }
 
 pub(crate) struct SpawnedPlatformShell {
@@ -531,7 +518,6 @@ pub(crate) struct SpawnedPlatformShell {
 }
 
 fn platform_shell_candidates(cmd: &str) -> Vec<ShellCandidate> {
-    #[cfg(windows)]
     {
         let mut candidates = Vec::new();
         if let Some(bash) = find_git_bash() {
@@ -545,7 +531,6 @@ fn platform_shell_candidates(cmd: &str) -> Vec<ShellCandidate> {
                 program: bash,
                 // 非登录 -c：-lc 会执行 /etc/profile 并 cd $HOME，破坏 cwd 语义。
                 args: vec!["-c".to_string(), cmd.to_string()],
-                augment_macos_path: false,
             });
         }
         let powershell_command = windows_powershell_command(cmd);
@@ -564,7 +549,6 @@ fn platform_shell_candidates(cmd: &str) -> Vec<ShellCandidate> {
                 "-Command".to_string(),
                 powershell_command.clone(),
             ],
-            augment_macos_path: false,
         });
         candidates.push(ShellCandidate {
             profile: ShellExecutionProfile {
@@ -583,7 +567,6 @@ fn platform_shell_candidates(cmd: &str) -> Vec<ShellCandidate> {
                 "-Command".to_string(),
                 powershell_command,
             ],
-            augment_macos_path: false,
         });
         candidates.push(ShellCandidate {
             profile: ShellExecutionProfile {
@@ -599,87 +582,8 @@ fn platform_shell_candidates(cmd: &str) -> Vec<ShellCandidate> {
                 "/C".to_string(),
                 windows_cmd_command(cmd),
             ],
-            augment_macos_path: false,
         });
         return candidates;
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        vec![
-            ShellCandidate {
-                profile: ShellExecutionProfile {
-                    platform: "macos",
-                    profile: "posix-zsh",
-                    shell_family: "posix",
-                    display_shell: "zsh",
-                },
-                program: PathBuf::from("zsh"),
-                args: vec!["-lc".to_string(), cmd.to_string()],
-                augment_macos_path: true,
-            },
-            ShellCandidate {
-                profile: ShellExecutionProfile {
-                    platform: "macos",
-                    profile: "posix-bash",
-                    shell_family: "posix",
-                    display_shell: "bash",
-                },
-                program: PathBuf::from("bash"),
-                args: vec!["-lc".to_string(), cmd.to_string()],
-                augment_macos_path: true,
-            },
-            ShellCandidate {
-                profile: ShellExecutionProfile {
-                    platform: "macos",
-                    profile: "posix-sh",
-                    shell_family: "posix",
-                    display_shell: "sh",
-                },
-                program: PathBuf::from("sh"),
-                args: vec!["-c".to_string(), cmd.to_string()],
-                augment_macos_path: true,
-            },
-        ]
-    }
-
-    #[cfg(all(not(windows), not(target_os = "macos")))]
-    {
-        vec![
-            ShellCandidate {
-                profile: ShellExecutionProfile {
-                    platform: "linux",
-                    profile: "posix-bash",
-                    shell_family: "posix",
-                    display_shell: "bash",
-                },
-                program: PathBuf::from("bash"),
-                args: vec!["-lc".to_string(), cmd.to_string()],
-                augment_macos_path: false,
-            },
-            ShellCandidate {
-                profile: ShellExecutionProfile {
-                    platform: "linux",
-                    profile: "posix-zsh",
-                    shell_family: "posix",
-                    display_shell: "zsh",
-                },
-                program: PathBuf::from("zsh"),
-                args: vec!["-lc".to_string(), cmd.to_string()],
-                augment_macos_path: false,
-            },
-            ShellCandidate {
-                profile: ShellExecutionProfile {
-                    platform: "linux",
-                    profile: "posix-sh",
-                    shell_family: "posix",
-                    display_shell: "sh",
-                },
-                program: PathBuf::from("sh"),
-                args: vec!["-c".to_string(), cmd.to_string()],
-                augment_macos_path: false,
-            },
-        ]
     }
 }
 
@@ -689,18 +593,12 @@ fn default_platform_shell_profile() -> ShellExecutionProfile {
         .into_iter()
         .next()
         .map(|candidate| candidate.profile)
-        .unwrap_or(ShellExecutionProfile {
-            platform: "linux",
-            profile: "posix-sh",
-            shell_family: "posix",
-            display_shell: "sh",
-        })
+        .expect("Windows always has a cmd candidate")
 }
 
 /// 沙箱下 shell 候选可用性的进程级缓存。key = (候选程序路径, 沙箱机制):同一 shell 在
 /// Low IL token 与 AppContainer 两种机制下兼容性可能不同,须分别记录;探测结果与工作区无关
 /// (loader 死亡源于令牌/内核对象语义,非路径),故 key 不含 write_root。
-#[cfg(windows)]
 static SANDBOX_SHELL_PROBE_CACHE: std::sync::OnceLock<
     Mutex<HashMap<(PathBuf, &'static str), bool>>,
 > = std::sync::OnceLock::new();
@@ -718,7 +616,6 @@ static SANDBOX_SHELL_PROBE_CACHE: std::sync::OnceLock<
 ///   包装退出码。漏掉这两个码会把已崩溃的 powershell.exe 探测成可用
 ///
 /// 命中 ⇒ 该候选在此沙箱机制下起不来,落到下一候选。
-#[cfg_attr(not(windows), allow(dead_code))]
 fn is_loader_failure_exit(code: i32) -> bool {
     matches!(
         code as u32,
@@ -735,13 +632,11 @@ fn is_loader_failure_exit(code: i32) -> bool {
 /// 探测裁决:给定探测进程的退出码(None = 超时/被杀/无退出码),该候选是否可用。
 /// 只有明确的启动即死码判不可用;其余(超时、普通非零退出)一律放行,由真实
 /// spawn 自行失败并走既有错误链——探测只负责识别“启动即死”这一类硬不兼容。
-#[cfg_attr(not(windows), allow(dead_code))]
 fn sandbox_probe_verdict(exit_code: Option<i32>) -> bool {
     !exit_code.is_some_and(is_loader_failure_exit)
 }
 
 /// PATH 上的第一个同名二进制若落在 WindowsApps,沙箱安全上下文无法直接启动它。
-#[cfg(windows)]
 fn candidate_resolves_to_windowsapps(program: &Path) -> bool {
     if sandbox::is_msix_windowsapps_path(program) {
         return true;
@@ -759,7 +654,6 @@ fn candidate_resolves_to_windowsapps(program: &Path) -> bool {
 /// 下一候选。pwsh/powershell 在写围栏下并不必然可用;cmd.exe 不走 CNG,通常是最后
 /// 兜底。探测本身失败(wrap/spawn 出错)判可用:让真实 spawn 复现错误并走既有
 /// fail-closed/错误报告路径,探测不吞错。
-#[cfg(windows)]
 fn sandbox_candidate_usable(
     spec: &SandboxSpec,
     candidate: &ShellCandidate,
@@ -823,11 +717,7 @@ fn sandbox_candidate_usable(
 
 /// `stdbuf` 在 Git Bash 上通常位于 `Git\usr\bin`,与 `Git\bin\bash.exe` 不在同一目录。
 fn find_stdbuf_near(shell: &Path) -> Option<PathBuf> {
-    let names: &[&str] = if cfg!(windows) {
-        &["stdbuf.exe", "stdbuf"]
-    } else {
-        &["stdbuf"]
-    };
+    let names: &[&str] = { &["stdbuf.exe", "stdbuf"] };
     let mut dirs = Vec::new();
     if let Some(parent) = shell.parent().filter(|p| !p.as_os_str().is_empty()) {
         dirs.push(parent.to_path_buf());
@@ -865,7 +755,6 @@ fn posix_single_quote(value: &str) -> String {
 }
 
 fn path_for_posix_shell(path: &Path) -> String {
-    #[cfg(windows)]
     {
         let raw = path.to_string_lossy();
         let trimmed = raw.trim().trim_start_matches(r"\\?\");
@@ -876,10 +765,6 @@ fn path_for_posix_shell(path: &Path) -> String {
             return format!("/{drive}{rest}");
         }
         trimmed.replace('\\', "/")
-    }
-    #[cfg(not(windows))]
-    {
-        path.to_string_lossy().into_owned()
     }
 }
 
@@ -968,7 +853,6 @@ where
         // 在沙箱上下文下 0xC0000142)只体现为命令“执行了但立即死”。用一次缓存的探测
         // (`exit 0`)提前识别,落到下一候选,不给模型返回死 shell。pwsh 在沙箱里也会
         // 因 CNG 用户证书库不可写而以 CLR 0xE0434352 崩溃,不能假定“原生 PE 必然可用”。
-        #[cfg(windows)]
         if let (Some(spec), Some(mechanism)) = (sandbox_spec, sandbox_mechanism) {
             if !sandbox_candidate_usable(spec, &candidate, mechanism) {
                 errors.push(format!(
@@ -993,9 +877,6 @@ where
                 .chain(extra_envs.iter())
                 .map(|(key, value)| (key.as_str(), value.as_str())),
         );
-        if candidate.augment_macos_path {
-            maybe_augment_macos_path(&mut c);
-        }
         configure_child_process_group(&mut c);
         let spawn_result = c
             .current_dir(cwd)
@@ -1200,8 +1081,6 @@ mod tests {
     };
     use std::fs;
     use std::path::PathBuf;
-    use std::sync::Arc;
-    use std::time::{Duration, Instant};
 
     // 沙箱候选探测的裁决逻辑(纯函数,平台无关):只有启动即死码判不可用;
     // 超时/普通失败一律放行交由真实 spawn 走既有错误链。
@@ -1269,7 +1148,7 @@ mod tests {
     #[test]
     fn default_platform_shell_profile_matches_current_os() {
         let profile = default_platform_shell_profile();
-        if cfg!(windows) {
+        {
             assert_eq!(profile.platform, "windows");
             // 首候选取决于测试机是否装了 Git Bash。
             match profile.profile {
@@ -1277,18 +1156,9 @@ mod tests {
                 "windows-pwsh" => assert_eq!(profile.shell_family, "powershell"),
                 other => panic!("unexpected windows profile: {other}"),
             }
-        } else if cfg!(target_os = "macos") {
-            assert_eq!(profile.platform, "macos");
-            assert_eq!(profile.profile, "posix-zsh");
-            assert_eq!(profile.shell_family, "posix");
-        } else {
-            assert_eq!(profile.platform, "linux");
-            assert_eq!(profile.profile, "posix-bash");
-            assert_eq!(profile.shell_family, "posix");
         }
     }
 
-    #[cfg(windows)]
     #[test]
     fn windows_shell_chain_orders_git_bash_before_powershell_fallbacks() {
         let profiles: Vec<&'static str> = super::platform_shell_candidates("echo hi")
@@ -1306,7 +1176,6 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
     #[test]
     fn windows_path_scan_skips_zero_byte_app_execution_alias() {
         // WindowsApps 的 WSL bash.exe 别名是 0 字节 reparse point；用 0 字节
@@ -1329,7 +1198,6 @@ mod tests {
         assert_eq!(super::find_git_bash_on_path(&alias_only), None);
     }
 
-    #[cfg(windows)]
     #[test]
     fn windows_known_wsl_alias_dirs_are_rejected() {
         // 即使 WindowsApps 目录下出现非 0 字节的 bash.exe，也不应从该目录选取。
@@ -1351,7 +1219,6 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
     #[test]
     fn find_git_bash_env_override_prefers_liveagent_var() {
         // 单个测试函数串行覆盖所有 env 场景，避免并行 env 竞态。
@@ -1408,133 +1275,6 @@ mod tests {
         assert!(!registry.cancel("same-run"));
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn run_shell_script_can_be_cancelled_before_timeout() {
-        let registry = ShellRunRegistry::default();
-        let token = registry.register("cancel-test");
-        let temp_dir = std::env::temp_dir().join(format!(
-            "liveagent-shell-cancel-test-{}",
-            std::process::id()
-        ));
-        let _ = fs::create_dir_all(&temp_dir);
-
-        let worker_token = Arc::clone(&token);
-        let workdir = temp_dir.display().to_string();
-        let started = Instant::now();
-        let handle = std::thread::spawn(move || {
-            run_shell_script(
-                workdir,
-                "sleep 10".to_string(),
-                None,
-                Some(60_000),
-                None,
-                None,
-                Some(worker_token),
-            )
-        });
-
-        std::thread::sleep(Duration::from_millis(150));
-        assert!(registry.cancel("cancel-test"));
-        let result = handle
-            .join()
-            .expect("shell cancel worker thread should not panic")
-            .expect("shell run should return a cancelled response");
-
-        registry.unregister("cancel-test", &token);
-        let _ = fs::remove_dir_all(&temp_dir);
-
-        assert!(result.cancelled);
-        assert!(!result.timed_out);
-        assert!(!result.stdio_open_after_exit);
-        assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "cancelled shell should return promptly"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn run_shell_script_returns_when_background_process_keeps_stdio_open() {
-        let temp_dir = std::env::temp_dir().join(format!(
-            "liveagent-shell-background-stdio-test-{}",
-            std::process::id()
-        ));
-        let _ = fs::create_dir_all(&temp_dir);
-
-        let started = Instant::now();
-        let result = run_shell_script(
-            temp_dir.display().to_string(),
-            "sleep 15 & background_pid=$!; echo ready:$background_pid".to_string(),
-            None,
-            Some(60_000),
-            None,
-            None,
-            None,
-        )
-        .expect("shell run should return a response");
-        let elapsed = started.elapsed();
-        let background_pid = result
-            .stdout
-            .lines()
-            .find_map(|line| line.strip_prefix("ready:"))
-            .expect("shell should report the background process id")
-            .trim();
-        let _ = std::process::Command::new("kill")
-            .arg(background_pid)
-            .status();
-
-        let _ = fs::remove_dir_all(&temp_dir);
-
-        assert_eq!(result.exit_code, 0);
-        assert!(result.stdio_open_after_exit);
-        assert!(result.stdout.contains("ready:"));
-        assert!(result.stderr.contains("stdout/stderr remained open"));
-        assert!(
-            elapsed < Duration::from_secs(10),
-            "background stdio leak should not block until the background process exits; elapsed: {elapsed:?}"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn run_shell_script_accepts_absolute_cwd_outside_workdir() {
-        let workdir = std::env::temp_dir().join(format!(
-            "liveagent-shell-abs-cwd-workdir-{}",
-            std::process::id()
-        ));
-        let external = std::env::temp_dir().join(format!(
-            "liveagent-shell-abs-cwd-external-{}",
-            std::process::id()
-        ));
-        let _ = fs::create_dir_all(&workdir);
-        let _ = fs::create_dir_all(&external);
-        let external_canonical = fs::canonicalize(&external).expect("canonical external dir");
-
-        let result = run_shell_script(
-            workdir.display().to_string(),
-            "pwd".to_string(),
-            Some(external.display().to_string()),
-            Some(30_000),
-            None,
-            None,
-            None,
-        )
-        .expect("absolute cwd should run");
-
-        assert_eq!(result.exit_code, 0);
-        assert!(
-            result
-                .stdout
-                .contains(&external_canonical.display().to_string()),
-            "unexpected stdout: {}",
-            result.stdout
-        );
-
-        let _ = fs::remove_dir_all(&workdir);
-        let _ = fs::remove_dir_all(&external);
-    }
-
     #[test]
     fn run_shell_script_rejects_missing_absolute_cwd() {
         let workdir = std::env::temp_dir().join(format!(
@@ -1579,7 +1319,6 @@ mod tests {
         assert!(script.contains("-oL -eL bash -c"));
         assert!(script.contains("'echo ready; sleep 1'"));
         assert!(script.contains(" >> "));
-        #[cfg(windows)]
         {
             assert!(script.contains("/c/Program Files/Git/usr/bin/stdbuf.exe"));
             assert!(script.contains("/c/Users/me/.liveagent/process-logs/proc.log"));

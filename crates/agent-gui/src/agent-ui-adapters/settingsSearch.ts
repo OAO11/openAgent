@@ -37,13 +37,6 @@ export const desktopSettingsSearch: SettingsSearchExtension = {
     },
     {
       section: "system",
-      anchor: "tray-badge",
-      labelKey: "settings.trayRunningBadge",
-      descriptionKey: "settings.trayRunningBadgeDesc",
-      keywords: ["tray", "badge", "running"],
-    },
-    {
-      section: "system",
       anchor: "preferred-editor",
       labelKey: "settings.preferredEditor",
       keywords: ["editor", "open in", "ide"],

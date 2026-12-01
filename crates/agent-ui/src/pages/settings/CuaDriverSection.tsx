@@ -4,18 +4,12 @@ import { invoke, isTauri } from "@liveagent/app/shims/tauriCore";
 import { listen } from "@liveagent/app/shims/tauriEvent";
 import { ToolPolicyToggle } from "@liveagent/ui/components/hub/ToolPolicyToggle";
 import {
-  Accessibility,
   AlertCircle,
   AlertTriangle,
-  Check,
-  CheckCircle2,
   ExternalLink,
-  type IconComponent,
   Loader2,
-  RefreshCw,
   Replace,
   ShieldOff,
-  Video,
 } from "@liveagent/ui/components/IconSet";
 import { SettingsCopyButton } from "@liveagent/ui/components/settings/SettingsCopyButton";
 import {
@@ -41,8 +35,8 @@ import { toast } from "@liveagent/ui/components/ui/toast-manager";
 import type { UiSurface } from "@liveagent/ui/contracts/registry";
 import { useLocale } from "@liveagent/ui/i18n/index";
 import { cn } from "@liveagent/ui/lib/shared/utils";
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
-import { Button, RefreshButton } from "../../components/ui/button";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Button } from "../../components/ui/button";
 import { Switch } from "../../components/ui/switch";
 import {
   applyCuaPolicy,
@@ -53,80 +47,17 @@ import {
   CUA_UPSTREAM_REPO_URL,
   type CuaInstallPreview,
   type CuaInstallProgress,
-  type CuaPermissions,
   type CuaProbe,
   cuaCommandDrift,
   cuaDisplayCommand,
   findCuaDriverServer,
   findCuaDriverServerIndex,
   isCuaHostCommandUnavailable,
-  patchCuaProbeCachePermissions,
   readCuaPolicy,
   readCuaProbeCache,
   realignCuaServerConfig,
   writeCuaProbeCache,
 } from "./cuaDriverForm";
-
-/** 卡片内部区块 */
-function CardBlock(props: { className?: string; children: ReactNode }) {
-  return (
-    <div
-      className={cn(
-        "relative px-5",
-        "after:pointer-events-none after:absolute after:inset-x-5 after:bottom-0 after:h-px after:bg-border/60 after:content-[''] last:after:hidden",
-        props.className,
-      )}
-    >
-      {props.children}
-    </div>
-  );
-}
-
-/** 权限状态行 */
-function PermissionRow(props: {
-  icon: IconComponent;
-  name: string;
-  status: "loading" | "granted" | "pending" | "unknown";
-}) {
-  const { t } = useLocale();
-  const { icon: Icon, name, status } = props;
-  return (
-    <CardBlock className="flex items-center justify-between gap-4 py-3.5">
-      <div className="flex items-center gap-2.5">
-        <Icon className="size-4 text-muted-foreground" />
-        <span className="text-sm font-medium text-foreground">{name}</span>
-      </div>
-      {status === "loading" ? (
-        <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <Loader2 className="size-3.5 animate-spin" />
-          {t("settings.cuaDriver.permissionsChecking")}
-        </span>
-      ) : (
-        <span
-          className={cn(
-            "flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium",
-            status === "granted" && "bg-success/10 text-success",
-            status === "pending" && "bg-warning/10 text-warning",
-            status === "unknown" && "bg-muted/60 text-muted-foreground",
-          )}
-        >
-          {status === "granted" ? (
-            <Check className="size-3" />
-          ) : status === "pending" ? (
-            <AlertTriangle className="size-3" />
-          ) : status === "unknown" ? (
-            <AlertCircle className="size-3" />
-          ) : null}
-          {status === "granted"
-            ? t("settings.cuaDriver.statusGranted")
-            : status === "pending"
-              ? t("settings.cuaDriver.permNotGranted")
-              : t("settings.cuaDriver.permissionsUnknown")}
-        </span>
-      )}
-    </CardBlock>
-  );
-}
 
 const TIMEOUT_PRESETS = [
   { label: "30s", value: 30_000 },
@@ -135,33 +66,20 @@ const TIMEOUT_PRESETS = [
   { label: "300s", value: 300_000 },
 ];
 
-/**
- * `surface` 决定引导动作的可达性，而不是决定显示什么：探测与授权状态两端
- * 都经宿主真实读取（WebUI 走 gateway 中继），设置项两端同样可写；只有安装
- * 与授权这两个**必须在桌面主机那台机器上完成**的动作在 web 面收起——安装要
- * 用户先看清将要联网执行的命令全文，授权的系统对话框只弹在桌面机屏幕上。
- */
 export function CuaDriverSection(props: SettingsSectionProps & { surface?: UiSurface }) {
   const { settings, setSettings, surface = "desktop" } = props;
   const { t } = useLocale();
-  // 安装与授权只能在真正的桌面宿主上做：WebUI 面（surface="web"）由桌面机
-  // 中继状态但动作仍要人坐在那台机器前；K-brain 浏览器宿主根本没有桌面宿主，
-  // `isTauri()` 为 false，入口同样必须收起。
+  // 安装命令必须由桌面机上的用户确认。
   const canProvision = surface === "desktop" && isTauri();
 
   const [initialSnapshot] = useState(() => readCuaProbeCache());
   const [probe, setProbe] = useState<CuaProbe | null>(initialSnapshot?.probe ?? null);
-  const [permissions, setPermissions] = useState<CuaPermissions | null>(
-    initialSnapshot?.permissions ?? null,
-  );
   const [preview, setPreview] = useState<CuaInstallPreview | null>(null);
   const [setupOpen, setSetupOpen] = useState(false);
   const [manageOpen, setManageOpen] = useState(false);
   const [selectedStep, setSelectedStep] = useState<number | null>(null);
   const [installing, setInstalling] = useState(false);
-  const [granting, setGranting] = useState(false);
   const [checking, setChecking] = useState(!initialSnapshot);
-  const [permissionsLoading, setPermissionsLoading] = useState(!initialSnapshot);
   const [log, setLog] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   // 宿主没有这条能力（K-brain 浏览器宿主、WebUI 尚未连上 Gateway）不等于
@@ -182,27 +100,18 @@ export function CuaDriverSection(props: SettingsSectionProps & { surface?: UiSur
     const cached = options?.force ? null : readCuaProbeCache();
     if (cached) {
       setProbe(cached.probe);
-      setPermissions(cached.permissions);
       setChecking(false);
-      setPermissionsLoading(false);
       return;
     }
 
     setChecking(true);
     setError(null);
     setHostUnsupported(false);
-    setPermissionsLoading(true);
-    const probeTask = invoke<CuaProbe>("cua_driver_probe");
-    const permissionsTask = invoke<CuaPermissions>("cua_driver_permissions_status").catch(
-      () => null,
-    );
-
     try {
-      const [probed, perms] = await Promise.all([probeTask, permissionsTask]);
+      const probed = await invoke<CuaProbe>("cua_driver_probe");
       if (!mountedRef.current) return;
-      writeCuaProbeCache(probed, perms);
+      writeCuaProbeCache(probed);
       setProbe(probed);
-      setPermissions(perms);
     } catch (err) {
       if (!mountedRef.current) return;
       if (isCuaHostCommandUnavailable(err)) {
@@ -213,7 +122,6 @@ export function CuaDriverSection(props: SettingsSectionProps & { surface?: UiSur
     } finally {
       if (mountedRef.current) {
         setChecking(false);
-        setPermissionsLoading(false);
       }
     }
   }, []);
@@ -236,26 +144,6 @@ export function CuaDriverSection(props: SettingsSectionProps & { surface?: UiSur
   );
 
   const installed = probe?.installed === true;
-  const showPermissions = installed && probe?.permissionsRequired === true;
-  const permissionsKnown = permissions?.supported === true;
-  const permissionsPending =
-    permissionsKnown && (!permissions.accessibility || !permissions.screenRecording);
-
-  const permissionRowStatus = (granted: boolean) =>
-    permissionsKnown
-      ? granted
-        ? "granted"
-        : "pending"
-      : permissionsLoading
-        ? "loading"
-        : "unknown";
-
-  useEffect(() => {
-    if (!setupOpen || !installed || installing) return;
-    const recheck = () => void refresh({ force: true });
-    window.addEventListener("focus", recheck);
-    return () => window.removeEventListener("focus", recheck);
-  }, [setupOpen, installed, installing, refresh]);
 
   async function beginInstall() {
     setError(null);
@@ -293,20 +181,6 @@ export function CuaDriverSection(props: SettingsSectionProps & { surface?: UiSur
       unlisten?.();
       if (installUnlistenRef.current === unlisten) installUnlistenRef.current = null;
       if (mountedRef.current) setInstalling(false);
-    }
-  }
-
-  async function grantPermissions() {
-    setGranting(true);
-    setError(null);
-    try {
-      const next = await invoke<CuaPermissions>("cua_driver_permissions_grant");
-      patchCuaProbeCachePermissions(next);
-      if (mountedRef.current) setPermissions(next);
-    } catch (err) {
-      if (mountedRef.current) setError(String(err));
-    } finally {
-      if (mountedRef.current) setGranting(false);
     }
   }
 
@@ -385,11 +259,8 @@ export function CuaDriverSection(props: SettingsSectionProps & { surface?: UiSur
 
   const probingInitial = checking && probe === null;
 
-  const permissionsReady =
-    installed &&
-    (probe?.permissionsRequired === false || (permissionsKnown && !permissionsPending));
-  const setupStep = !installed ? 0 : !permissionsReady ? 1 : 2;
-  const steps = ["setupInstall", "setupPermissions", "setupEnable"] as const;
+  const setupStep = installed ? 1 : 0;
+  const steps = ["setupInstall", "setupEnable"] as const;
   const viewedStep = selectedStep ?? setupStep;
 
   return (
@@ -401,7 +272,7 @@ export function CuaDriverSection(props: SettingsSectionProps & { surface?: UiSur
           control={
             <Switch
               checked={enabled}
-              disabled={installing || checking || (!enabled && !permissionsReady)}
+              disabled={installing || checking || (!enabled && !installed)}
               aria-label={t("settings.cuaDriver.enable")}
               onCheckedChange={toggleEnabled}
             />
@@ -447,7 +318,7 @@ export function CuaDriverSection(props: SettingsSectionProps & { surface?: UiSur
               aria-label={t("settings.cuaDriver.setupTitle")}
             >
               {steps.map((step, index) => {
-                const done = index < setupStep || (index === 2 && enabled);
+                const done = index < setupStep || (step === "setupEnable" && enabled);
                 const selected = index === viewedStep;
                 return (
                   <li key={step} className="flex min-w-0 flex-1 items-center gap-3 last:flex-none">
@@ -532,7 +403,7 @@ export function CuaDriverSection(props: SettingsSectionProps & { surface?: UiSur
                       ? "settings.cuaDriver.heroChecking"
                       : viewedStep === 0 && installed
                         ? "settings.cuaDriver.detected"
-                        : viewedStep === 2 && enabled
+                        : viewedStep === 1 && enabled
                           ? "settings.cuaDriver.statusActive"
                           : `settings.cuaDriver.${steps[viewedStep]}`,
                   )}
@@ -541,19 +412,13 @@ export function CuaDriverSection(props: SettingsSectionProps & { surface?: UiSur
                   {t(
                     viewedStep === 0
                       ? "settings.cuaDriver.setupInstallDesc"
-                      : viewedStep === 1
-                        ? "settings.cuaDriver.permissionsGuide"
-                        : "settings.cuaDriver.enablePreview",
+                      : "settings.cuaDriver.enablePreview",
                   )}
                 </p>
                 {viewedStep > setupStep ? (
                   <div className="mt-2 flex flex-wrap items-center gap-2">
                     <p className="text-xs font-medium text-foreground">
-                      {t(
-                        setupStep === 0
-                          ? "settings.cuaDriver.installFirst"
-                          : "settings.cuaDriver.permissionsFirst",
-                      )}
+                      {t("settings.cuaDriver.installFirst")}
                     </p>
                     <Button
                       type="button"
@@ -581,18 +446,10 @@ export function CuaDriverSection(props: SettingsSectionProps & { surface?: UiSur
                       ? t("settings.cuaDriver.installing")
                       : t("settings.cuaDriver.install")}
                   </Button>
-                ) : viewedStep === 1 ? (
+                ) : viewedStep === 1 && !enabled ? (
                   <Button
                     size="sm"
-                    disabled={!installed || checking}
-                    onClick={() => setSetupOpen(true)}
-                  >
-                    {t("settings.cuaDriver.setupContinue")}
-                  </Button>
-                ) : viewedStep === 2 && !enabled ? (
-                  <Button
-                    size="sm"
-                    disabled={!permissionsReady || checking || installing}
+                    disabled={!installed || checking || installing}
                     onClick={() => toggleEnabled(true)}
                   >
                     {t("settings.cuaDriver.enable")}
@@ -651,9 +508,7 @@ export function CuaDriverSection(props: SettingsSectionProps & { surface?: UiSur
               {t(
                 setupStep === 0
                   ? "settings.cuaDriver.setupInstall"
-                  : setupStep === 1
-                    ? "settings.cuaDriver.setupPermissions"
-                    : "settings.cuaDriver.heroReady",
+                  : "settings.cuaDriver.heroReady",
               )}
             </DialogTitle>
             <DialogDescription>{t("settings.cuaDriver.setupDialogDesc")}</DialogDescription>
@@ -680,48 +535,8 @@ export function CuaDriverSection(props: SettingsSectionProps & { surface?: UiSur
                   </div>
                 ) : null}
               </>
-            ) : showPermissions ? (
-              <div>
-                <CardBlock className="py-3">
-                  <p className="text-xs leading-relaxed text-muted-foreground">
-                    {t("settings.cuaDriver.permissionsGuide")}
-                  </p>
-                  {canProvision ? null : (
-                    <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
-                      {t("settings.cuaDriver.desktopOnlyGrant")}
-                    </p>
-                  )}
-                </CardBlock>
-                <PermissionRow
-                  icon={Accessibility}
-                  name={t("settings.cuaDriver.permAccessibility")}
-                  status={permissionRowStatus(permissions?.accessibility === true)}
-                />
-                <PermissionRow
-                  icon={Video}
-                  name={t("settings.cuaDriver.permScreenRecording")}
-                  status={permissionRowStatus(permissions?.screenRecording === true)}
-                />
-                {permissionsKnown && !permissionsPending ? (
-                  <CardBlock className="py-2.5">
-                    <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                      <CheckCircle2 className="size-3.5 shrink-0 text-success" />
-                      {t("settings.cuaDriver.permissionsGranted").replace(
-                        "{bundleId}",
-                        permissions?.attributedTo ?? "com.trycua.driver",
-                      )}
-                    </p>
-                  </CardBlock>
-                ) : null}
-              </div>
             ) : (
-              <p className="text-sm">
-                {t(
-                  permissionsReady
-                    ? "settings.cuaDriver.setupReadyDesc"
-                    : "settings.cuaDriver.permissionsUnknown",
-                )}
-              </p>
+              <p className="text-sm">{t("settings.cuaDriver.setupReadyDesc")}</p>
             )}
             {installing || log.length > 0 ? (
               <details open={installing}>
@@ -749,29 +564,6 @@ export function CuaDriverSection(props: SettingsSectionProps & { surface?: UiSur
                 {installing ? <Loader2 className="size-4 animate-spin" /> : null}
                 {t(installing ? "settings.cuaDriver.installing" : "settings.cuaDriver.confirmRun")}
               </Button>
-            ) : !permissionsReady ? (
-              <>
-                <RefreshButton
-                  aria-busy={checking}
-                  size="sm"
-                  variant="outline"
-                  disabled={checking || granting}
-                  onClick={() => void refresh({ force: true })}
-                >
-                  <RefreshCw data-refresh-icon className="size-4" />
-                  {t("settings.cuaDriver.recheck")}
-                </RefreshButton>
-                {canProvision ? (
-                  <Button
-                    size="sm"
-                    disabled={granting || installing}
-                    onClick={() => void grantPermissions()}
-                  >
-                    {granting ? <Loader2 className="size-4 animate-spin" /> : null}
-                    {t("settings.cuaDriver.grantPermissions")}
-                  </Button>
-                ) : null}
-              </>
             ) : (
               <Button
                 size="sm"

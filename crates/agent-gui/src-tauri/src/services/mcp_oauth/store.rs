@@ -137,12 +137,6 @@ fn save_file_map_at(path: &PathBuf, map: &HashMap<String, TokenRecord>) -> Resul
     }
     let payload = serde_json::to_string(map).map_err(|e| format!("序列化 token 文件失败：{e}"))?;
     fs::write(path, payload).map_err(|e| format!("写入 token 文件失败：{e}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-            .map_err(|e| format!("设置 token 文件权限失败：{e}"))?;
-    }
     Ok(())
 }
 
@@ -168,7 +162,7 @@ pub fn load(server_id: &str) -> Option<TokenRecord> {
         }
         Ok(None) => None,
         Err(_) => {
-            // keyring 后端不可用（Linux 无 secret-service / headless）：读文件降级。
+            // keyring 后端不可用：读文件降级。
             let record = file_store_path()
                 .ok()
                 .and_then(|path| load_file_map_at(&path).remove(id));
@@ -300,13 +294,6 @@ mod tests {
         save_file_map_at(&path, &map).expect("save");
         let loaded = load_file_map_at(&path);
         assert_eq!(loaded.get("srv"), Some(&sample_record()));
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(&path).expect("meta").permissions().mode();
-            assert_eq!(mode & 0o777, 0o600, "token 文件必须是 0600");
-        }
     }
 
     #[test]

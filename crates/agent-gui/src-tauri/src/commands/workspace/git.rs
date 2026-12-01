@@ -1300,7 +1300,6 @@ fn ensure_ready_state(workdir: &str) -> Result<GitRepositoryState, String> {
     }
 }
 
-#[cfg(any(windows, test))]
 fn looks_like_windows_drive_path(path: &str) -> bool {
     path.as_bytes().get(1).is_some_and(|byte| *byte == b':')
         && path
@@ -1314,7 +1313,6 @@ fn validate_repo_relative_path(path: &str) -> Result<String, String> {
     if trimmed.is_empty() {
         return Err("Git 文件路径不能为空。".to_string());
     }
-    #[cfg(windows)]
     {
         if looks_like_windows_drive_path(&trimmed) || trimmed.starts_with("//") {
             return Err("Git 文件路径不能是绝对路径。".to_string());
@@ -1367,39 +1365,12 @@ fn spawn_system_file_manager(program: &str, args: &[String]) -> Result<(), Strin
 
 fn open_system_file_location(target: &Path, repo_root: &Path) -> Result<(), String> {
     let location = nearest_existing_location_for_system_file_manager(target, repo_root);
-    #[cfg(target_os = "windows")]
     {
         if target.exists() {
             spawn_system_file_manager("explorer.exe", &[format!("/select,{}", target.display())])
         } else {
             spawn_system_file_manager("explorer.exe", &[location.display().to_string()])
         }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        if target.exists() {
-            spawn_system_file_manager("open", &["-R".to_string(), target.display().to_string()])
-        } else {
-            spawn_system_file_manager("open", &[location.display().to_string()])
-        }
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let directory = if location.is_dir() {
-            location
-        } else {
-            location
-                .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| repo_root.to_path_buf())
-        };
-        spawn_system_file_manager("xdg-open", &[directory.display().to_string()])
-    }
-    #[cfg(not(any(windows, unix)))]
-    {
-        let _ = target;
-        let _ = repo_root;
-        Err("当前系统不支持打开系统资源管理器。".to_string())
     }
 }
 
@@ -4059,7 +4030,6 @@ mod tests {
             "C:\\Users\\liveagent\\secret.txt"
         ));
         assert!(looks_like_windows_drive_path("C:relative\\secret.txt"));
-        #[cfg(windows)]
         {
             assert!(validate_repo_relative_path("C:/Users/liveagent/secret.txt").is_err());
             assert!(validate_repo_relative_path("C:\\Users\\liveagent\\secret.txt").is_err());
@@ -4269,53 +4239,6 @@ mod tests {
         let duplicate = git_init_sync(workdir, "main".to_string(), None, None)
             .expect_err("second init should fail");
         assert!(duplicate.contains("Git 仓库内"), "{duplicate}");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn cancelling_clone_task_stops_its_isolated_process() {
-        let registry = GitCloneTaskRegistry::default();
-        let target = tempfile::tempdir().expect("clone target");
-        let mut command = Command::new("sh");
-        configure_child_process_group(&mut command);
-        let mut child = command
-            .args(["-c", "sleep 30"])
-            .spawn()
-            .expect("start isolated clone process");
-        let task = GitCloneTask {
-            id: "cancel-test".to_string(),
-            repository_name: "repository".to_string(),
-            target_path: target.path().to_string_lossy().into_owned(),
-            branch: String::new(),
-            status: "running".to_string(),
-            phase: "preparing".to_string(),
-            progress: None,
-            detail: "正在准备克隆…".to_string(),
-            error: String::new(),
-            started_at: now_ms(),
-        };
-        registry.tasks.lock().expect("task registry").insert(
-            task.id.clone(),
-            GitCloneTaskEntry {
-                task: task.clone(),
-                pid: child.id(),
-            },
-        );
-
-        let cancelled = registry.cancel(task.id.clone()).expect("cancel clone task");
-        assert_eq!(cancelled.status, "cancelling");
-        assert!(
-            registry.dismiss(task.id).is_err(),
-            "in-flight clone task must refuse dismissal"
-        );
-        let deadline = Instant::now() + Duration::from_secs(1);
-        loop {
-            if child.try_wait().expect("read clone process").is_some() {
-                break;
-            }
-            assert!(Instant::now() < deadline, "clone process did not terminate");
-            thread::sleep(Duration::from_millis(10));
-        }
     }
 
     #[test]

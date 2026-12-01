@@ -61,14 +61,7 @@ export const SAFETY_MODES = [
 ] as const;
 
 /**
- * 读掩蔽是平台/后端相关的能力,不能作为跨平台的肯定承诺(P2#7)。
- * macOS 用 `(deny file-read* (subpath …))`、Linux 用 `--tmpfs` 掩蔽,文案成立;
- * Windows 的联网后端是 WRITE_RESTRICTED 受限令牌 —— 限制性 SID 只参与"写"判定,
- * 读/执行跳过第二遍,且写 ACE 只授不撤,**没有任何读掩蔽**。若沿用同一句"敏感目录
- * 不可读",Windows 用户会据此认为凭据受保护而在沙箱模式下跑不可信代码,而这恰恰是
- * 可联网的后端(~/.ssh、%USERPROFILE%\.aws\credentials、config.sqlite 里的 provider
- * key 都可读并外传)。故该平台改用不含读掩蔽承诺的文案。
- * 断网后端(AppContainer)默认拒读,顺带获得掩蔽,sandboxOffline 文案不受影响。
+ * Windows 联网受限令牌限制写入，不掩蔽凭据读取；断网后端 AppContainer 默认拒读。
  */
 const MECHANISMS_WITHOUT_READ_MASKING: ReadonlySet<string> = new Set(["restricted-token"]);
 
@@ -118,8 +111,7 @@ export function commandSafetyModeAvailability(
 ) {
   // 写围栏(sandbox):平台不支持时禁用。桌面端探测返回前(null)乐观启用,由执行层
   // fail-closed 兜底;WebUI 执行端平台未知,同样交由 fail-closed。
-  // 受保护路径(.liveagent、.git/hooks 等)在沙箱内仍可写(path_protection=false,
-  // 如 Linux 的 Landlock 回退)时,这些文件随后会在沙箱外被使用,等同逃逸,按不可用处理。
+  // 受保护路径(.liveagent、.git/hooks 等)在沙箱内仍可写(path_protection=false)时,这些文件随后会在沙箱外被使用,等同逃逸,按不可用处理。
   const sandboxLacksPathProtection = capability?.path_protection === false;
   const sandboxUnavailable =
     capability !== null && (!capability.supported || sandboxLacksPathProtection);
@@ -128,7 +120,7 @@ export function commandSafetyModeAvailability(
   const offlineUnavailable =
     sandboxUnavailable || (capability !== null && !capability.network_control);
   // 禁用时的说明文案:整体不可用优先,否则为“仅断网不可用”。
-  // The backend's reason (for example a missing bubblewrap) follows the fixed text.
+  // The backend's reason follows the fixed text.
   // Without path protection the fixed explanation replaces the backend's reason.
   const disabledHint =
     (sandboxUnavailable
@@ -191,7 +183,7 @@ export function CommandSafetyModeSelector(props: {
     disabledHint,
     modeDescKey,
   } = commandSafetyModeAvailability(capability, t);
-  // 当前值本身不可用(如设置同步自 macOS,本机是 Windows)时仍显示,但标红提示
+  // 当前值本身不可用(如同步的配置需要本机不支持的能力)时仍显示,但标红提示
   // 由执行层报错兜底;这里不做静默改写,避免设置回写抖动。
   const selected = isCommandSafetyMode(value) && value !== "auto" ? value : "always";
   // Auto review needs a reviewer model; without one K-brain asks for every

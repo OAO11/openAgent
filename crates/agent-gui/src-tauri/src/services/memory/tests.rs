@@ -836,52 +836,6 @@ mod tests {
             .expect_err("deleted project memory should not be readable");
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn delete_project_uses_workdir_marker_when_path_no_longer_canonicalizes() {
-        use std::os::unix::fs::symlink;
-
-        let store = test_store();
-        let real_workdir = tempfile::tempdir().expect("real workdir");
-        let link_parent = tempfile::tempdir().expect("link parent");
-        let link_path = link_parent.path().join("project-link");
-        symlink(real_workdir.path(), &link_path).expect("create workdir symlink");
-        let link_text = link_path.to_string_lossy().to_string();
-        let canonical_hash = workdir_hash(&link_text).expect("canonical workdir hash");
-
-        store
-            .write(MemoryWriteArgs {
-                slug: "symlink-project-note".to_string(),
-                scope: "project".to_string(),
-                workdir: Some(link_text.clone()),
-                memory_type: "project".to_string(),
-                description: "symlink project".to_string(),
-                body: "project body".to_string(),
-                actor: None,
-                conversation_id: None,
-                model: None,
-                evidence: None,
-            })
-            .expect("write symlink project memory");
-        assert!(store.projects_dir().join(&canonical_hash).exists());
-
-        fs::remove_file(&link_path).expect("remove workdir symlink");
-        let raw_hash = workdir_hash(&link_text).expect("raw workdir hash");
-        assert_ne!(raw_hash, canonical_hash);
-
-        let deleted = store
-            .delete_project(MemoryDeleteProjectArgs {
-                workdir: link_text,
-                actor: Some("tool".to_string()),
-                reason: Some("workspace removal".to_string()),
-            })
-            .expect("delete symlink project memory");
-
-        assert_eq!(deleted.workdir_hash, canonical_hash);
-        assert_eq!(deleted.deleted_count, 1);
-        assert!(!store.projects_dir().join(&canonical_hash).exists());
-    }
-
     #[test]
     fn read_missing_daily_suggests_time_filtered_history_search() {
         let store = test_store();
@@ -2618,4 +2572,3 @@ mod tests {
         assert!(read.body.contains("User prefers vim."));
     }
 }
-

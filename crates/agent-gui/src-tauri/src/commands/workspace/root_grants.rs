@@ -133,7 +133,6 @@ fn validate_alias(alias: &str) -> Result<String, String> {
     Ok(value.to_string())
 }
 
-#[cfg(any(windows, test))]
 fn is_windows_unc_path(value: &str) -> bool {
     let normalized = value.trim().replace('\\', "/");
     let upper = normalized.to_ascii_uppercase();
@@ -148,7 +147,6 @@ fn canonical_directory(value: &str, field_name: &str) -> Result<PathBuf, String>
     if trimmed.is_empty() {
         return Err(format!("{field_name} 不能为空"));
     }
-    #[cfg(windows)]
     if is_windows_unc_path(trimmed) {
         return Err(format!("{field_name} 暂不支持 UNC 路径：{trimmed}"));
     }
@@ -158,7 +156,6 @@ fn canonical_directory(value: &str, field_name: &str) -> Result<PathBuf, String>
     }
     let canonical = fs::canonicalize(input)
         .map_err(|error| format!("{field_name} 不存在或无法访问（{trimmed}）：{error}"))?;
-    #[cfg(windows)]
     if is_windows_unc_path(&canonical.to_string_lossy()) {
         return Err(format!(
             "{field_name} 解析为暂不支持的 UNC 路径：{}",
@@ -761,51 +758,6 @@ mod tests {
             list_with_conn(&conn, "project-2", &second[0].project_path_key).expect("list second"),
             second
         );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn list_marks_missing_and_changed_roots_instead_of_regranting_them() {
-        use std::os::unix::fs::symlink;
-
-        let temp = TempDir::new().expect("tempdir");
-        let primary = temp.path().join("project");
-        let reference = temp.path().join("reference");
-        let replacement = temp.path().join("replacement");
-        fs::create_dir_all(&primary).expect("primary");
-        fs::create_dir_all(&reference).expect("reference");
-        fs::create_dir_all(&replacement).expect("replacement");
-        let mut conn = test_connection();
-        let saved = apply_with_conn(
-            &mut conn,
-            "project-1",
-            &primary.to_string_lossy(),
-            vec![draft("shared", &reference, WorkspaceRootAccess::Read)],
-        )
-        .expect("apply");
-        let key = saved[0].project_path_key.clone();
-
-        fs::remove_dir(&reference).expect("remove reference");
-        let missing = list_with_conn(&conn, "project-1", &key).expect("list missing");
-        assert_eq!(missing[0].state, WorkspaceRootGrantState::Missing);
-
-        symlink(&replacement, &reference).expect("replace with symlink");
-        let changed = list_with_conn(&conn, "project-1", &key).expect("list changed");
-        assert_eq!(changed[0].state, WorkspaceRootGrantState::Changed);
-
-        let mut update = draft("renamed", &reference, WorkspaceRootAccess::Write);
-        update.id = Some(saved[0].id.clone());
-        let error = apply_with_conn(
-            &mut conn,
-            "project-1",
-            &primary.to_string_lossy(),
-            vec![update],
-        )
-        .expect_err("changed target must require explicit reauthorization");
-        assert!(error.contains("不能隐式重新授权"), "{error}");
-        let still_changed = list_with_conn(&conn, "project-1", &key).expect("list unchanged grant");
-        assert_eq!(still_changed[0].state, WorkspaceRootGrantState::Changed);
-        assert_eq!(still_changed[0].canonical_path, saved[0].canonical_path);
     }
 
     #[test]

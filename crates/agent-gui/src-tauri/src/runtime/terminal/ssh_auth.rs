@@ -140,11 +140,7 @@ pub(crate) fn expand_ssh_private_key_path(path: &str) -> PathBuf {
     let home = dirs::home_dir()
         .map(|path| path.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let profile = if cfg!(windows) {
-        SshPathProfile::Windows
-    } else {
-        SshPathProfile::Posix
-    };
+    let profile = { SshPathProfile::Windows };
     let expanded = expand_ssh_identity_path_for_profile(&home, path, profile);
     PathBuf::from(expanded)
 }

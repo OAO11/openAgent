@@ -57,7 +57,7 @@ test("find model counts case-insensitive matches per row and wraps navigation", 
   }
 });
 
-test("Cmd/Ctrl+F is routed to one transcript and never stolen from editors, terminals or other fields", async () => {
+test("Ctrl+F is routed to one transcript and never stolen from editors, terminals or other fields", async () => {
   const env = await createEnv();
   try {
     const { isTranscriptFindShortcut, shouldTranscriptHandleFindShortcut } = env.loadModule(
@@ -74,12 +74,10 @@ test("Cmd/Ctrl+F is routed to one transcript and never stolen from editors, term
       keyCode: 70,
       ...overrides,
     });
-    assert.equal(isTranscriptFindShortcut(key({ metaKey: true }), true), true);
-    assert.equal(isTranscriptFindShortcut(key({ ctrlKey: true }), true), false, "macOS Ctrl+F is a caret binding");
-    assert.equal(isTranscriptFindShortcut(key({ ctrlKey: true }), false), true);
-    assert.equal(isTranscriptFindShortcut(key({ metaKey: true }), false), false);
-    assert.equal(isTranscriptFindShortcut(key({ ctrlKey: true, shiftKey: true }), false), false);
-    assert.equal(isTranscriptFindShortcut(key({ ctrlKey: true, isComposing: true }), false), false);
+    assert.equal(isTranscriptFindShortcut(key({ ctrlKey: true })), true);
+    assert.equal(isTranscriptFindShortcut(key({ metaKey: true })), false);
+    assert.equal(isTranscriptFindShortcut(key({ ctrlKey: true, shiftKey: true })), false);
+    assert.equal(isTranscriptFindShortcut(key({ ctrlKey: true, isComposing: true })), false);
 
     document.body.innerHTML = `
       <div data-slot="sidebar-wrapper">
@@ -110,7 +108,7 @@ test("Cmd/Ctrl+F is routed to one transcript and never stolen from editors, term
     assert.deepEqual(owners($("text-a")), ["root-a"]);
     assert.deepEqual(owners($("chrome-b")), ["root-b"], "pane chrome routes to its own pane");
     assert.deepEqual(owners($("monaco")), [], "Monaco keeps its own find widget");
-    assert.deepEqual(owners($("xterm")), [], "xterm keeps Cmd/Ctrl+F");
+    assert.deepEqual(owners($("xterm")), [], "xterm keeps Ctrl+F");
     assert.deepEqual(owners($("sidebar-rename")), [], "other text fields keep the key");
     assert.deepEqual(owners($("settings-field")), []);
     assert.deepEqual(owners($("settings-button")), [], "overlays outside the chat shell keep it");
@@ -122,9 +120,9 @@ test("Cmd/Ctrl+F is routed to one transcript and never stolen from editors, term
     commands.writeShortcutOverrides({ findInConversation: "Shift+KeyF" });
     try {
       const shiftF = (target) => key({ key: "F", shiftKey: true, target });
-      assert.equal(isTranscriptFindShortcut(shiftF(document.body), false), true);
-      assert.equal(isTranscriptFindShortcut(shiftF($("composer-a")), false), false, "typing a capital F stays text");
-      assert.equal(isTranscriptFindShortcut(key({ ctrlKey: true, target: document.body }), false), false);
+      assert.equal(isTranscriptFindShortcut(shiftF(document.body)), true);
+      assert.equal(isTranscriptFindShortcut(shiftF($("composer-a"))), false, "typing a capital F stays text");
+      assert.equal(isTranscriptFindShortcut(key({ ctrlKey: true, target: document.body })), false);
     } finally {
       commands.writeShortcutOverrides({});
     }
@@ -237,7 +235,6 @@ test("find bar counts, navigates off-screen rows, highlights and closes", async 
       breakFollow: () => {
         breaks += 1;
       },
-      isMac: false,
     });
     return React.createElement(
       "div",

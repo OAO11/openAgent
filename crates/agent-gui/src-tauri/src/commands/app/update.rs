@@ -497,9 +497,8 @@ fn response_for_release(
     }
 }
 
-/// The manifest has no `platforms` entry matching this install format (for
-/// example a Linux binary without the bundler's bundle-type marker looks up
-/// the bare `linux-x86_64` key). Auto-update cannot proceed, but the release
+/// The manifest has no `platforms` entry matching this install format.
+/// Auto-update cannot proceed, but the release
 /// info from the feed still tells the user whether a newer version exists.
 fn missing_platform_response(
     app: &AppHandle,

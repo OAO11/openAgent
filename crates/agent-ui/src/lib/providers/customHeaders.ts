@@ -60,8 +60,8 @@ export class CustomHeaderImportError extends Error {
 export const ANTHROPIC_DEFAULT_REQUEST_HEADERS = {
   "x-app": "cli",
   "Content-Type": "application/json",
-  "X-Stainless-OS": "MacOS",
-  "X-Stainless-Arch": "arm64",
+  "X-Stainless-OS": "Windows",
+  "X-Stainless-Arch": "x64",
   "X-Stainless-Lang": "js",
   "anthropic-version": "2023-06-01",
   "X-Stainless-Runtime": "node",
@@ -75,11 +75,7 @@ export const ANTHROPIC_DEFAULT_REQUEST_HEADERS = {
 } as const;
 
 function runtimePlatform(): { os: string; arch: string } {
-  const nav = typeof navigator !== "undefined" ? navigator : undefined;
-  const ua = nav?.userAgent ?? "";
-  const os = /Windows/i.test(ua) ? "Windows" : /Macintosh|Mac OS/i.test(ua) ? "MacOS" : "Linux";
-  const arch = /arm|aarch/i.test(ua) ? "arm64" : "x86_64";
-  return { os, arch };
+  return { os: "Windows", arch: "x86_64" };
 }
 
 export function getCliRuntimePlatform(): { os: string; arch: string } {
@@ -196,7 +192,7 @@ export function isAnthropicOAuthApiKey(apiKey: string | undefined): boolean {
 export const CLI_IDENTITY_USER_AGENTS = {
   claude_code: `claude-cli/${CLAUDE_CLI_VERSION} (external, cli)`,
   codex: `codex_cli_rs/${CODEX_CLI_VERSION} (Ubuntu 24.4.0; x86_64) WindowsTerminal`,
-  xai: `grok-shell/${GROK_CLI_VERSION} (linux; x86_64)`,
+  xai: `grok-shell/${GROK_CLI_VERSION} (windows; x86_64)`,
 } as const;
 
 export function buildCliUserAgent(type: CliIdentityProviderId): string {

@@ -314,7 +314,7 @@ const RegisteredConversationPaneHostContent = forwardRef<
               // 轨迹页是只读分析视图：挂起输入区（保持挂载，草稿不丢）。
               hidden={trajectoryActive}
               composerRef={composerRef}
-              isSending={isSending}
+              isSending={isSending || isCompactionRunning}
               pendingUploadedFiles={snapshot.uploads}
               queuedTurns={queuedTurns}
               goalBar={

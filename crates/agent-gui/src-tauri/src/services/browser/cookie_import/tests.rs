@@ -5,7 +5,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use aes::cipher::{block_padding::Pkcs7, BlockModeEncrypt, KeyIvInit};
 use aes_gcm::aead::{Aead, KeyInit};
 use async_trait::async_trait;
 use base64::Engine;
@@ -14,13 +13,10 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::apply::{IN_APP_BROWSER_NOT_RUNNING, SET_COOKIES_BATCH};
-use super::crypto::{pbkdf2_sha1_16, CBC_IV, LINUX_V10_PASSWORD, SALT};
 use super::discovery::{browser_roots, list_source_profiles_in};
 use super::reader::{chromium_time_to_unix, copy_db_snapshot, same_site_to_cdp};
 use super::*;
 
-const TEST_MAC_PASSWORD: &[u8] = b"test-safe-storage-password";
-const TEST_LINUX_V11_PASSWORD: &[u8] = b"test-secret-service-password";
 const TEST_WINDOWS_KEY: [u8; 32] = [7u8; 32];
 
 /// 2100-01-01 的 Chromium 时间戳（足够远的未来）。
@@ -37,31 +33,13 @@ fn past_chromium() -> i64 {
 
 #[derive(Default)]
 struct FakeKeys {
-    password: Option<Vec<u8>>,
-    password_error: Option<String>,
-    password_calls: Mutex<usize>,
-}
-
-impl FakeKeys {
-    fn with_password(password: &[u8]) -> Self {
-        Self {
-            password: Some(password.to_vec()),
-            ..Self::default()
-        }
-    }
+    key_calls: Mutex<usize>,
 }
 
 impl KeyProvider for FakeKeys {
-    fn safe_storage_password(&self, _browser: BrowserKind) -> Result<Option<Vec<u8>>, String> {
-        *self.password_calls.lock().unwrap() += 1;
-        match &self.password_error {
-            Some(error) => Err(error.clone()),
-            None => Ok(self.password.clone()),
-        }
-    }
-
     /// 假 DPAPI：按位取反（fixture 里的 "wrapped key" 就是真实 key 取反）。
     fn dpapi_unprotect(&self, blob: &[u8]) -> Result<Vec<u8>, String> {
+        *self.key_calls.lock().unwrap() += 1;
         Ok(blob.iter().map(|byte| !byte).collect())
     }
 }
@@ -107,25 +85,6 @@ impl ImportTarget for FakeTarget {
 }
 
 // ---------- fixture 构造 ----------
-
-fn mac_encrypt(plaintext: &[u8]) -> Vec<u8> {
-    cbc_encrypt(
-        &pbkdf2_sha1_16(TEST_MAC_PASSWORD, SALT, 1003),
-        b"v10",
-        plaintext,
-    )
-}
-
-fn cbc_encrypt(key: &[u8; 16], prefix: &[u8], plaintext: &[u8]) -> Vec<u8> {
-    let mut buf = vec![0u8; plaintext.len() + 16];
-    buf[..plaintext.len()].copy_from_slice(plaintext);
-    let ct = cbc::Encryptor::<aes::Aes128>::new_from_slices(key, &CBC_IV)
-        .unwrap()
-        .encrypt_padded::<Pkcs7>(&mut buf, plaintext.len())
-        .unwrap()
-        .to_vec();
-    [prefix, &ct].concat()
-}
 
 fn gcm_encrypt(prefix: &[u8], plaintext: &[u8]) -> Vec<u8> {
     let nonce_bytes = [3u8; 12];
@@ -232,14 +191,13 @@ fn insert_cookie(conn: &Connection, creation: i64, cookie: &FixtureCookie) {
     .unwrap();
 }
 
-fn profile_at(user_data_dir: &Path, crypto: CookieCrypto) -> SourceProfile {
+fn profile_at(user_data_dir: &Path) -> SourceProfile {
     SourceProfile {
         browser: BrowserKind::Chrome,
         browser_name: "Google Chrome".to_string(),
         profile_dir: "Default".to_string(),
         display_name: "Person 1".to_string(),
         user_data_dir: user_data_dir.to_path_buf(),
-        crypto,
     }
 }
 
@@ -260,169 +218,6 @@ fn skipped(report: &ImportReport, reason: SkipReason) -> usize {
 }
 
 // ---------- 测试 ----------
-
-#[test]
-fn pbkdf2_matches_rfc6070_vectors() {
-    let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
-    assert_eq!(
-        hex(&pbkdf2_sha1_16(b"password", b"salt", 1)),
-        "0c60c80f961f0e71f3a9b524af601206"
-    );
-    assert_eq!(
-        hex(&pbkdf2_sha1_16(b"password", b"salt", 2)),
-        "ea6c014dc72d6f8ccd1ed92ace1d41f0"
-    );
-    assert_eq!(
-        hex(&pbkdf2_sha1_16(b"password", b"salt", 4096)),
-        "4b007901b765489abead49d926f721d0"
-    );
-}
-
-#[test]
-fn macos_v10_decrypts_legacy_db_without_hash_prefix() {
-    let tmp = tempfile::tempdir().unwrap();
-    create_cookies_db(
-        &tmp.path().join("Default/Network/Cookies"),
-        23,
-        &[
-            FixtureCookie::encrypted(".example.com", "sid", mac_encrypt(b"secret-session")),
-            FixtureCookie::plain("plain.example.com", "plain", "visible"),
-        ],
-    );
-    let keys = FakeKeys::with_password(TEST_MAC_PASSWORD);
-    let report = read_cookies(
-        &profile_at(tmp.path(), CookieCrypto::MacOs),
-        &keys,
-        &CookieFilter::default(),
-    )
-    .unwrap();
-    assert_eq!(report.total, 2);
-    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
-    assert_eq!(find(&report, "sid")["value"], json!("secret-session"));
-    assert_eq!(find(&report, "plain")["value"], json!("visible"));
-    assert_eq!(
-        *keys.password_calls.lock().unwrap(),
-        1,
-        "key fetched once and cached"
-    );
-}
-
-#[test]
-fn macos_v10_strips_sha256_host_prefix_for_db_version_24() {
-    let tmp = tempfile::tempdir().unwrap();
-    let host = ".github.com";
-    create_cookies_db(
-        &tmp.path().join("Default/Cookies"),
-        24,
-        &[FixtureCookie::encrypted(
-            host,
-            "user_session",
-            mac_encrypt(&with_host_hash(host, "abc123")),
-        )],
-    );
-    let report = read_cookies(
-        &profile_at(tmp.path(), CookieCrypto::MacOs),
-        &FakeKeys::with_password(TEST_MAC_PASSWORD),
-        &CookieFilter::default(),
-    )
-    .unwrap();
-    assert_eq!(find(&report, "user_session")["value"], json!("abc123"));
-}
-
-#[test]
-fn macos_missing_or_denied_key_skips_with_key_unavailable() {
-    let tmp = tempfile::tempdir().unwrap();
-    create_cookies_db(
-        &tmp.path().join("Default/Cookies"),
-        24,
-        &[
-            FixtureCookie::encrypted(".a.com", "x", mac_encrypt(b"1")),
-            FixtureCookie::encrypted(".a.com", "y", mac_encrypt(b"2")),
-        ],
-    );
-    let denied = FakeKeys {
-        password_error: Some("user denied".to_string()),
-        ..FakeKeys::default()
-    };
-    let report = read_cookies(
-        &profile_at(tmp.path(), CookieCrypto::MacOs),
-        &denied,
-        &CookieFilter::default(),
-    )
-    .unwrap();
-    assert_eq!(skipped(&report, SkipReason::KeyUnavailable), 2);
-    assert_eq!(report.key_error.as_deref(), Some("user denied"));
-    assert_eq!(
-        *denied.password_calls.lock().unwrap(),
-        1,
-        "no re-prompt per cookie"
-    );
-
-    // 错误密码：padding/UTF-8 校验失败 → decryptFailed。
-    let wrong = FakeKeys::with_password(b"wrong");
-    let report = read_cookies(
-        &profile_at(tmp.path(), CookieCrypto::MacOs),
-        &wrong,
-        &CookieFilter::default(),
-    )
-    .unwrap();
-    assert_eq!(report.cookies.len(), 0);
-    assert_eq!(skipped(&report, SkipReason::DecryptFailed), 2);
-}
-
-#[test]
-fn linux_v10_peanuts_and_v11_secret_service_and_empty_fallback() {
-    let tmp = tempfile::tempdir().unwrap();
-    let v10_key = pbkdf2_sha1_16(LINUX_V10_PASSWORD, SALT, 1);
-    let v11_key = pbkdf2_sha1_16(TEST_LINUX_V11_PASSWORD, SALT, 1);
-    let empty_key = pbkdf2_sha1_16(b"", SALT, 1);
-    create_cookies_db(
-        &tmp.path().join("Default/Cookies"),
-        24,
-        &[
-            FixtureCookie::encrypted(
-                ".a.com",
-                "v10",
-                cbc_encrypt(&v10_key, b"v10", &with_host_hash(".a.com", "peanut-value")),
-            ),
-            FixtureCookie::encrypted(
-                ".b.com",
-                "v11",
-                cbc_encrypt(&v11_key, b"v11", &with_host_hash(".b.com", "keyring-value")),
-            ),
-            FixtureCookie::encrypted(
-                ".c.com",
-                "v11empty",
-                cbc_encrypt(
-                    &empty_key,
-                    b"v11",
-                    &with_host_hash(".c.com", "empty-pw-value"),
-                ),
-            ),
-        ],
-    );
-    let report = read_cookies(
-        &profile_at(tmp.path(), CookieCrypto::Linux),
-        &FakeKeys::with_password(TEST_LINUX_V11_PASSWORD),
-        &CookieFilter::default(),
-    )
-    .unwrap();
-    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
-    assert_eq!(find(&report, "v10")["value"], json!("peanut-value"));
-    assert_eq!(find(&report, "v11")["value"], json!("keyring-value"));
-    assert_eq!(find(&report, "v11empty")["value"], json!("empty-pw-value"));
-
-    // 无 secret service：v10 与空密码 v11 仍可解，keyring v11 解不开。
-    let report = read_cookies(
-        &profile_at(tmp.path(), CookieCrypto::Linux),
-        &FakeKeys::default(),
-        &CookieFilter::default(),
-    )
-    .unwrap();
-    assert_eq!(report.cookies.len(), 2);
-    assert_eq!(skipped(&report, SkipReason::DecryptFailed), 1);
-    assert_eq!(report.key_error, None);
-}
 
 fn write_windows_local_state(user_data_dir: &Path) {
     // fake DPAPI = 按位取反，所以 wrapped key = !TEST_WINDOWS_KEY。
@@ -456,7 +251,7 @@ fn windows_aes_gcm_decrypts_and_v20_is_reported_as_skipped() {
         ],
     );
     let report = read_cookies(
-        &profile_at(tmp.path(), CookieCrypto::Windows),
+        &profile_at(tmp.path()),
         &FakeKeys::default(),
         &CookieFilter::default(),
     )
@@ -481,7 +276,7 @@ fn windows_missing_local_state_key_reports_key_unavailable() {
         )],
     );
     let report = read_cookies(
-        &profile_at(tmp.path(), CookieCrypto::Windows),
+        &profile_at(tmp.path()),
         &FakeKeys::default(),
         &CookieFilter::default(),
     )
@@ -524,7 +319,7 @@ fn same_site_expiry_and_cdp_shape_mapping() {
         &[session, strict, none_secure, none_insecure, partitioned],
     );
     let report = read_cookies(
-        &profile_at(tmp.path(), CookieCrypto::MacOs),
+        &profile_at(tmp.path()),
         &FakeKeys::default(),
         &CookieFilter::default(),
     )
@@ -567,18 +362,13 @@ fn expired_cookies_are_skipped_but_session_cookies_kept() {
     let mut session = FixtureCookie::plain(".old.com", "session", "s");
     session.persistent = false;
     create_cookies_db(&tmp.path().join("Default/Cookies"), 24, &[expired, session]);
-    let keys = FakeKeys::with_password(TEST_MAC_PASSWORD);
-    let report = read_cookies(
-        &profile_at(tmp.path(), CookieCrypto::MacOs),
-        &keys,
-        &CookieFilter::default(),
-    )
-    .unwrap();
+    let keys = FakeKeys::default();
+    let report = read_cookies(&profile_at(tmp.path()), &keys, &CookieFilter::default()).unwrap();
     assert_eq!(report.total, 2);
     assert_eq!(report.cookies.len(), 1);
     assert_eq!(skipped(&report, SkipReason::Expired), 1);
     // 过期判断先于解密：无需为过期 cookie 取密钥（不触发授权弹窗）。
-    assert_eq!(*keys.password_calls.lock().unwrap(), 0);
+    assert_eq!(*keys.key_calls.lock().unwrap(), 0);
 }
 
 #[test]
@@ -604,12 +394,7 @@ fn domain_filter_matches_domain_and_subdomains_only() {
             FixtureCookie::plain(".other.org", "drop2", "4"),
         ],
     );
-    let report = read_cookies(
-        &profile_at(tmp.path(), CookieCrypto::MacOs),
-        &FakeKeys::default(),
-        &filter,
-    )
-    .unwrap();
+    let report = read_cookies(&profile_at(tmp.path()), &FakeKeys::default(), &filter).unwrap();
     assert_eq!(report.total, 2);
     let mut names: Vec<_> = report
         .cookies
@@ -632,7 +417,7 @@ fn make_profile_dir(user_data: &Path, dir: &str, network_layout: bool) {
 #[test]
 fn local_state_profiles_are_listed_per_browser() {
     let home = tempfile::tempdir().unwrap();
-    let roots = browser_roots(CookieCrypto::MacOs, home.path(), None);
+    let roots = browser_roots(home.path(), None);
     let chrome_root = roots
         .iter()
         .find(|(kind, _)| *kind == BrowserKind::Chrome)
@@ -640,8 +425,7 @@ fn local_state_profiles_are_listed_per_browser() {
         .unwrap();
     assert_eq!(
         chrome_root,
-        home.path()
-            .join("Library/Application Support/Google/Chrome")
+        home.path().join("AppData/Local/Google/Chrome/User Data")
     );
     std::fs::create_dir_all(&chrome_root).unwrap();
     std::fs::write(
@@ -667,10 +451,10 @@ fn local_state_profiles_are_listed_per_browser() {
     // Brave 没有 Local State：回退 Default。
     let brave_root = home
         .path()
-        .join("Library/Application Support/BraveSoftware/Brave-Browser");
+        .join("AppData/Local/BraveSoftware/Brave-Browser/User Data");
     make_profile_dir(&brave_root, "Default", true);
 
-    let profiles = list_source_profiles_in(&roots, CookieCrypto::MacOs);
+    let profiles = list_source_profiles_in(&roots);
     let summary: Vec<_> = profiles
         .iter()
         .map(|p| (p.browser, p.profile_dir.as_str(), p.display_name.as_str()))
@@ -704,18 +488,13 @@ fn local_state_profiles_are_listed_per_browser() {
 }
 
 #[test]
-fn windows_and_linux_roots_follow_platform_layout() {
+fn roots_follow_windows_layout() {
     let home = PathBuf::from("/home/test-user");
     let local = PathBuf::from("/fake/AppData/Local");
-    let windows = browser_roots(CookieCrypto::Windows, &home, Some(&local));
+    let windows = browser_roots(&home, Some(&local));
     assert!(windows.contains(&(
         BrowserKind::Edge,
         local.join("Microsoft").join("Edge").join("User Data")
-    )));
-    let linux = browser_roots(CookieCrypto::Linux, &home, None);
-    assert!(linux.contains(&(
-        BrowserKind::Chrome,
-        home.join(".config").join("google-chrome")
     )));
     assert_eq!(BrowserKind::parse(" Edge "), Some(BrowserKind::Edge));
     assert_eq!(BrowserKind::parse("safari"), None);
@@ -749,7 +528,7 @@ fn locked_wal_database_is_read_through_snapshot_copy() {
     assert!(snapshot.path().join("Cookies-wal").is_file());
 
     let report = read_cookies(
-        &profile_at(tmp.path(), CookieCrypto::MacOs),
+        &profile_at(tmp.path()),
         &FakeKeys::default(),
         &CookieFilter::default(),
     )
@@ -840,6 +619,7 @@ fn apply_isolates_bad_cookie_by_retrying_failed_batch_individually() {
 #[test]
 fn import_cookies_end_to_end_with_fake_target() {
     let tmp = tempfile::tempdir().unwrap();
+    write_windows_local_state(tmp.path());
     create_cookies_db(
         &tmp.path().join("Default/Cookies"),
         24,
@@ -847,20 +627,20 @@ fn import_cookies_end_to_end_with_fake_target() {
             FixtureCookie::encrypted(
                 ".site.com",
                 "auth",
-                mac_encrypt(&with_host_hash(".site.com", "tok")),
+                gcm_encrypt(b"v10", &with_host_hash(".site.com", "tok")),
             ),
             FixtureCookie::encrypted(".site.com", "dead", {
-                let mut v = mac_encrypt(b"x");
+                let mut v = gcm_encrypt(b"v10", b"x");
                 v.truncate(5);
                 v
             }),
             FixtureCookie::plain(".elsewhere.com", "other", "o"),
         ],
     );
-    let profile = profile_at(tmp.path(), CookieCrypto::MacOs);
+    let profile = profile_at(tmp.path());
     tauri::async_runtime::block_on(async {
         // 目标浏览器未运行：先失败，且根本不去取密钥。
-        let keys = Arc::new(FakeKeys::with_password(TEST_MAC_PASSWORD));
+        let keys = Arc::new(FakeKeys::default());
         let error = import_cookies(
             &FakeTarget(None),
             profile.clone(),
@@ -870,7 +650,7 @@ fn import_cookies_end_to_end_with_fake_target() {
         .await
         .unwrap_err();
         assert_eq!(error, IN_APP_BROWSER_NOT_RUNNING);
-        assert_eq!(*keys.password_calls.lock().unwrap(), 0);
+        assert_eq!(*keys.key_calls.lock().unwrap(), 0);
 
         let cdp = Arc::new(FakeCdp::default());
         let summary = import_cookies(

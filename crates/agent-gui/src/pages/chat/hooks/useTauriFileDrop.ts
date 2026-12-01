@@ -57,10 +57,7 @@ export function useTauriFileDrop(params: UseTauriFileDropParams) {
         const { importUploadZonePaths, importWorkspaceFolderPaths, onDropPositionChange } =
           callbacksRef.current;
         if (event.payload.type === "enter" || event.payload.type === "over") {
-          const scaleFactor = nativeDropPositionScaleFactor(
-            window.navigator.userAgent,
-            window.devicePixelRatio,
-          );
+          const scaleFactor = nativeDropPositionScaleFactor(window.devicePixelRatio);
           // WKWebView also reports HTML/text drags here. Only file payloads or
           // our explicit file-tree bridge may show file-import feedback.
           if (event.payload.type === "enter") {
@@ -107,10 +104,7 @@ export function useTauriFileDrop(params: UseTauriFileDropParams) {
 
         if (event.payload.type === "drop") {
           nativeFileDragActive = false;
-          const scaleFactor = nativeDropPositionScaleFactor(
-            window.navigator.userAgent,
-            window.devicePixelRatio,
-          );
+          const scaleFactor = nativeDropPositionScaleFactor(window.devicePixelRatio);
           if (event.payload.paths.length > 0) clearActiveWorkspacePathDrag();
           const dropTarget = resolveFinalNativeFileDropTarget(
             activeDropTargetRef.current,

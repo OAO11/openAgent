@@ -89,9 +89,7 @@ const WINDOWS_COMMAND_LENGTH_LIMIT = 8_000;
 
 export function splitTestFilesIntoBatches(
   files,
-  maxCommandLength = process.platform === "win32"
-    ? WINDOWS_COMMAND_LENGTH_LIMIT
-    : Number.POSITIVE_INFINITY,
+  maxCommandLength = WINDOWS_COMMAND_LENGTH_LIMIT,
 ) {
   const batches = [];
   let batch = [];

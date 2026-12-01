@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // Transcript performance benchmark driver.
 //
-//   CHROME_PATH=/path/to/chrome node crates/agent-gui/perf/run.mjs \
-//     [--scenarios=stream,find,scroll,editdiff,gitdiff] [--throttle=1,4] \
-//     [--no-build] [--plain] [--repeat=1] [--out=results.json] [--shots=dir] [--chars=24000]
+//   node crates/agent-gui/perf/run.mjs [--scenarios=stream,find,scroll,editdiff,gitdiff]
+//     [--throttle=1,4] [--no-build] [--plain] [--repeat=1] [--out=results.json] [--shots=dir] [--chars=24000]
+// Set $env:CHROME_PATH in PowerShell to override the detected browser.
 //
 // Builds perf/transcript.html (production build + React profiling renderer;
 // --plain uses the regular production renderer: no commit counts, but CPU
@@ -36,23 +36,12 @@ const repeat = Number(args.repeat ?? 1);
 
 function findChrome() {
   if (process.env.CHROME_PATH) return process.env.CHROME_PATH;
-  const installed = process.platform === "win32"
-    ? [
-        path.join(process.env.PROGRAMFILES ?? "C:/Program Files", "Google/Chrome/Application/chrome.exe"),
-        path.join(process.env["PROGRAMFILES(X86)"] ?? "C:/Program Files (x86)", "Microsoft/Edge/Application/msedge.exe"),
-      ]
-    : process.platform === "darwin"
-      ? ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"]
-      : ["/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome"];
-  const installedBrowser = installed.find((candidate) => existsSync(candidate));
-  if (installedBrowser) return installedBrowser;
-  const cache = path.join(os.homedir(), "Library/Caches/ms-playwright");
-  const candidates = [
-    "chromium-1243/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
-    "chromium_headless_shell-1243/chrome-headless-shell-mac-arm64/chrome-headless-shell",
-  ].map((candidate) => path.join(cache, candidate));
-  const found = candidates.find((candidate) => existsSync(candidate));
-  if (!found) throw new Error("Set CHROME_PATH to a Chromium binary");
+  const installed = [
+    path.join(process.env.ProgramFiles ?? "C:/Program Files", "Google/Chrome/Application/chrome.exe"),
+    path.join(process.env["ProgramFiles(x86)"] ?? "C:/Program Files (x86)", "Microsoft/Edge/Application/msedge.exe"),
+  ];
+  const found = installed.find((candidate) => existsSync(candidate));
+  if (!found) throw new Error("Set CHROME_PATH to chrome.exe or msedge.exe");
   return found;
 }
 
@@ -101,9 +90,6 @@ async function launchChrome() {
       "--disable-background-timer-throttling",
       "--disable-renderer-backgrounding",
       "--enable-experimental-web-platform-features",
-      // CI runners (Ubuntu 24.04) restrict the unprivileged user namespaces
-      // Chromium's sandbox needs; the page is a local synthetic harness.
-      ...(process.env.CI === "true" ? ["--no-sandbox"] : []),
       "about:blank",
     ],
     { stdio: ["ignore", "ignore", "pipe"], windowsHide: true },
@@ -378,8 +364,8 @@ const SCENARIOS = {
     await delay(2000);
     await client.evaluate(LONG_TASKS);
     await client.request("Emulation.setCPUThrottlingRate", { rate: throttle });
-    await client.request("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "f", code: "KeyF", windowsVirtualKeyCode: 70, modifiers: process.platform === "darwin" ? 4 : 2 });
-    await client.request("Input.dispatchKeyEvent", { type: "keyUp", key: "f", code: "KeyF", windowsVirtualKeyCode: 70, modifiers: process.platform === "darwin" ? 4 : 2 });
+    await client.request("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "f", code: "KeyF", windowsVirtualKeyCode: 70, modifiers: 2 });
+    await client.request("Input.dispatchKeyEvent", { type: "keyUp", key: "f", code: "KeyF", windowsVirtualKeyCode: 70, modifiers: 2 });
     await delay(300);
     const coldMs = await client.evaluate(`(async () => {
       const input = document.querySelector("[data-transcript-find] input");

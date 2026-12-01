@@ -163,7 +163,7 @@ test("the hook records visits, navigates back and forward, and owns mouse side b
 
 test("palette lists back / forward only while they can move", () => {
   const ids = (history) =>
-    buildCommandPaletteActions({ t: (key) => key, isMac: true, history })
+    buildCommandPaletteActions({ t: (key) => key, history })
       .map((action) => action.id)
       .filter((id) => id.startsWith("navigate-"));
   const noop = () => true;
@@ -171,12 +171,11 @@ test("palette lists back / forward only while they can move", () => {
   assert.deepEqual(ids({ canGoBack: true, canGoForward: false, goBack: noop, goForward: noop }), ["navigate-back"]);
   const both = buildCommandPaletteActions({
     t: (key) => key,
-    isMac: true,
     history: { canGoBack: true, canGoForward: true, goBack: noop, goForward: noop },
   }).filter((action) => action.id.startsWith("navigate-"));
   assert.deepEqual(both.map((action) => [action.id, action.shortcut]), [
-    ["navigate-back", "⌘["],
-    ["navigate-forward", "⌘]"],
+    ["navigate-back", "Ctrl+["],
+    ["navigate-forward", "Ctrl+]"],
   ]);
 });
 

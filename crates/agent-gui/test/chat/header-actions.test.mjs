@@ -3,7 +3,6 @@ import test from 'node:test';
 import { createDomTestEnv } from '../helpers/dom-test-env.mjs';
 const env = await createDomTestEnv({mocks:{
  '../IconSet':new Proxy({}, {get:()=>()=>null}),
- '@liveagent/adapters/chatHeaderChrome':{isDesktopChatHeaderInset:()=>true},
  '@liveagent/app/lib/settings':{getNextTheme:()=> 'dark'},
  '@liveagent/ui/components/IconSet':new Proxy({}, {get:()=>()=>null}),
 }});

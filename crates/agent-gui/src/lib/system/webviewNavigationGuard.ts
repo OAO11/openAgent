@@ -25,9 +25,7 @@ export interface GuardKeyInput {
 }
 
 export interface GuardKeyOptions {
-  /** macOS 上 Option+方向键是分词移动光标的编辑默认行为，历史导航拦截仅限非 mac。 */
-  isMac: boolean;
-  /** dev 下放行刷新组合键（F5/Ctrl+R/Cmd+R），方便本地整页重载调试。 */
+  /** dev 下放行刷新组合键（F5/Ctrl+R），方便本地整页重载调试。 */
   allowReloadChords: boolean;
 }
 
@@ -41,7 +39,7 @@ const BROWSER_NAV_KEYS = new Set([
   "BrowserStop",
 ]);
 
-// 主修饰键（Ctrl/Cmd）组合下要拦的物理键：打印/查找/保存页面/打开文件/查看源码。
+// 主修饰键（Ctrl）组合下要拦的物理键：打印/查找/保存页面/打开文件/查看源码。
 // 同时按 code 与 key 匹配 —— 非拉丁布局（如西里尔）下 key 是本地字符，
 // 而 webview 加速键按物理键位（code）生效。
 const PRIMARY_BLOCKED_CODES = new Set(["KeyP", "KeyF", "KeyS", "KeyO", "KeyU"]);
@@ -55,7 +53,7 @@ export function shouldBlockBrowserKeyDefault(
   event: GuardKeyInput,
   options: GuardKeyOptions,
 ): boolean {
-  const primary = event.ctrlKey || event.metaKey;
+  const primary = event.ctrlKey;
 
   // 刷新全家桶：F5 / Ctrl+F5 / Shift+F5 / 键盘 BrowserRefresh 媒体键。
   if (event.key === "F5" || event.key === "BrowserRefresh") {
@@ -66,7 +64,7 @@ export function shouldBlockBrowserKeyDefault(
   if (BROWSER_NAV_KEYS.has(event.key)) return true;
 
   // AltGr 在 Windows 上报告为 ctrl+alt，放行以免吞掉特殊字符输入。
-  if (primary && !event.altKey) {
+  if (primary && !event.metaKey && !event.altKey) {
     if (event.code === "KeyR" || event.key.toLowerCase() === "r") {
       return !options.allowReloadChords;
     }
@@ -78,8 +76,8 @@ export function shouldBlockBrowserKeyDefault(
     }
   }
 
-  // Alt+←/→ 历史导航、Alt+Home 回主页（Windows/Linux webview）。
-  if (!options.isMac && event.altKey && !primary) {
+  // Alt+←/→ 历史导航、Alt+Home 回主页。
+  if (event.altKey && !primary && !event.metaKey) {
     if (event.key === "ArrowLeft" || event.key === "ArrowRight" || event.key === "Home") {
       return true;
     }
@@ -97,7 +95,6 @@ function isEditableDragTarget(target: unknown): boolean {
 }
 
 export interface WebviewNavigationGuardOptions {
-  isMac: boolean;
   allowReloadChords?: boolean;
 }
 
@@ -136,7 +133,6 @@ export function installWebviewNavigationGuard(
   uninstallCurrent?.();
 
   const keyOptions: GuardKeyOptions = {
-    isMac: options.isMac,
     allowReloadChords: options.allowReloadChords ?? false,
   };
 

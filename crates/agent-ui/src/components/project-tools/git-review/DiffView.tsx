@@ -275,7 +275,7 @@ function DiffLineCommentEditor(props: {
       onCancel();
       return;
     }
-    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+    if (event.key === "Enter" && event.ctrlKey) {
       event.preventDefault();
       event.stopPropagation();
       if (canSave) onSave(value);

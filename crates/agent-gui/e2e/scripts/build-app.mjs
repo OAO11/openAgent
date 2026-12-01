@@ -1,42 +1,31 @@
-#!/usr/bin/env node
-// Builds the debug desktop binary the E2E suite launches: the production
-// frontend bundle embedded into a debug (OPENAGENT_DEV_HOME-aware) Rust build,
-// without installers. Sidecars that tauri-build requires but the suite does not
-// use are stubbed; kn itself is supplied at run time via LIVEAGENT_KBRAIN_BINARY.
+// Local-only Windows debug build; no installers or stub sidecars.
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { appBinary, catalogUrl, guiDir, hostTriple } from "../support/env.mjs";
+import { appBinary, catalogUrl, createIsolatedHome, guiDir, newRun, pnpmCommand, runPath } from "../support/env.mjs";
 
-const triple = hostTriple();
-const suffix = process.platform === "win32" ? ".exe" : "";
-const binaries = join(guiDir, "src-tauri", "binaries");
-mkdirSync(binaries, { recursive: true });
-for (const name of ["k-brain", "k-brain-computer", "liveagent-gateway"]) {
-  const path = join(binaries, `${name}-${triple}${suffix}`);
-  if (existsSync(path)) continue;
-  writeFileSync(path, "#!/bin/sh\necho 'desktop E2E stub sidecar' >&2\nexit 1\n");
-  chmodSync(path, 0o755);
-  console.log(`stubbed ${path}`);
-}
-
-function run(command, args, env = {}) {
-  console.log(`$ ${command} ${args.join(" ")}`);
-  const result = spawnSync(command, args, { cwd: guiDir, stdio: "inherit", env: { ...process.env, ...env } });
+if (process.platform !== "win32" || process.arch !== "x64") throw new Error("build:app needs Windows x64");
+process.env.E2E_RUN_ID = newRun();
+const { env } = await createIsolatedHome("build");
+const [command, ...prefix] = pnpmCommand();
+Object.assign(env, {
+  CARGO_NET_OFFLINE: "true", CARGO_TARGET_DIR: join(runPath(), "target"),
+  VITE_LIVEAGENT_MODEL_CATALOG_URL: catalogUrl,
+});
+function run(...args) {
+  const result = spawnSync(command, [...prefix, ...args], { cwd: guiDir, env, stdio: "inherit" });
+  if (result.error) throw result.error;
   if (result.status !== 0) process.exit(result.status ?? 1);
 }
-
-// The runtime model catalog URL is a build-time setting; point it at the fake
-// provider so the app never reaches the public catalog during tests.
-const frontendEnv = { VITE_LIVEAGENT_MODEL_CATALOG_URL: catalogUrl };
-if (!process.env.E2E_SKIP_FRONTEND_BUILD) run("pnpm", ["build"], frontendEnv);
-
-run(
-  "pnpm",
-  ["tauri", "build", "--debug", "--no-bundle", "--config", JSON.stringify({ build: { beforeBuildCommand: "" } })],
-  {
-    // Line tables keep backtraces readable at a fraction of full debuginfo cost.
-    CARGO_PROFILE_DEV_DEBUG: process.env.CARGO_PROFILE_DEV_DEBUG ?? "line-tables-only",
-  },
-);
-console.log(`built ${appBinary()}`);
+const frontendDist = process.env.E2E_SKIP_FRONTEND_BUILD ? join(guiDir, "dist") : join(runPath(), "dist");
+if (!process.env.E2E_SKIP_FRONTEND_BUILD) {
+  run("typecheck");
+  run("exec", "node", "e2e/scripts/vite.mjs", "build");
+}
+const config = join(runPath(), "tauri.e2e.json");
+await writeFile(config, JSON.stringify({
+  identifier: "com.oao11.openagent.e2e", build: { beforeBuildCommand: "", frontendDist }, bundle: { externalBin: [] },
+}), { flag: "wx" });
+run("exec", "tauri", "build", "--debug", "--no-bundle", "--config", config);
+process.env.E2E_APP_BINARY = join(env.CARGO_TARGET_DIR, "debug/openAgent.exe");
+console.log(`Built debug app. For this PowerShell session:\n$env:E2E_APP_BINARY = '${appBinary().replaceAll("'", "''")}'`);

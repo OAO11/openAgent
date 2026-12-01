@@ -5,8 +5,8 @@ import { createHarness } from "./helpers/harness.mjs";
 // Regression for the "blank band until the next scroll" bug: in 'offset'
 // anchoring, applyScrollAdjustment eagerly folds the compensation delta into
 // the scrollOffset mirror and issues a scrollTo. Compositor-scrolled
-// viewports (WKWebView during an active wheel gesture) can silently swallow
-// that write — no scroll event ever re-syncs the mirror, ranges are computed
+// viewports can silently swallow a write during a wheel gesture. Without
+// a scroll event to re-sync the mirror, ranges are computed
 // for a window the viewport never reached, and the visible viewport top is
 // blank until the user scrolls again. The write-landing verification must
 // detect the swallowed write one frame later and roll the mirror back.

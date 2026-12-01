@@ -113,8 +113,8 @@ test("modifier, mouse button and key forwarding rules", () => {
   assert.equal(key("a"), true);
   assert.equal(key("Enter"), true);
   assert.equal(key("Process"), false);
-  assert.equal(key("v", { metaKey: true }), false, "paste goes through the paste event");
-  assert.equal(key("a", { metaKey: true }), true);
+  assert.equal(key("v", { ctrlKey: true }), false, "paste goes through the paste event");
+  assert.equal(key("a", { ctrlKey: true }), true);
   assert.equal(key("c", { ctrlKey: true }), true);
   assert.equal(key("w", { metaKey: true }), false, "host shortcuts stay with the host");
 });
@@ -293,7 +293,6 @@ test("sign-in import and clear-data strings exist in every locale", () => {
   const keys = [
     "projectTools.browserImportMenu",
     "projectTools.browserImportTitle",
-    "projectTools.browserImportKeychainNote",
     "projectTools.browserImportPrivacyNote",
     "projectTools.browserImportNoSourcesTitle",
     "projectTools.browserImportKeyError",

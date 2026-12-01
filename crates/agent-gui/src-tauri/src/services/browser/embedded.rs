@@ -644,16 +644,11 @@ fn finite_or_zero(value: Option<f64>) -> f64 {
 /// 前端键盘事件 → `Input.dispatchKeyEvent` 参数。
 ///
 /// 可打印字符（无 Ctrl/Cmd）用 `keyDown` + text 让页面产生输入；其它键用
-/// `rawKeyDown` 只触发默认行为。macOS 上 headless 浏览器不会把 Cmd+A 之类
-/// 映射成编辑命令，这里显式附带 `commands`。粘贴不走这里：前端在 paste
+/// `rawKeyDown` 只触发默认行为。编辑快捷键显式附带 `commands`。粘贴不走这里：前端在 paste
 /// 事件里读剪贴板文本后调用 insert_text。
-pub fn build_key_params(input: &EmbeddedKeyInput, mac_editing: bool) -> Result<Value, String> {
+pub fn build_key_params(input: &EmbeddedKeyInput) -> Result<Value, String> {
     let modifiers = input.modifiers & 0b1111;
-    let primary = if mac_editing {
-        MODIFIER_META
-    } else {
-        MODIFIER_CTRL
-    };
+    let primary = MODIFIER_CTRL;
     let shortcut = modifiers & (MODIFIER_CTRL | MODIFIER_META) != 0;
     let text = key_text(&input.key).filter(|_| !shortcut);
     let mut params = json!({
@@ -1022,7 +1017,7 @@ impl EmbeddedBrowserManager {
     }
 
     pub async fn key(&self, input: EmbeddedKeyInput) -> Result<(), String> {
-        let params = build_key_params(&input, cfg!(target_os = "macos"))?;
+        let params = build_key_params(&input)?;
         let core = self.require_core()?;
         let (_, session_id) = core.active_session()?;
         core.call(Some(&session_id), "Input.dispatchKeyEvent", params)
@@ -1223,9 +1218,6 @@ fn embedded_launch_args(viewport: EmbeddedViewport) -> Vec<String> {
         "--disable-background-timer-throttling".to_string(),
         "--disable-renderer-backgrounding".to_string(),
         "--disable-backgrounding-occluded-windows".to_string(),
-        // 避免 macOS 钥匙串授权弹窗：面板 profile 不需要系统级凭据加密。
-        "--use-mock-keychain".to_string(),
-        "--password-store=basic".to_string(),
         "about:blank".to_string(),
     ]
 }
@@ -1478,7 +1470,7 @@ fn handle_event(core: Arc<SessionCore>, event: CdpEvent) {
 mod tests {
     use super::*;
     use crate::services::browser::cookie_import::{
-        import_cookies, BrowserKind, CookieCrypto, CookieFilter, KeyProvider, SourceProfile,
+        import_cookies, BrowserKind, CookieFilter, KeyProvider, SourceProfile,
         IN_APP_BROWSER_NOT_RUNNING,
     };
 
@@ -1486,11 +1478,6 @@ mod tests {
     struct CountingKeys(StdMutex<usize>);
 
     impl KeyProvider for CountingKeys {
-        fn safe_storage_password(&self, _: BrowserKind) -> Result<Option<Vec<u8>>, String> {
-            *self.0.lock().unwrap() += 1;
-            Ok(None)
-        }
-
         fn dpapi_unprotect(&self, _: &[u8]) -> Result<Vec<u8>, String> {
             *self.0.lock().unwrap() += 1;
             Err("unused".to_string())
@@ -1508,7 +1495,6 @@ mod tests {
             profile_dir: "Default".to_string(),
             display_name: "Person 1".to_string(),
             user_data_dir: tmp.path().to_path_buf(),
-            crypto: CookieCrypto::current(),
         };
         tauri::async_runtime::block_on(async {
             let error = match ImportTarget::cdp_caller(&manager).await {
@@ -1611,48 +1597,47 @@ mod tests {
 
     #[test]
     fn printable_key_down_carries_text() {
-        let params = build_key_params(&key("down", "a", "KeyA", 65, 0), true).unwrap();
+        let params = build_key_params(&key("down", "a", "KeyA", 65, 0)).unwrap();
         assert_eq!(params["type"], "keyDown");
         assert_eq!(params["text"], "a");
         assert_eq!(params["windowsVirtualKeyCode"], 65);
         assert!(params.get("commands").is_none());
 
-        let enter = build_key_params(&key("down", "Enter", "Enter", 13, 0), true).unwrap();
+        let enter = build_key_params(&key("down", "Enter", "Enter", 13, 0)).unwrap();
         assert_eq!(enter["type"], "keyDown");
         assert_eq!(enter["text"], "\r");
     }
 
     #[test]
     fn non_printable_and_shortcut_keys_use_raw_key_down() {
-        let backspace =
-            build_key_params(&key("down", "Backspace", "Backspace", 8, 0), true).unwrap();
+        let backspace = build_key_params(&key("down", "Backspace", "Backspace", 8, 0)).unwrap();
         assert_eq!(backspace["type"], "rawKeyDown");
         assert!(backspace.get("text").is_none());
 
-        let select_all =
-            build_key_params(&key("down", "a", "KeyA", 65, MODIFIER_META), true).unwrap();
+        let select_all = build_key_params(&key("down", "a", "KeyA", 65, MODIFIER_CTRL)).unwrap();
         assert_eq!(select_all["type"], "rawKeyDown");
         assert_eq!(select_all["commands"], json!(["selectAll"]));
         assert!(select_all.get("text").is_none());
 
-        let redo = build_key_params(
-            &key("down", "Z", "KeyZ", 90, MODIFIER_META | MODIFIER_SHIFT),
-            true,
-        )
+        let redo = build_key_params(&key(
+            "down",
+            "Z",
+            "KeyZ",
+            90,
+            MODIFIER_CTRL | MODIFIER_SHIFT,
+        ))
         .unwrap();
         assert_eq!(redo["commands"], json!(["redo"]));
 
         // 非 mac：Ctrl 才是编辑主键，Meta 不触发命令。
-        let ctrl_copy =
-            build_key_params(&key("down", "c", "KeyC", 67, MODIFIER_CTRL), false).unwrap();
+        let ctrl_copy = build_key_params(&key("down", "c", "KeyC", 67, MODIFIER_CTRL)).unwrap();
         assert_eq!(ctrl_copy["commands"], json!(["copy"]));
-        let meta_copy =
-            build_key_params(&key("down", "c", "KeyC", 67, MODIFIER_META), false).unwrap();
+        let meta_copy = build_key_params(&key("down", "c", "KeyC", 67, MODIFIER_META)).unwrap();
         assert!(meta_copy.get("commands").is_none());
 
-        let up = build_key_params(&key("up", "a", "KeyA", 65, 0), true).unwrap();
+        let up = build_key_params(&key("up", "a", "KeyA", 65, 0)).unwrap();
         assert_eq!(up["type"], "keyUp");
-        assert!(build_key_params(&key("press", "a", "KeyA", 65, 0), true).is_err());
+        assert!(build_key_params(&key("press", "a", "KeyA", 65, 0)).is_err());
     }
 
     #[test]

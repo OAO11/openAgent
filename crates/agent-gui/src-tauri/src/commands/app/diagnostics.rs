@@ -346,23 +346,6 @@ fn backend_root() -> Option<PathBuf> {
 }
 
 fn os_version() -> Option<String> {
-    #[cfg(target_os = "macos")]
-    {
-        let output = std::process::Command::new("sw_vers")
-            .arg("-productVersion")
-            .output()
-            .ok()?;
-        let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        return (!version.is_empty()).then_some(version);
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let release = fs::read_to_string("/etc/os-release").ok()?;
-        return release
-            .lines()
-            .find_map(|line| line.strip_prefix("PRETTY_NAME="))
-            .map(|value| value.trim_matches('"').to_string());
-    }
     #[allow(unreachable_code)]
     None
 }

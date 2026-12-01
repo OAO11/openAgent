@@ -639,8 +639,7 @@ mod tests {
         std::fs::write(git_dir.join("commondir"), "../..\n").expect("write commondir");
 
         let topology = resolve_git_meta_topology(&workdir);
-        // Canonicalize expectations: the resolver canonicalizes targets (macOS
-        // tempdirs live behind the /private symlink).
+        // Match the resolver's canonical paths, including redirected temp roots.
         let canonical_git_dir = std::fs::canonicalize(&git_dir).expect("canonical gitdir");
         let canonical_common = std::fs::canonicalize(&common).expect("canonical commondir");
         assert_eq!(topology.git_dir, canonical_git_dir);

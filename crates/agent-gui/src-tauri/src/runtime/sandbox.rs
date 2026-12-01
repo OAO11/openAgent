@@ -1,6 +1,5 @@
 //! OS 级沙箱(沙箱模式 v1):模型驱动的 Bash / ManagedProcess 在生成子进程前
-//! 由平台原生机制包裹——macOS 走 Seatbelt(/usr/bin/sandbox-exec),Linux 走
-//! bubblewrap(bwrap),Windows 联网模式走 Low Integrity 主令牌,断网模式走
+//! 由 Windows 原生机制包裹：联网模式使用 Low Integrity 主令牌，断网模式使用
 //! AppContainer(均带工作区写围栏 + Job Object,免管理员/免 UAC)。
 //!
 //! 语义为 workspace-write:读默认放行(工具链/依赖散布全盘,default-deny 不现实),
@@ -18,7 +17,7 @@
 //!   默认不可读 ⇒ 断网变体顺带获得敏感目录读掩蔽;读收紧对 offline 场景可接受。
 
 use serde::Serialize;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 /// 自我再执行启动器子命令标记:Windows `wrap_command` 把 (program, args) 包成
 /// `current_exe __sandbox_exec --write-root <root> --net on|off [--isolated] -- <program> <args...>`;
@@ -28,14 +27,13 @@ use std::path::{Component, Path, PathBuf};
 pub(crate) const SANDBOX_EXEC_SUBCOMMAND: &str = "__sandbox_exec";
 
 /// 启动器解析后的调用信息(纯逻辑,跨平台可测)。
-#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LauncherInvocation {
     pub write_root: PathBuf,
     /// 网络放行与否决定后端:true → Low IL 主令牌(联网),false → AppContainer(断网)。
     pub allow_network: bool,
     /// isolated 常驻进程须在启动器死亡后继续存活 ⇒ 启动器不得给子进程挂
-    /// KILL_ON_JOB_CLOSE 的 Job Object(对齐 Linux bwrap 省略 --die-with-parent)。
+    /// KILL_ON_JOB_CLOSE 的 Job Object。
     pub isolated: bool,
     pub program: PathBuf,
     pub args: Vec<String>,
@@ -43,7 +41,6 @@ pub(crate) struct LauncherInvocation {
 
 /// 构造传给自我再执行启动器的参数向量(含子命令标记,作为 argv[1])。
 /// 形如 `[__sandbox_exec, --write-root, <root>, --net, on|off, [--isolated,] --, <program>, <args...>]`。
-#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn build_launcher_args(
     write_root: &Path,
     allow_network: bool,
@@ -71,7 +68,6 @@ pub(crate) fn build_launcher_args(
 /// `--write-root <root> --net on|off [--isolated] -- <program> [args...]`。
 /// `--net` 为必填:构造与解析同版本(同一 exe 自我再执行),不存在旧格式兼容问题;
 /// 缺失即拒绝,绝不隐式默认成某个后端。
-#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn parse_launcher_args(payload: &[String]) -> Result<LauncherInvocation, String> {
     let mut it = payload.iter();
     let mut write_root: Option<PathBuf> = None;
@@ -125,7 +121,6 @@ pub(crate) fn parse_launcher_args(payload: &[String]) -> Result<LauncherInvocati
 /// 边角:Rust 的 Unicode 小写化与 Windows 的 upcase 折叠(如 dotted/dotless I、ß)
 /// 不完全一致,非 ASCII 工作区路径的两种大小写可能得不同 SID,导致遗留继承 ACE 不匹配
 /// → 写被拒。这是 fail-closed(功能受限,非逃逸),ASCII 路径不受影响。
-#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn synthetic_workspace_sid(write_root: &Path) -> String {
     fn fnv1a64(bytes: &[u8]) -> u64 {
         let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -153,7 +148,6 @@ pub(crate) fn synthetic_workspace_sid(write_root: &Path) -> String {
 /// 算法逐字复刻 Rust 标准库 `make_command_line`/`append_arg`,以保证 Low IL token 下
 /// `CreateProcessAsUserW` 的子进程收到与非沙箱 `std::process::Command` 完全一致的
 /// argv —— 行为对齐,不引入解析差异。纯逻辑,跨平台可测。
-#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn build_command_line(program: &str, args: &[String]) -> Vec<u16> {
     fn append_arg(cmd: &mut Vec<u16>, arg: &str) {
         let arg: Vec<u16> = arg.encode_utf16().collect();
@@ -209,7 +203,6 @@ pub(crate) fn build_command_line(program: &str, args: &[String]) -> Vec<u16> {
 ///
 /// 绝对路径入参原样返回。纯逻辑;`is_file` 谓词注入以便跨平台单测(Windows 路径语义
 /// 由 Windows 编译+真机验证,`is_absolute`/`join` 在本机按 Unix 规则)。
-#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn resolve_program_in_path(
     program: &Path,
     path_env: &str,
@@ -250,7 +243,6 @@ pub(crate) fn resolve_program_in_path(
 /// Microsoft Store / MSIX 执行别名位于 `WindowsApps`。沙箱安全上下文不能直接
 /// 通过 `CreateProcess*` 启动这类打包二进制,因此不能把它当作 shell。
 /// 同时按 `/` 与 `\` 分段,以便在非 Windows 宿主上用 Windows 路径字面量做单测。
-#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn is_msix_windowsapps_path(path: &Path) -> bool {
     path.to_string_lossy()
         .split(['\\', '/'])
@@ -261,7 +253,6 @@ pub(crate) fn is_msix_windowsapps_path(path: &Path) -> bool {
 /// Low IL token 若面对 Medium 标签会被 NoWriteUp 拒绝，最终被 PowerShell/.NET
 /// 误报成 “BCrypt.dll 加载失败”(exit `0xE0434352`)。
 /// 这是用户证书/密钥库的窄例外,不是放开整个 HKCU。
-#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) const CNG_USER_REGISTRY_SUBKEYS: &[&str] = &[
     r"Software\Microsoft\SystemCertificates",
     r"Software\Microsoft\SystemCertificates\CA",
@@ -272,14 +263,12 @@ pub(crate) const CNG_USER_REGISTRY_SUBKEYS: &[&str] = &[
     r"Software\Microsoft\Cryptography",
 ];
 
-#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn cng_named_registry_object(subkey: &str) -> String {
     format!("CURRENT_USER\\{subkey}")
 }
 
 /// CNG 还会把密钥容器 / DPAPI / 证书 URL 缓存写到用户配置目录
 /// (非 TEMP;沙箱的 TEMP 重定向覆盖不到这里)。
-#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn cng_user_file_dirs(appdata: &Path, localappdata: &Path) -> Vec<PathBuf> {
     vec![
         appdata.join("Microsoft").join("Crypto"),
@@ -292,7 +281,6 @@ pub(crate) fn cng_user_file_dirs(appdata: &Path, localappdata: &Path) -> Vec<Pat
 /// 与 CNG 证书库是另一条失败面——这里被拒时进程以 HRESULT `0x80070005`
 /// (E_ACCESSDENIED)退出,而不是 `0xE0434352` / `NTE_PROVIDER_DLL_FAIL`。
 /// 仍是用户运行时缓存的窄例外,不是放开整个 HKCU。
-#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) const CLR_USER_REGISTRY_SUBKEYS: &[&str] = &[
     r"Software\Microsoft\PowerShell",
     r"Software\Microsoft\PowerShell\1",
@@ -306,7 +294,6 @@ pub(crate) const CLR_USER_REGISTRY_SUBKEYS: &[&str] = &[
 ///
 /// 故意不含 `%LOCALAPPDATA%\Temp`:TEMP 已重定向到围栏目录,给用户真实 Temp
 /// 盖写 ACE 会把围栏撕开。
-#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn clr_user_file_dirs(appdata: &Path, localappdata: &Path) -> Vec<PathBuf> {
     vec![
         localappdata.join("Microsoft").join("CLR_v4.0"),
@@ -335,10 +322,8 @@ pub(crate) struct SandboxSpec {
     pub write_root: PathBuf,
     pub allow_network: bool,
     /// isolated 常驻进程须在 LiveAgent 退出后继续存活(managed_process 的 isolated
-    /// 语义)。Linux bwrap 据此省略 `--die-with-parent`;Windows 启动器据此省略
+    /// 语义)。Windows 启动器据此省略
     /// KILL_ON_JOB_CLOSE 的 Job Object(经 `--isolated` 穿透自我再执行边界)。
-    /// macOS Seatbelt 无父进程死亡耦合,不读取本字段。
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub isolated: bool,
 }
 
@@ -405,7 +390,7 @@ pub struct SandboxCapability {
     pub supported: bool,
     pub mechanism: &'static str,
     pub platform: &'static str,
-    /// 是否支持断网变体(sandboxOffline)。macOS/Linux 在 `supported` 时为 true;
+    /// 是否支持断网变体(sandboxOffline)。
     /// Windows 由运行时探测决定(能否派生 AppContainer SID)。`supported=false` 时
     /// 该字段无意义(整体不可用)。
     pub network_control: bool,
@@ -458,10 +443,8 @@ fn normalize_for_compare(path: &Path) -> PathBuf {
     } else {
         text.to_string()
     };
-    if cfg!(windows) {
+    {
         PathBuf::from(stripped.to_lowercase())
-    } else {
-        PathBuf::from(stripped)
     }
 }
 
@@ -472,7 +455,7 @@ fn path_encloses(ancestor: &Path, descendant: &Path) -> bool {
 
 /// fail-closed 工作区校验(P1#2):拒绝会让写围栏重新暴露敏感目录的工作区。
 ///
-/// 写围栏对 write_root 有后置 re-allow(macOS)/后置 --bind(Linux),因此:
+/// 写围栏不可将敏感目录作为工作区重新放行，因此：
 /// - **祖先或相等**:工作区包含或等于任一敏感目录(如工作区取 home 或 /),
 ///   re-allow 会把该敏感目录重新放行 → 一律拒绝。
 /// - **后代**:工作区落在敏感目录内部。凭据目录(~/.ssh/.aws/.gnupg/.config/gh)
@@ -516,132 +499,6 @@ Choose a workspace outside credential directories.",
     Ok(())
 }
 
-/// Darwin 用户临时目录形如 `/var/folders/<xx>/<rand>/T`(或 `/private/var/folders/.../T`)。
-/// 只有这种布局才允许把写放行提升到父目录,以同时覆盖 confstr 的 `T` 与 `C`
-/// (clang 模块缓存等)。对 `/tmp`、`/private/tmp`、`$HOME` 做 `parent()` 会得到
-/// `/` 或 `$HOME`,Seatbelt last-match-wins 会把整盘(含 ~/.ssh)重新放行。
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn darwin_user_temp_parent(tmpdir: &Path) -> Option<PathBuf> {
-    let mut names: Vec<&str> = Vec::new();
-    for component in tmpdir.components() {
-        match component {
-            Component::RootDir => {}
-            Component::Normal(name) => names.push(name.to_str()?),
-            _ => return None,
-        }
-    }
-    let n = names.len();
-    if n < 4 || names[n - 1] != "T" || names[n - 4] != "folders" {
-        return None;
-    }
-    let prefix = &names[..n - 4];
-    if prefix != ["var"] && prefix != ["private", "var"] {
-        return None;
-    }
-    tmpdir.parent().map(Path::to_path_buf)
-}
-
-/// 临时写根是否安全:不得等于或包住 `/`、`$HOME`、或任一敏感目录,否则后置
-/// write-allow / bwrap `--bind` 会重新暴露凭据(与 `validate_workspace` 同一理由)。
-#[cfg(any(not(windows), test))]
-pub(crate) fn temp_write_root_is_safe(path: &Path) -> bool {
-    let root = canonical_or_self(path);
-    let cmp = normalize_for_compare(&root);
-    if cmp == Path::new("/") || cmp.as_os_str().is_empty() {
-        return false;
-    }
-    #[cfg(windows)]
-    {
-        if cmp.components().count() <= 1 {
-            return false;
-        }
-    }
-    if let Some(home) = crate::runtime::data_home::home_dir() {
-        if path_encloses(&root, &canonical_or_self(&home)) {
-            return false;
-        }
-    }
-    for dir in sensitive_dirs() {
-        if path_encloses(&root, &canonical_or_self(&dir)) {
-            return false;
-        }
-    }
-    true
-}
-
-/// 把 `bwrap` 解析成绝对路径,绝不搜索 cwd / 相对 PATH。
-///
-/// 优先 `/usr/bin/bwrap` 与 `/usr/local/bin/bwrap`,避免项目 PATH 前缀
-/// (`node_modules/.bin`、`.venv/bin`)里的同名投毒二进制胜出。随后只走绝对 PATH
-/// 目录;`skip_under` 用于 wrap 时跳过工作区(模型可写)内的命中。
-#[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
-pub(crate) fn resolve_bwrap_executable(
-    path_env: &str,
-    is_file: &dyn Fn(&Path) -> bool,
-    skip_under: Option<&Path>,
-) -> Option<PathBuf> {
-    const PINNED: &[&str] = &["/usr/bin/bwrap", "/usr/local/bin/bwrap"];
-    let skipped = |candidate: &Path| skip_under.is_some_and(|root| path_encloses(root, candidate));
-    for candidate in PINNED {
-        let path = Path::new(candidate);
-        if is_file(path) && !skipped(path) {
-            return Some(path.to_path_buf());
-        }
-    }
-    for dir in path_env.split(':').map(str::trim) {
-        let dir_path = Path::new(dir);
-        if !dir_path.is_absolute() || skipped(dir_path) {
-            continue;
-        }
-        let candidate = dir_path.join("bwrap");
-        if is_file(&candidate) && !skipped(&candidate) {
-            return Some(candidate);
-        }
-    }
-    None
-}
-
-/// 临时目录允许写入集合:TMPDIR(仅 Darwin 用户私有 `/var/folders/.../T` 才提升
-/// 到父级以覆盖 confstr 缓存目录)、std::env::temp_dir、以及系统级 tmp。
-/// 会包住 `/` 或 `$HOME` 的根一律丢弃,绝不写进 Seatbelt allow / bwrap `--bind`。
-#[cfg(not(windows))]
-fn writable_temp_dirs() -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = Vec::new();
-    let mut push_canonical = |path: PathBuf| {
-        if !temp_write_root_is_safe(&path) {
-            return;
-        }
-        let canonical = std::fs::canonicalize(&path).unwrap_or(path);
-        if !temp_write_root_is_safe(&canonical) {
-            return;
-        }
-        if !out.contains(&canonical) {
-            out.push(canonical);
-        }
-    };
-
-    if let Ok(tmpdir) = std::env::var("TMPDIR") {
-        let tmpdir = PathBuf::from(tmpdir.trim_end_matches('/'));
-        if tmpdir.is_absolute() && tmpdir.is_dir() {
-            // /var/folders/xx/yyy/T → 放行父级 /var/folders/xx/yyy,同时覆盖
-            // DARWIN_USER_CACHE_DIR(…/C)。其它布局(含 TMPDIR=/tmp)禁止提升。
-            #[cfg(target_os = "macos")]
-            if let Some(parent) = darwin_user_temp_parent(&tmpdir) {
-                push_canonical(parent);
-            }
-            push_canonical(tmpdir);
-        }
-    }
-    push_canonical(std::env::temp_dir());
-    for path in ["/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp"] {
-        let path = Path::new(path);
-        if path.is_dir() {
-            push_canonical(path.to_path_buf());
-        }
-    }
-    out
-}
-
 pub fn capability() -> SandboxCapability {
     platform::capability()
 }
@@ -668,227 +525,6 @@ Disable sandbox mode in Settings → System, or resolve the issue and retry.",
     platform::wrap_command(spec, program, args)
 }
 
-#[cfg(target_os = "macos")]
-mod platform {
-    use super::*;
-
-    const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
-
-    pub(super) fn capability() -> SandboxCapability {
-        if Path::new(SANDBOX_EXEC).exists() {
-            SandboxCapability {
-                supported: true,
-                mechanism: "seatbelt",
-                platform: "macos",
-                network_control: true,
-                reason: None,
-            }
-        } else {
-            SandboxCapability {
-                supported: false,
-                mechanism: "seatbelt",
-                platform: "macos",
-                network_control: false,
-                reason: Some(format!("{SANDBOX_EXEC} not found")),
-            }
-        }
-    }
-
-    /// Seatbelt 字符串字面量转义:反斜杠与双引号。
-    fn escape(path: &Path) -> String {
-        path.to_string_lossy()
-            .replace('\\', "\\\\")
-            .replace('"', "\\\"")
-    }
-
-    fn subpath_filters(paths: &[PathBuf]) -> String {
-        paths
-            .iter()
-            .map(|p| format!("(subpath \"{}\")", escape(p)))
-            .collect::<Vec<_>>()
-            .join(" ")
-    }
-
-    /// allow-default + 写入围栏的 Seatbelt profile。规则匹配以“最后命中者优先”,
-    /// 顺序:全局 allow → 全盘写 deny → 工作区/临时目录写 allow → 设备节点写
-    /// allow → 敏感目录读 deny → 工作区读写 re-allow(默认工作区位于应用配置目录
-    /// 内,须排在敏感目录 deny 之后)→ 可选网络 deny。
-    pub(super) fn seatbelt_profile(spec: &SandboxSpec) -> String {
-        let mut writable = vec![spec.write_root.clone()];
-        writable.extend(writable_temp_dirs());
-
-        let mut profile = String::from("(version 1)\n(allow default)\n(deny file-write*)\n");
-        profile.push_str(&format!(
-            "(allow file-write* {})\n",
-            subpath_filters(&writable)
-        ));
-        profile.push_str(
-            "(allow file-write-data file-ioctl (literal \"/dev/null\") (literal \"/dev/zero\") \
-(literal \"/dev/tty\") (literal \"/dev/stdout\") (literal \"/dev/stderr\") \
-(literal \"/dev/dtracehelper\"))\n(allow file-write* (subpath \"/dev/fd\"))\n",
-        );
-        let sensitive = sensitive_dirs();
-        if !sensitive.is_empty() {
-            profile.push_str(&format!(
-                "(deny file-read* {})\n",
-                subpath_filters(&sensitive)
-            ));
-        }
-        profile.push_str(&format!(
-            "(allow file-read* file-write* (subpath \"{}\"))\n",
-            escape(&spec.write_root)
-        ));
-        if !spec.allow_network {
-            profile.push_str("(deny network*)\n");
-        }
-        profile
-    }
-
-    pub(super) fn wrap_command(
-        spec: &SandboxSpec,
-        program: &Path,
-        args: &[String],
-    ) -> Result<(PathBuf, Vec<String>, &'static str), String> {
-        let mut out = vec!["-p".to_string(), seatbelt_profile(spec)];
-        out.push(program.to_string_lossy().into_owned());
-        out.extend(args.iter().cloned());
-        Ok((PathBuf::from(SANDBOX_EXEC), out, "seatbelt"))
-    }
-}
-
-#[cfg(all(not(windows), not(target_os = "macos")))]
-mod platform {
-    use super::*;
-    use std::process::Command;
-    use std::sync::OnceLock;
-
-    static CAPABILITY: OnceLock<SandboxCapability> = OnceLock::new();
-
-    fn resolve_installed_bwrap() -> Option<PathBuf> {
-        resolve_bwrap_executable(
-            &std::env::var("PATH").unwrap_or_default(),
-            &|path| path.is_file(),
-            None,
-        )
-    }
-
-    fn probe() -> SandboxCapability {
-        let unsupported = |reason: String| SandboxCapability {
-            supported: false,
-            mechanism: "bubblewrap",
-            platform: "linux",
-            network_control: false,
-            reason: Some(reason),
-        };
-        let Some(bwrap) = resolve_installed_bwrap() else {
-            return unsupported(
-                "bubblewrap (bwrap) is not available. Install it, e.g. `apt install bubblewrap`."
-                    .to_string(),
-            );
-        };
-        // 探测真实可用性(容器/受限内核里 bwrap 可能存在但无法建 namespace)。
-        // 必须用解析出的绝对路径,绝不用 PATH 上的相对名(工作区可写目录可能抢先)。
-        match Command::new(&bwrap)
-            .args([
-                "--die-with-parent",
-                "--unshare-pid",
-                "--ro-bind",
-                "/",
-                "/",
-                "--proc",
-                "/proc",
-                "--dev",
-                "/dev",
-                "--",
-                "/bin/true",
-            ])
-            .output()
-        {
-            Ok(output) if output.status.success() => SandboxCapability {
-                supported: true,
-                mechanism: "bubblewrap",
-                platform: "linux",
-                network_control: true,
-                reason: None,
-            },
-            Ok(output) => unsupported(format!(
-                "bubblewrap probe failed: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            )),
-            Err(err) => unsupported(format!("bubblewrap (bwrap) is not available: {err}.")),
-        }
-    }
-
-    pub(super) fn capability() -> SandboxCapability {
-        CAPABILITY.get_or_init(probe).clone()
-    }
-
-    pub(super) fn bwrap_args(spec: &SandboxSpec) -> Vec<String> {
-        // isolated 常驻进程须在 LiveAgent 退出后存活,不能与父进程死亡耦合;
-        // 非 isolated(Bash 工具子进程)保持 --die-with-parent,避免遗留孤儿。
-        let mut args: Vec<String> = Vec::new();
-        if !spec.isolated {
-            args.push("--die-with-parent".to_string());
-        }
-        args.extend(
-            [
-                "--unshare-pid",
-                "--ro-bind",
-                "/",
-                "/",
-                "--proc",
-                "/proc",
-                "--dev",
-                "/dev",
-            ]
-            .into_iter()
-            .map(String::from),
-        );
-
-        for tmp in writable_temp_dirs() {
-            let tmp = tmp.to_string_lossy().into_owned();
-            args.extend(["--bind".to_string(), tmp.clone(), tmp]);
-        }
-        // 掩蔽须在 write_root 绑定之前:默认工作区位于应用配置目录内,后置的
-        // --bind 会在 tmpfs 掩蔽之上重新暴露工作区。
-        for dir in sensitive_dirs() {
-            if dir.is_dir() {
-                args.extend(["--tmpfs".to_string(), dir.to_string_lossy().into_owned()]);
-            }
-        }
-        let root = spec.write_root.to_string_lossy().into_owned();
-        args.extend(["--bind".to_string(), root.clone(), root]);
-        if !spec.allow_network {
-            args.push("--unshare-net".to_string());
-        }
-        args.push("--".to_string());
-        args
-    }
-
-    pub(super) fn wrap_command(
-        spec: &SandboxSpec,
-        program: &Path,
-        args: &[String],
-    ) -> Result<(PathBuf, Vec<String>, &'static str), String> {
-        let bwrap = resolve_bwrap_executable(
-            &std::env::var("PATH").unwrap_or_default(),
-            &|path| path.is_file(),
-            Some(&spec.write_root),
-        )
-        .ok_or_else(|| {
-            "Sandbox mode is enabled but bwrap was not found outside the workspace. \
-Install bubblewrap to a system path such as /usr/bin/bwrap (a binary inside the \
-project folder is never used)."
-                .to_string()
-        })?;
-        let mut out = bwrap_args(spec);
-        out.push(program.to_string_lossy().into_owned());
-        out.extend(args.iter().cloned());
-        Ok((bwrap, out, "bubblewrap"))
-    }
-}
-
-#[cfg(windows)]
 mod platform {
     use super::*;
     use std::sync::OnceLock;
@@ -973,82 +609,7 @@ machine: {}. Switch to the networked sandbox mode or resolve the issue and retry
 mod tests {
     use super::*;
 
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn seatbelt_profile_contains_write_root_and_ordering() {
-        let spec = SandboxSpec {
-            write_root: PathBuf::from("/tmp/liveagent \"quoted\" ws"),
-            allow_network: false,
-            isolated: false,
-        };
-        let profile = platform::seatbelt_profile(&spec);
-        assert!(profile.starts_with("(version 1)\n(allow default)\n(deny file-write*)\n"));
-        assert!(profile.contains("liveagent \\\"quoted\\\" ws"));
-        assert!(profile.ends_with("(deny network*)\n"));
-        // 工作区 re-allow 必须位于敏感目录 deny 之后(最后命中者优先)。
-        let deny_read = profile
-            .find("(deny file-read*")
-            .expect("deny file-read rule");
-        let reallow = profile
-            .find("(allow file-read* file-write*")
-            .expect("workspace re-allow rule");
-        assert!(reallow > deny_read);
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn seatbelt_network_allowed_omits_network_rule() {
-        let spec = SandboxSpec {
-            write_root: PathBuf::from("/tmp/ws"),
-            allow_network: true,
-            isolated: false,
-        };
-        assert!(!platform::seatbelt_profile(&spec).contains("network"));
-    }
-
-    #[cfg(all(not(windows), not(target_os = "macos")))]
-    #[test]
-    fn bwrap_args_order_masks_before_write_root_bind() {
-        let spec = SandboxSpec {
-            write_root: PathBuf::from("/home/user/project"),
-            allow_network: false,
-            isolated: false,
-        };
-        let args = platform::bwrap_args(&spec);
-        assert_eq!(args.first().map(String::as_str), Some("--die-with-parent"));
-        assert!(args.contains(&"--unshare-net".to_string()));
-        assert_eq!(args.last().map(String::as_str), Some("--"));
-        let root_bind = args
-            .iter()
-            .position(|a| a == "/home/user/project")
-            .expect("write root bind");
-        if let Some(mask) = args.iter().position(|a| a == "--tmpfs") {
-            assert!(mask < root_bind);
-        }
-    }
-
     // P1#3:isolated 常驻进程不能与父进程死亡耦合,bwrap 须省略 --die-with-parent。
-    #[cfg(all(not(windows), not(target_os = "macos")))]
-    #[test]
-    fn bwrap_args_isolated_omits_die_with_parent() {
-        let base = PathBuf::from("/home/user/project");
-        let attached = platform::bwrap_args(&SandboxSpec {
-            write_root: base.clone(),
-            allow_network: false,
-            isolated: false,
-        });
-        assert!(attached.contains(&"--die-with-parent".to_string()));
-
-        let isolated = platform::bwrap_args(&SandboxSpec {
-            write_root: base,
-            allow_network: false,
-            isolated: true,
-        });
-        assert!(!isolated.contains(&"--die-with-parent".to_string()));
-        // 省略死亡耦合后,其余围栏(pid namespace、根只读绑定)保持不变。
-        assert_eq!(isolated.first().map(String::as_str), Some("--unshare-pid"));
-        assert_eq!(isolated.last().map(String::as_str), Some("--"));
-    }
 
     // P1#2:工作区若包含/等于敏感目录,写围栏 re-allow 会重新暴露之 → 拒绝。
     #[test]
@@ -1094,11 +655,7 @@ mod tests {
     fn normalize_for_compare_strips_verbatim_prefixes() {
         assert_eq!(
             normalize_for_compare(Path::new(r"\\?\C:\ws\proj")).to_string_lossy(),
-            if cfg!(windows) {
-                r"c:\ws\proj".to_string()
-            } else {
-                r"C:\ws\proj".to_string()
-            }
+            r"c:\ws\proj"
         );
         assert_eq!(
             normalize_for_compare(Path::new(r"\\?\UNC\server\share\ws")).to_string_lossy(),
@@ -1121,7 +678,6 @@ mod tests {
             Path::new("/home/user")
         ));
         // 前缀形态不同(一侧 canonicalize 过)仍须匹配。
-        #[cfg(windows)]
         {
             assert!(path_encloses(
                 Path::new(r"C:\Users\Me"),
@@ -1294,11 +850,7 @@ mod tests {
     // PATHEXT、跳相对项、绝对入参直通”这套算法;Windows 路径语义由 Windows 编译+真机验证。
     // 按平台给出绝对路径,让这套算法在 Windows 上也跑。
     fn abs_for_test(path: &str) -> PathBuf {
-        PathBuf::from(if cfg!(windows) {
-            format!("C:{path}")
-        } else {
-            path.to_string()
-        })
+        PathBuf::from({ format!("C:{path}") })
     }
 
     #[test]
@@ -1424,79 +976,5 @@ mod tests {
                 || path == Path::new("/local/Temp")
                 || path == Path::new("/local/Microsoft")
         }));
-    }
-
-    #[test]
-    fn darwin_user_temp_parent_only_matches_var_folders_layout() {
-        assert_eq!(
-            darwin_user_temp_parent(Path::new("/var/folders/zz/abc123/T")),
-            Some(PathBuf::from("/var/folders/zz/abc123"))
-        );
-        assert_eq!(
-            darwin_user_temp_parent(Path::new("/private/var/folders/zz/abc123/T")),
-            Some(PathBuf::from("/private/var/folders/zz/abc123"))
-        );
-        // /tmp 的父级是 `/`,绝不能提升。
-        assert_eq!(darwin_user_temp_parent(Path::new("/tmp")), None);
-        assert_eq!(darwin_user_temp_parent(Path::new("/private/tmp")), None);
-        assert_eq!(darwin_user_temp_parent(Path::new("/var/tmp")), None);
-        assert_eq!(darwin_user_temp_parent(Path::new("/tmp/T")), None);
-        assert_eq!(
-            darwin_user_temp_parent(Path::new("/var/folders/zz/abc123")),
-            None
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn temp_write_root_rejects_filesystem_root_and_home() {
-        assert!(!temp_write_root_is_safe(Path::new("/")));
-        if let Some(home) = crate::runtime::data_home::home_dir() {
-            assert!(!temp_write_root_is_safe(&home));
-        }
-        assert!(temp_write_root_is_safe(Path::new("/tmp")));
-        assert!(temp_write_root_is_safe(Path::new("/var/folders/zz/abc123")));
-    }
-
-    #[test]
-    fn resolve_bwrap_prefers_system_path_over_workspace_path_prefix() {
-        let present: std::collections::HashSet<PathBuf> = [
-            PathBuf::from("/workspace/node_modules/.bin/bwrap"),
-            PathBuf::from("/usr/bin/bwrap"),
-        ]
-        .into_iter()
-        .collect();
-        let is_file = |p: &Path| present.contains(p);
-        let got = resolve_bwrap_executable("/workspace/node_modules/.bin:/usr/bin", &is_file, None);
-        assert_eq!(got, Some(PathBuf::from("/usr/bin/bwrap")));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn resolve_bwrap_skips_workspace_and_relative_path_entries() {
-        let present: std::collections::HashSet<PathBuf> = [
-            PathBuf::from("/workspace/node_modules/.bin/bwrap"),
-            PathBuf::from("/opt/nix/bin/bwrap"),
-        ]
-        .into_iter()
-        .collect();
-        let is_file = |p: &Path| present.contains(p);
-        let got = resolve_bwrap_executable(
-            ".:/workspace/node_modules/.bin:/opt/nix/bin",
-            &is_file,
-            Some(Path::new("/workspace")),
-        );
-        assert_eq!(got, Some(PathBuf::from("/opt/nix/bin/bwrap")));
-    }
-
-    #[test]
-    fn resolve_bwrap_refuses_when_only_workspace_copy_exists() {
-        let is_file = |p: &Path| p == Path::new("/workspace/.venv/bin/bwrap");
-        let got = resolve_bwrap_executable(
-            "/workspace/.venv/bin",
-            &is_file,
-            Some(Path::new("/workspace")),
-        );
-        assert_eq!(got, None);
     }
 }

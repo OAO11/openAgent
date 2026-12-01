@@ -10,13 +10,6 @@ pub(crate) use identity::{
     terminate_process_tree_with_identity, IdentityMatch, IdentityProbe, TreeTermination,
 };
 
-#[cfg(unix)]
-pub(crate) fn configure_child_process_group(command: &mut Command) {
-    use std::os::unix::process::CommandExt;
-    command.process_group(0);
-}
-
-#[cfg(windows)]
 pub(crate) fn configure_child_process_group(command: &mut Command) {
     use std::os::windows::process::CommandExt;
 
@@ -24,24 +17,6 @@ pub(crate) fn configure_child_process_group(command: &mut Command) {
     command.creation_flags(CREATE_NO_WINDOW);
 }
 
-#[cfg(not(any(unix, windows)))]
-pub(crate) fn configure_child_process_group(_command: &mut Command) {}
-
-#[cfg(unix)]
-pub(crate) fn signal_process_tree_by_pid(pid: u32, force: bool) {
-    let signal = if force { "-KILL" } else { "-TERM" };
-    let process_group = format!("-{pid}");
-    let _ = Command::new("kill")
-        .arg(signal)
-        .arg("--")
-        .arg(process_group)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-}
-
-#[cfg(windows)]
 pub(crate) fn signal_process_tree_by_pid(pid: u32, _force: bool) {
     let mut command = Command::new("taskkill");
     configure_child_process_group(&mut command);
@@ -56,19 +31,13 @@ pub(crate) fn signal_process_tree_by_pid(pid: u32, _force: bool) {
         .status();
 }
 
-#[cfg(not(any(unix, windows)))]
-pub(crate) fn signal_process_tree_by_pid(_pid: u32, _force: bool) {}
-
 pub(crate) fn signal_child_process_tree(child: &Child, force: bool) {
-    #[cfg(windows)]
     {
         let _ = force;
         if let Err(error) = identity::signal_child_tree(child) {
             eprintln!("Failed to signal verified child tree: {error}");
         }
     }
-    #[cfg(not(windows))]
-    signal_process_tree_by_pid(child.id(), force);
 }
 
 pub(crate) fn terminate_child_process_tree(
@@ -114,16 +83,6 @@ pub(crate) fn terminate_process_tree_by_pid(pid: u32, grace: Duration) {
     signal_process_tree_by_pid(pid, true);
 }
 
-#[cfg(unix)]
-fn unix_now_ms() -> i64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or(Duration::ZERO)
-        .as_millis() as i64
-}
-
 /// Liveness probe outcome. `Unknown` (transient probe failure) is distinct
 /// from `Dead` so callers never mistake a hiccup for an exit and, worse,
 /// kill or forget a live process based on it.
@@ -141,51 +100,6 @@ pub(crate) fn process_start_time_ms(pid: u32) -> Option<i64> {
     }
 }
 
-#[cfg(unix)]
-pub(crate) fn probe_process_start_time(pid: u32) -> ProcessProbe {
-    let output = Command::new("ps")
-        .arg("-p")
-        .arg(pid.to_string())
-        .arg("-o")
-        .arg("etime=")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output();
-    let Ok(output) = output else {
-        return ProcessProbe::Unknown;
-    };
-    // ps exits non-zero (with empty output) when the pid does not exist.
-    if !output.status.success() {
-        return ProcessProbe::Dead;
-    }
-    let etime = String::from_utf8_lossy(&output.stdout);
-    let etime = etime.trim();
-    if etime.is_empty() {
-        return ProcessProbe::Dead;
-    }
-    match parse_ps_etime_ms(etime) {
-        Some(elapsed_ms) => ProcessProbe::Alive {
-            started_at_ms: unix_now_ms() - elapsed_ms,
-        },
-        None => ProcessProbe::Unknown,
-    }
-}
-
-/// Parses `ps -o etime` output shaped `[[dd-]hh:]mm:ss` into milliseconds.
-#[cfg(unix)]
-fn parse_ps_etime_ms(raw: &str) -> Option<i64> {
-    let (days, clock) = match raw.split_once('-') {
-        Some((days, clock)) => (days.trim().parse::<i64>().ok()?, clock),
-        None => (0, raw),
-    };
-    let mut seconds = 0i64;
-    for part in clock.split(':') {
-        seconds = seconds * 60 + part.trim().parse::<i64>().ok()?;
-    }
-    Some((days * 24 * 60 * 60 + seconds) * 1000)
-}
-
-#[cfg(windows)]
 pub(crate) fn probe_process_start_time(pid: u32) -> ProcessProbe {
     match probe_process_identity(pid) {
         IdentityProbe::Alive(ProcessIdentity::Windows {
@@ -204,18 +118,13 @@ pub(crate) fn probe_process_start_time(pid: u32) -> ProcessProbe {
     }
 }
 
-#[cfg(not(any(unix, windows)))]
-pub(crate) fn probe_process_start_time(_pid: u32) -> ProcessProbe {
-    ProcessProbe::Unknown
-}
-
 /// 启动时间比对的容差：超出即认为这个 pid 已被别的进程复用，不能再对它发信号。
 ///
 /// unix 侧 `ps -o etime=` 只有秒级精度，换算出来的启动时间必然有抖动，所以这里必须
 /// 留出宽容度；windows 侧 `GetProcessTimes` 直接给出创建时间，精确到 100ns，同样的
 /// 宽容度只是稍宽一点，不会漏判 pid 复用。**这个常量必须在所有平台都可见**——它被
 /// 非 `cfg` 门控的 `terminate_process_tree_by_pid_if_same` 使用，只在 unix 下定义会让
-/// windows 构建直接报 E0425（CI 的 Rust 检查只跑 Linux，发现不了）。
+/// Windows 构建会直接报 E0425。
 const PID_START_TIME_TOLERANCE_MS: i64 = 2_000;
 
 /// 按 pid 终止进程树，但先确认这个 pid 仍是当初启动的那个进程。
@@ -273,95 +182,5 @@ pub(crate) fn spawn_child_reaper(mut child: Child) {
         });
     if let Err(error) = spawned {
         eprintln!("spawn child reaper failed (child may stay defunct): {error}");
-    }
-}
-
-#[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-
-    /// `ps -o stat=` 的首字符（`Z` 即僵尸）；进程已消失时返回 None。
-    #[cfg(test)]
-    fn process_state_flag(pid: u32) -> Option<String> {
-        let output = Command::new("ps")
-            .arg("-p")
-            .arg(pid.to_string())
-            .arg("-o")
-            .arg("stat=")
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .ok()?;
-        let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if text.is_empty() {
-            None
-        } else {
-            Some(text)
-        }
-    }
-
-    #[test]
-    fn parse_ps_etime_handles_all_shapes() {
-        assert_eq!(parse_ps_etime_ms("05"), Some(5_000));
-        assert_eq!(parse_ps_etime_ms("01:05"), Some(65_000));
-        assert_eq!(parse_ps_etime_ms("02:01:05"), Some(7_265_000));
-        assert_eq!(
-            parse_ps_etime_ms("3-02:01:05"),
-            Some(3 * 24 * 60 * 60 * 1000 + 7_265_000)
-        );
-        assert_eq!(parse_ps_etime_ms(""), None);
-        assert_eq!(parse_ps_etime_ms("abc"), None);
-    }
-
-    #[test]
-    fn process_start_time_probes_liveness() {
-        let mut child = Command::new("sleep")
-            .arg("30")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("sleep should spawn");
-        let pid = child.id();
-        let started = process_start_time_ms(pid).expect("live process should report start time");
-        let drift = (unix_now_ms() - started).abs();
-        assert!(drift < 60_000, "start time drifted {drift}ms");
-        let _ = child.kill();
-        let _ = child.wait();
-        // Reaped child must eventually read as gone.
-        let mut gone = false;
-        for _ in 0..50 {
-            if process_start_time_ms(pid).is_none() {
-                gone = true;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert!(gone, "killed process still probes alive");
-    }
-
-    #[test]
-    fn detached_child_is_reaped_instead_of_left_defunct() {
-        // 回归锁：`spawn()` 之后丢掉 Child 的写法会让子进程退出后一直挂在父进程下
-        // 当 `<defunct>`（系统启动器每次调用漏一个）；收尸线程必须把它从进程表里清掉。
-        // 旧实现下这个循环会一直读到 "Z"，最终 panic。
-        let mut command = Command::new("true");
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let pid = spawn_and_reap(&mut command).expect("true should spawn");
-
-        let mut zombies = Vec::new();
-        for _ in 0..150 {
-            match process_state_flag(pid) {
-                // 已收尸：进程表里不再有这一项。
-                None => return,
-                Some(state) if !state.starts_with('Z') => return,
-                Some(state) => zombies.push(state),
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        panic!("detached child stayed defunct for 3s: {zombies:?}");
     }
 }

@@ -17,6 +17,9 @@ concurrency:
   group: openagent-release-${{ inputs.tag }}
   cancel-in-progress: false
 
+defaults:
+  run:
+    shell: pwsh
 jobs:
   windows:
     runs-on: windows-latest

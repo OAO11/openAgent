@@ -209,7 +209,7 @@ test("a stop intent aborts a controller and handler registered later", () => {
   hookHarness.cleanup();
 });
 
-test("a direct queue stop pauses processing until composer Stop resumes it", async () => {
+test("composer Stop leaves queued work paused until explicitly resumed", async () => {
   const hookHarness = createHookHarness();
   const sendGate = deferred();
   const sendCalls = [];
@@ -398,7 +398,10 @@ test("a direct queue stop pauses processing until composer Stop resumes it", asy
   queue.stopSending();
   await flushPromises();
 
-  assert.equal(sendCalls.length, 2, "composer Stop must continue with the queued turn");
+  assert.equal(sendCalls.length, 1, "composer Stop must not send queued work");
+  queue.runQueuedTurnNow(queue.queuedChatTurnsRef.current[0].id);
+  await flushPromises();
+  assert.equal(sendCalls.length, 2, "explicitly running the queued turn resumes it");
   assert.equal(sendCalls[1].commandSafetyModeOverride, "sandboxOffline");
   assert.equal(queue.queuedChatTurnsRef.current.length, 0);
 

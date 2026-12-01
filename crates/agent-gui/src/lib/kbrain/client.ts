@@ -694,6 +694,7 @@ export function createKBrainClient(inputOptions: KBrainClientOptions = {}) {
   async function compactSession(
     conversationId: string,
     input: { client_request_id?: string; expected_revision: string },
+    signal?: AbortSignal,
   ): Promise<KBrainCompactAccepted> {
     if (!input.expected_revision?.trim()) {
       throw new Error("expected_revision is required for compaction");
@@ -703,13 +704,15 @@ export function createKBrainClient(inputOptions: KBrainClientOptions = {}) {
       `/v1/sessions/${encodeURIComponent(conversationId)}/compact`,
       {
         method: "POST",
+        signal,
         body: JSON.stringify({
           conversation_id: conversationId,
           client_request_id: clientRequestId,
           ...(input.expected_revision ? { expected_revision: input.expected_revision } : {}),
         }),
       },
-    );
+      true,
+    ).catch(async (error) => ({ ...await recoverRunAcceptance(error, conversationId, clientRequestId, signal), status: "accepted" as const }));
     if (
       result.version !== KBRAIN_PROTOCOL_VERSION ||
       result.conversation_id !== conversationId ||
@@ -810,7 +813,7 @@ export function createKBrainClient(inputOptions: KBrainClientOptions = {}) {
         // Never drop the field and run the commands unconfined.
         throw new Error(
           runSandboxLacksPathProtection(health.capabilities.run_sandbox)
-            ? "K-brain cannot sandbox commands on this machine: its sandbox cannot keep protected paths (.liveagent, .git/hooks) read-only; install bubblewrap or allow unprivileged user namespaces, or choose another execution mode."
+            ? "K-brain cannot sandbox commands on this machine: its sandbox cannot keep protected paths (.liveagent, .git/hooks) read-only. Check the Windows sandbox configuration."
             : sandbox.network
               ? "K-brain cannot sandbox commands on this machine; choose another execution mode or update the backend."
               : "K-brain cannot run an offline sandbox on this machine; choose another execution mode or update the backend.",
@@ -850,13 +853,14 @@ export function createKBrainClient(inputOptions: KBrainClientOptions = {}) {
     }
     // Stop still needs the receipt to cancel already-accepted work. Never
     // replay the POST and never bind this bounded lookup to the user signal.
-    const accepted = await lookupRun(
-      conversationId,
-      clientRequestId,
-      AbortSignal.timeout(5_000),
-    ).catch(() => null);
-    if (!accepted) throw signal?.aborted ? signal.reason : error;
-    return validateRunAcceptance(conversationId, accepted);
+    const deadline = AbortSignal.timeout(5_000);
+    for (const delay of [0, 100, 250, 500, 1_000, 2_000]) {
+      if (deadline.aborted) break;
+      if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+      const accepted = await lookupRun(conversationId, clientRequestId, deadline).catch(() => null);
+      if (accepted) return validateRunAcceptance(conversationId, accepted);
+    }
+    throw signal?.aborted ? signal.reason : error;
   }
 
   function validateRunAcceptance(conversationId: string, accepted: KBrainRunAccepted) {
@@ -985,10 +989,11 @@ export function createKBrainClient(inputOptions: KBrainClientOptions = {}) {
     );
   }
 
-  async function closeSession(conversationId: string): Promise<void> {
+  async function closeSession(conversationId: string, signal?: AbortSignal): Promise<void> {
     await request<unknown>(`/v1/sessions/${encodeURIComponent(conversationId)}/close`, {
       method: "POST",
       body: JSON.stringify({ conversation_id: conversationId }),
+      signal,
     });
   }
 
@@ -1211,6 +1216,7 @@ export function createKBrainClient(inputOptions: KBrainClientOptions = {}) {
       void reader.cancel().catch(() => undefined);
     };
     signal?.addEventListener("abort", abortReader, { once: true });
+    if (signal?.aborted) abortReader();
     const consume = (record: string) => {
       let data = "";
       for (const line of record.split(/\r?\n/)) {

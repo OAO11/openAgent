@@ -93,7 +93,7 @@ registerTranslations({
     "mcpHub.authOauth": "OAuth 2.1",
     "mcpHub.authNoneHint": "仅使用上方请求头（如有）",
     "mcpHub.authOauthHint":
-      "保存后在卡片上点击「连接」完成浏览器授权；凭据存于系统钥匙串（无钥匙串环境降级为 0600 私有文件），不参与同步、不离开本机",
+      "保存后在卡片上点击「连接」完成浏览器授权；凭据仅保存在本机，不参与同步",
     "mcpHub.authScope": "授权范围（可选）",
     "mcpHub.authScopePlaceholder": "留空则使用服务器声明的 scope",
     "mcpHub.authClientId": "客户端 ID（可选）",
@@ -242,7 +242,7 @@ registerTranslations({
     "mcpHub.authOauth": "OAuth 2.1",
     "mcpHub.authNoneHint": "Only the headers above (if any) are sent",
     "mcpHub.authOauthHint":
-      "After saving, click Connect on the server card to authorize in your browser; credentials are kept in the system keychain (or a private 0600 file where no keychain is available) and never sync or leave this device",
+      "After saving, click Connect on the server card to authorize in your browser; credentials are stored on this device and are not synced",
     "mcpHub.authScope": "Scope (optional)",
     "mcpHub.authScopePlaceholder": "Leave empty to use server-declared scopes",
     "mcpHub.authClientId": "Client ID (optional)",

@@ -31,15 +31,8 @@ export function logicalDropPoint(position: DropPosition, scaleFactor: number): D
   };
 }
 
-/**
- * Wry's drag position is platform-native despite Tauri exposing the common
- * payload as PhysicalPosition. Windows reports physical client pixels, while
- * macOS (AppKit NSPoint) and Linux (GTK widget coordinates) already report
- * logical points. Only Windows therefore needs DPI conversion before DOM hit
- * testing.
- */
-export function nativeDropPositionScaleFactor(userAgent: string, deviceScaleFactor: number) {
-  if (!/\bWindows\b/i.test(userAgent)) return 1;
+/** Windows reports native drag positions in physical client pixels. */
+export function nativeDropPositionScaleFactor(deviceScaleFactor: number) {
   return Number.isFinite(deviceScaleFactor) && deviceScaleFactor > 0 ? deviceScaleFactor : 1;
 }
 
@@ -93,7 +86,7 @@ function intersectingDropZone(
 
 /**
  * Normalize a native drag position before DOM hit testing. The caller supplies
- * the platform-specific position scale returned by
+ * the device scale returned by
  * nativeDropPositionScaleFactor.
  */
 export function resolveNativeFileDropTarget(

@@ -11,14 +11,12 @@ test("native drop positions convert from physical to logical pixels", () => {
   assert.deepEqual(routing.logicalDropPoint({ x: 90, y: 60 }, 0), { x: 90, y: 60 });
 });
 
-test("native drop scaling follows Wry platform coordinate semantics", () => {
-  assert.equal(routing.nativeDropPositionScaleFactor("Macintosh; Intel Mac OS X", 2), 1);
-  assert.equal(routing.nativeDropPositionScaleFactor("X11; Linux x86_64", 1.5), 1);
-  assert.equal(routing.nativeDropPositionScaleFactor("Windows NT 10.0; Win64; x64", 2), 2);
-  assert.equal(routing.nativeDropPositionScaleFactor("Windows NT 10.0", 0), 1);
+test("native drop scaling accepts fractional DPI and defaults invalid values to 1", () => {
+  assert.equal(routing.nativeDropPositionScaleFactor(1.5), 1.5);
+  assert.equal(routing.nativeDropPositionScaleFactor(0), 1);
 });
 
-test("macOS Retina coordinates hit the workspace without a second scale conversion", () => {
+test("Windows high DPI coordinates hit the workspace after one scale conversion", () => {
   const fakeDocument = {
     querySelectorAll(selector) {
       if (selector === routing.FILE_UPLOAD_DROP_ZONE_SELECTOR) return [];
@@ -31,11 +29,11 @@ test("macOS Retina coordinates hit the workspace without a second scale conversi
       ];
     },
   };
-  const scaleFactor = routing.nativeDropPositionScaleFactor("Macintosh; Intel Mac OS X", 2);
+  const scaleFactor = routing.nativeDropPositionScaleFactor(2);
 
   assert.equal(
     routing.resolveNativeFileDropTarget(
-      { x: 120, y: 240 },
+      { x: 240, y: 480 },
       { scaleFactor, document: fakeDocument },
     ),
     "workspace",

@@ -3,16 +3,6 @@ use tokio::process::Command;
 
 #[tauri::command]
 pub async fn system_list_font_families() -> Result<Vec<String>, String> {
-    #[cfg(target_os = "macos")]
-    let mut command = {
-        let mut command = Command::new("/usr/bin/osascript");
-        command.args([
-            "-l", "JavaScript", "-e",
-            "ObjC.import('CoreText'); ObjC.deepUnwrap(ObjC.castRefToObject($.CTFontManagerCopyAvailableFontFamilyNames())).join('\\n')",
-        ]);
-        command
-    };
-    #[cfg(target_os = "windows")]
     let mut command = {
         let mut command = Command::new("powershell.exe");
         command.creation_flags(0x08000000);
@@ -20,12 +10,6 @@ pub async fn system_list_font_families() -> Result<Vec<String>, String> {
             "-NoProfile", "-NonInteractive", "-Command",
             "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Add-Type -AssemblyName PresentationCore; [Windows.Media.Fonts]::SystemFontFamilies | ForEach-Object { $_.Source }",
         ]);
-        command
-    };
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let mut command = {
-        let mut command = Command::new("fc-list");
-        command.args(["-f", "%{family[0]}\n"]);
         command
     };
 

@@ -93,11 +93,6 @@ fn write_demo_pack(root: &Path) -> std::path::PathBuf {
     pack
 }
 
-#[cfg(unix)]
-fn symlink_dir(target: &Path, link: &Path) {
-    std::os::unix::fs::symlink(target, link).expect("create symlink");
-}
-
 fn names(skills: &[SystemSkillSummary]) -> Vec<String> {
     skills.iter().map(|skill| skill.name.clone()).collect()
 }
@@ -197,41 +192,6 @@ fn dir_without_any_skill_md_stays_a_readme_fallback_skill() {
 
     assert_eq!(names(&skills), vec!["readme-only"]);
     assert_eq!(skills[0].pack, "");
-}
-
-#[cfg(unix)]
-#[test]
-fn pack_walk_skips_symlinks_that_escape_the_root() {
-    let tmp = TempDir::new("liveagent-pack-symlink").expect("temp dir");
-    let root = tmp.path().join("skills");
-    let outside = tmp.path().join("outside");
-    write_skill_md(&outside.join("escaped"), "escaped", "Outside the root");
-    let pack = root.join("z-linky");
-    write_skill_md(&pack.join("skills/inside"), "inside", "Inside");
-    symlink_dir(&outside, &pack.join("skills/escape-link"));
-    // A link inside the root is followed, and a link back up does not loop.
-    write_skill_md(&root.join("shared/one"), "shared-one", "Shared inside root");
-    symlink_dir(&root.join("shared"), &pack.join("skills/shared-link"));
-    symlink_dir(&pack, &pack.join("skills/loop"));
-    // A SKILL.md symlinked from outside the root is ignored.
-    write_file(
-        &outside.join("leaked.md"),
-        "---\nname: leaked\ndescription: Outside file\n---\n",
-    );
-    fs::create_dir_all(pack.join("skills/leak")).expect("leak dir");
-    std::os::unix::fs::symlink(outside.join("leaked.md"), pack.join("skills/leak/SKILL.md"))
-        .expect("file symlink");
-
-    let (skills, _) = list_installed_skills(&root).expect("list");
-    let listed = names(&skills);
-
-    assert!(listed.contains(&"inside".to_string()));
-    assert!(!listed.contains(&"escaped".to_string()));
-    assert!(!listed.contains(&"leaked".to_string()));
-    // `shared` is a pack of its own; through the link it is a shadowed copy.
-    let via_link = find(&skills, "z-linky/skills/shared-link/one");
-    assert!(via_link.shadowed);
-    assert!(!find(&skills, "shared/one").shadowed);
 }
 
 #[test]

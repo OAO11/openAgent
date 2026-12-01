@@ -2,7 +2,7 @@
 
 ![openAgent](resources/branding/openagent-logo.png)
 
-基于 LiveAgent 桌面端和 K-brain 本地后端的 Windows Agent 工作台，使用 Tauri、React 和 Rust。后端直接使用 K-brain，产品面向本机工作区。
+openAgent 仅支持 Windows x64。桌面界面使用 Tauri、React 和 Rust，后端在本机工作区运行 K-brain。
 
 源码仓库：[OAO11/openAgent](https://github.com/OAO11/openAgent)。
 
@@ -43,7 +43,7 @@ node scripts/generate-builtin-skills.mjs --check
 
 ## 构建临时目录
 
-Linux、Windows 的根目录 `pnpm build`、`preview:build`、`build:gui`、`build:e2e:desktop` 和 K-brain 源码构建会将 `TEMP`、`TMP`、`TMPDIR`、`GOTMPDIR` 指向仓库根目录 `tmp/` 或其专用子目录，不依赖启动时的工作目录。Windows 本地发布和 CI 也使用这个目录；本地发布脚本退出时恢复调用者的环境。不要将 `tmp/` 链接到系统临时目录或安装目录。
+在 Windows 上，从仓库根目录运行 `pnpm build`、`preview:build`、`build:gui`、`build:e2e:desktop` 和 K-brain 源码构建会将 `TEMP`、`TMP`、`TMPDIR`、`GOTMPDIR` 指向仓库根目录 `tmp/` 或其专用子目录，不依赖启动时的工作目录。Windows 本地发布和 CI 也使用这个目录；本地发布脚本退出时恢复调用者的环境。不要将 `tmp/` 链接到系统临时目录或安装目录。
 
 Windows 本地发布时，可以在启动工具前把 `OPENAGENT_BUILD_WORKSPACE` 设置为当前工作目录的绝对路径（仓库本身或直接上级）。Windows 打包脚本和 Node 构建入口将共用该目录下的 `tmp/`。此设置不控制命令宿主自身的日志或已运行的浏览器进程。
 
@@ -66,6 +66,8 @@ Windows 本地发布时，可以在启动工具前把 `OPENAGENT_BUILD_WORKSPACE
 本地 Markdown 图片仅在接近可见区域时加载，共享最多 2 个读取任务、单图 25 MiB 和 64 MiB Blob/URL 保留预算；离屏和关闭时释放资源。此预算不包含浏览器解码像素或整个进程内存。远程图片代理在读取过程中执行 25 MiB 限额，并限制并发下载。
 
 ## 回复完整性
+
+工作台的停止按钮取消当前任务，不自动发送队列中的下一条；需要继续时可手动执行队列项。停止单个子代理不会停止父会话。普通对话不会自动请求模型压缩历史；如遇上下文超限，请运行 `/compact`。手动压缩最多运行两分钟，失败或取消时保留原历史，可继续使用同一会话。
 
 openAgent 新建子代理时必须提供已启用的 role ID；旧对话记录仍可读取。
 

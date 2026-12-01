@@ -169,39 +169,12 @@ fn blobs_dir(dir: &Path) -> PathBuf {
     dir.join("blobs")
 }
 
-/// Unix 下把检查点目录/文件收紧为仅属主可读写;Windows 无 POSIX 位,跳过。
-#[cfg(unix)]
-fn tighten_permissions(path: &Path, is_dir: bool) {
-    use std::os::unix::fs::PermissionsExt;
-    let mode = if is_dir { 0o700 } else { 0o600 };
-    let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
-}
-
-#[cfg(not(unix))]
 fn tighten_permissions(_path: &Path, _is_dir: bool) {}
 
-/// 捕获前像时记下 Unix 权限位;Windows 没有 POSIX 位,恒为 None。
-#[cfg(unix)]
-fn file_mode(path: &Path) -> Option<u32> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::metadata(path).ok().map(|md| md.permissions().mode())
-}
-
-#[cfg(not(unix))]
 fn file_mode(_path: &Path) -> Option<u32> {
     None
 }
 
-/// 回退写回内容后还原权限位。老记录没有这个字段就保持现状。
-#[cfg(unix)]
-fn restore_file_mode(path: &Path, mode: Option<u32>) {
-    use std::os::unix::fs::PermissionsExt;
-    if let Some(mode) = mode {
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
-    }
-}
-
-#[cfg(not(unix))]
 fn restore_file_mode(_path: &Path, _mode: Option<u32>) {}
 
 fn ensure_conversation_dirs(dir: &Path) -> Result<(), String> {
@@ -866,17 +839,6 @@ fn resolve_rewind_target(
     Ok(current)
 }
 
-/// Unix 下拒绝恢复/删除多硬链接文件:写它会波及工作区外的别名路径。
-#[cfg(unix)]
-fn reject_multi_hardlink(md: &fs::Metadata) -> Result<(), String> {
-    use std::os::unix::fs::MetadataExt;
-    if md.nlink() > 1 {
-        return Err("refusing to modify a multi-hardlink file".to_string());
-    }
-    Ok(())
-}
-
-#[cfg(not(unix))]
 fn reject_multi_hardlink(_md: &fs::Metadata) -> Result<(), String> {
     Ok(())
 }
@@ -1739,81 +1701,6 @@ mod tests {
         assert_eq!(fs::read_to_string(&file).unwrap(), "v1");
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn symlink_swap_after_capture_is_rejected() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = fs::canonicalize(tmp.path()).unwrap();
-        let ckpt = root.join("ckpt");
-        let file = root.join("a.txt");
-        let r = rel(&file, &root);
-        fs::write(&file, "v1").unwrap();
-        let outside = root.join("outside-secret");
-        fs::write(&outside, "secret").unwrap();
-
-        let seq = capture_at(&ckpt, "turn-1", &root, &r, PreImage::File(None)).unwrap();
-        // 捕获后把目标换成符号链接:回退必须拒绝,不得跟随链接写入。
-        fs::remove_file(&file).unwrap();
-        std::os::unix::fs::symlink(&outside, &file).unwrap();
-
-        let result = rewind_at(&ckpt, seq, &roots(&root), None);
-        assert_eq!(result.restored_files, 0);
-        assert_eq!(result.failed.len(), 1);
-        assert_eq!(fs::read_to_string(&outside).unwrap(), "secret");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn symlinked_parent_after_capture_is_rejected() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = fs::canonicalize(tmp.path()).unwrap();
-        let ckpt = root.join("ckpt");
-        let sub = root.join("sub");
-        fs::create_dir_all(&sub).unwrap();
-        let file = sub.join("a.txt");
-        fs::write(&file, "v1").unwrap();
-
-        let seq = capture_at(
-            &ckpt,
-            "turn-1",
-            &root,
-            &rel(&file, &root),
-            PreImage::File(None),
-        )
-        .unwrap();
-        // 捕获后把父目录整个换成指向别处的符号链接。
-        let elsewhere = root.join("elsewhere");
-        fs::create_dir_all(&elsewhere).unwrap();
-        fs::remove_dir_all(&sub).unwrap();
-        std::os::unix::fs::symlink(&elsewhere, &sub).unwrap();
-
-        let result = rewind_at(&ckpt, seq, &roots(&root), None);
-        assert_eq!(result.restored_files, 0);
-        assert_eq!(result.failed.len(), 1);
-        assert!(!elsewhere.join("a.txt").exists());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn multi_hardlink_target_is_rejected() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = fs::canonicalize(tmp.path()).unwrap();
-        let ckpt = root.join("ckpt");
-        let file = root.join("a.txt");
-        let r = rel(&file, &root);
-        fs::write(&file, "v1").unwrap();
-
-        let seq = capture_at(&ckpt, "turn-1", &root, &r, PreImage::File(None)).unwrap();
-        fs::write(&file, "v2").unwrap();
-        // 捕获后给目标加硬链接:恢复会波及别名路径,必须拒绝。
-        fs::hard_link(&file, root.join("alias.txt")).unwrap();
-
-        let result = rewind_at(&ckpt, seq, &roots(&root), None);
-        assert_eq!(result.restored_files, 0);
-        assert_eq!(result.failed.len(), 1);
-        assert_eq!(fs::read_to_string(&file).unwrap(), "v2");
-    }
-
     #[test]
     fn missing_blob_reports_failure_without_touching_file() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2318,77 +2205,6 @@ mod tests {
         assert!(entry.current_hash.is_none());
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn symlinked_root_after_rename_is_rejected() {
-        let tmp = tempfile::tempdir().unwrap();
-        let base = fs::canonicalize(tmp.path()).unwrap();
-        let root = base.join("workspace");
-        fs::create_dir_all(&root).unwrap();
-        let ckpt = base.join("ckpt");
-        let file = root.join("a.txt");
-        let r = rel(&file, &root);
-        fs::write(&file, "v1").unwrap();
-
-        let seq = capture_at(&ckpt, "turn-1", &root, &r, PreImage::File(None)).unwrap();
-        fs::write(&file, "v2").unwrap();
-
-        // 把工作区整体改名,再在原路径挂一个指向区外目录的符号链接:
-        // 直接 canonicalize 会跟随链接把回退写到工作区外。
-        let outside = base.join("outside");
-        fs::create_dir_all(&outside).unwrap();
-        fs::write(outside.join("a.txt"), "outside-secret").unwrap();
-        fs::rename(&root, base.join("workspace-moved")).unwrap();
-        std::os::unix::fs::symlink(&outside, &root).unwrap();
-
-        // 前端把("当前的")工作区根原样传回来也不行:根自身是符号链接就拒绝。
-        let result = rewind_at(&ckpt, seq, &roots(&root), None);
-        assert_eq!(result.restored_files, 0);
-        assert_eq!(result.failed.len(), 1);
-        assert!(result.failed[0].contains("symlinked checkpoint root"));
-        assert_eq!(
-            fs::read_to_string(outside.join("a.txt")).unwrap(),
-            "outside-secret"
-        );
-
-        // canonical_authorized_roots 也不采信符号链接根:它不会出现在集合里。
-        let authorized = canonical_authorized_roots(&[root.to_string_lossy().to_string()]);
-        assert!(!authorized.contains(&root));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn worktree_pre_image_classification_reports_skips() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = fs::canonicalize(tmp.path()).unwrap();
-        let file = root.join("a.txt");
-        fs::write(&file, "v1").unwrap();
-        let dir_path = root.join("sub");
-        fs::create_dir_all(&dir_path).unwrap();
-        let link = root.join("link");
-        std::os::unix::fs::symlink(&file, &link).unwrap();
-
-        assert!(matches!(
-            classify_worktree_pre_image(&file),
-            Ok(PreImage::File(None))
-        ));
-        assert!(matches!(
-            classify_worktree_pre_image(&dir_path),
-            Ok(PreImage::Dir)
-        ));
-        assert!(matches!(
-            classify_worktree_pre_image(&root.join("nope.txt")),
-            Ok(PreImage::Missing)
-        ));
-        // 符号链接不静默跳过:返回原因,由调用方写成 error 记录。
-        // 用 let-else 而非 unwrap_err():后者要求 PreImage: Debug,而 PreImage::File
-        // 里就是文件内容,不该为了一句测试断言让它可以被打印进 panic 信息。
-        let Err(err) = classify_worktree_pre_image(&link) else {
-            panic!("符号链接不能被当成可捕获的前像");
-        };
-        assert!(err.contains("symlink"));
-    }
-
     #[test]
     fn capture_error_marks_rewind_partial_and_keeps_timeline() {
         let tmp = tempfile::tempdir().unwrap();
@@ -2445,60 +2261,5 @@ mod tests {
         assert_eq!(fs::read_to_string(&file).unwrap(), "v1");
         // 无缺口的完整回退才允许剪枝,菜单不再残留已撤销的轮次。
         assert!(live_records(read_index(&ckpt)).is_empty());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn chmod_between_preview_and_rewind_is_a_conflict() {
-        use std::os::unix::fs::PermissionsExt;
-        let tmp = tempfile::tempdir().unwrap();
-        let root = fs::canonicalize(tmp.path()).unwrap();
-        let ckpt = root.join("ckpt");
-        let file = root.join("a.txt");
-        let r = rel(&file, &root);
-        fs::write(&file, "v1").unwrap();
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
-
-        let seq = capture_at(&ckpt, "turn-1", &root, &r, PreImage::File(None)).unwrap();
-        fs::write(&file, "v2").unwrap();
-
-        // 预览(带走状态指纹)之后、确认之前用户 chmod:必须判冲突跳过,
-        // 内容与权限都保持原样,不得静默把权限改回捕获时的值。
-        let expected = expected_from_diff(&ckpt, seq, &root);
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
-
-        let result = rewind_at(&ckpt, seq, &roots(&root), Some(&expected));
-        assert_eq!(result.restored_files, 0);
-        assert_eq!(result.conflicts.len(), 1);
-        assert_eq!(fs::read_to_string(&file).unwrap(), "v2");
-        assert_eq!(file_mode(&file).unwrap() & 0o777, 0o755);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn mode_only_drift_previews_as_restore_and_is_restored() {
-        use std::os::unix::fs::PermissionsExt;
-        let tmp = tempfile::tempdir().unwrap();
-        let root = fs::canonicalize(tmp.path()).unwrap();
-        let ckpt = root.join("ckpt");
-        let file = root.join("run.sh");
-        let r = rel(&file, &root);
-        fs::write(&file, "#!/bin/sh\n").unwrap();
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
-
-        let seq = capture_at(&ckpt, "turn-1", &root, &r, PreImage::File(None)).unwrap();
-        // 内容没变但权限位漂移:预览必须按 restore 披露,不能伪装成 clean
-        // 再顺手改权限。
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
-
-        let (records, _) = earliest_records_since(&ckpt, seq);
-        let entry = classify_entry(&ckpt, &records[0], &roots(&root));
-        assert_eq!(entry.action, "restore");
-
-        let expected = expected_from_diff(&ckpt, seq, &root);
-        let result = rewind_at(&ckpt, seq, &roots(&root), Some(&expected));
-        assert_eq!(result.restored_files, 1);
-        assert_eq!(file_mode(&file).unwrap() & 0o777, 0o755);
-        assert_eq!(fs::read_to_string(&file).unwrap(), "#!/bin/sh\n");
     }
 }

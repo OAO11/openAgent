@@ -1,7 +1,7 @@
 //! 启动时把主窗口放到所在显示器的工作区中央。
 //!
 //! 窗口状态插件只保存尺寸和最大化（位置会和未托管的多显示器布局打架），
-//! 首次显示时位置交给系统：Windows 层叠、macOS 靠左上，恢复的大尺寸还可能
+//! 首次显示时位置交给系统：Windows 会层叠窗口，恢复的大尺寸还可能
 //! 落到屏幕外。这里只在本进程首次显示、且未最大化时调整一次；之后托盘、
 //! 快捷键唤起都不移动窗口。
 
@@ -246,22 +246,6 @@ mod tests {
             (
                 "tauri.windows.release.conf.json",
                 include_str!("../../../tauri.windows.release.conf.json"),
-            ),
-            (
-                "tauri.macos.conf.json",
-                include_str!("../../../tauri.macos.conf.json"),
-            ),
-            (
-                "tauri.macos.release.conf.json",
-                include_str!("../../../tauri.macos.release.conf.json"),
-            ),
-            (
-                "tauri.macos.preview.conf.json",
-                include_str!("../../../tauri.macos.preview.conf.json"),
-            ),
-            (
-                "tauri.linux.release.conf.json",
-                include_str!("../../../tauri.linux.release.conf.json"),
             ),
         ] {
             assert!(

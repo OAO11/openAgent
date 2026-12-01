@@ -17,9 +17,8 @@ export function backendStabilityCommands({ full = false, build = false, artifact
   ]];
   if (build) {
     if (!artifact) throw new Error("artifact directory is required for builds");
-    const suffix = process.platform === "win32" ? ".exe" : "";
-    commands.push(["build", "-p", "1", "-o", path.join(artifact, `k-brain${suffix}`), "./cmd/kn"]);
-    commands.push(["build", "-p", "1", "-o", path.join(artifact, `k-brain-computer${suffix}`), "./cmd/k-brain-computer"]);
+    commands.push(["build", "-p", "1", "-o", path.join(artifact, "k-brain.exe"), "./cmd/kn"]);
+    commands.push(["build", "-p", "1", "-o", path.join(artifact, "k-brain-computer.exe"), "./cmd/k-brain-computer"]);
   }
   return commands;
 }

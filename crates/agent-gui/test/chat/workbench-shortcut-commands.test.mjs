@@ -138,7 +138,6 @@ test("palette lists the new view commands with their chords", () => {
   const noop = () => {};
   const actions = buildCommandPaletteActions({
     t: (key) => key,
-    isMac: true,
     theme: { current: "system", onToggle: noop },
     terminal: { onToggle: noop },
     thinking: { onCycle: noop },
@@ -146,16 +145,16 @@ test("palette lists the new view commands with their chords", () => {
     closeContext: { onClose: noop },
   });
   const byId = new Map(actions.map((action) => [action.id, action]));
-  assert.equal(byId.get("toggle-terminal").shortcut, "⌘J");
-  assert.equal(byId.get("toggle-theme").shortcut, "⇧⌘L");
-  assert.equal(byId.get("cycle-thinking-level").shortcut, "⌥⌘T");
-  assert.equal(byId.get("zoom-in").shortcut, "⌘=");
-  assert.equal(byId.get("zoom-out").shortcut, "⌘-");
-  assert.equal(byId.get("zoom-reset").shortcut, "⌘0");
+  assert.equal(byId.get("toggle-terminal").shortcut, "Ctrl+J");
+  assert.equal(byId.get("toggle-theme").shortcut, "Ctrl+Shift+L");
+  assert.equal(byId.get("cycle-thinking-level").shortcut, "Ctrl+Alt+T");
+  assert.equal(byId.get("zoom-in").shortcut, "Ctrl+=");
+  assert.equal(byId.get("zoom-out").shortcut, "Ctrl+-");
+  assert.equal(byId.get("zoom-reset").shortcut, "Ctrl+0");
   assert.equal(byId.get("zoom-reset").label, "chat.commandPalette.zoomResetWithLevel".replace("{level}", "125%"));
-  assert.equal(byId.get("close-active-context").shortcut, "⌥⌘W");
+  assert.equal(byId.get("close-active-context").shortcut, "Ctrl+Alt+W");
 
-  const without = buildCommandPaletteActions({ t: (key) => key, isMac: true }).map((action) => action.id);
+  const without = buildCommandPaletteActions({ t: (key) => key }).map((action) => action.id);
   for (const id of ["toggle-terminal", "cycle-thinking-level", "zoom-in", "close-active-context"]) {
     assert.equal(without.includes(id), false, `${id} needs its host handler`);
   }

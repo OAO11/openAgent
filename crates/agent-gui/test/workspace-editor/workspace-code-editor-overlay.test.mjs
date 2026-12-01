@@ -151,7 +151,7 @@ async function setup(t) {
   const previousMonacoEnvironment = Object.getOwnPropertyDescriptor(globalThis, "MonacoEnvironment");
   const env = await createDomTestEnv({ mocks: {
     "@liveagent/adapters/workspacePreview": {
-      WorkspaceOverlayTitleBar: icon, workspaceOverlayStackClassName: "", readWorkspaceClipboardText: async () => "",
+      workspaceOverlayStackClassName: "", readWorkspaceClipboardText: async () => "",
     },
     "@liveagent/ui/components/IconSet": Object.fromEntries(
       "AlertTriangle ClipboardPaste Cloud Copy Eye FilePenLine Loader2 MessageSquareText Redo2 RefreshCw Replace Save Scissors Search TextSelect Undo2 WrapText X"
@@ -170,7 +170,6 @@ async function setup(t) {
     "@liveagent/ui/components/ui/kbd": { KbdShortcut: icon },
     "@liveagent/ui/components/workspace-editor/workspaceImagePreview": { isWorkspacePreviewPath: () => false },
     "@liveagent/ui/i18n/index": { useLocale: () => ({ t: translate }) },
-    "@liveagent/ui/lib/chat/commandPalette": { isMacLikePlatform: () => false },
     "@liveagent/ui/lib/chat/mentionReferences": { createCodeMentionReference: () => null },
     "@liveagent/ui/lib/monacoEditor": monaco.module,
     "@liveagent/ui/lib/shared/utils": { cn: (...parts) => parts.filter(Boolean).join(" ") },

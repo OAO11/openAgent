@@ -418,12 +418,18 @@ mod tests {
             load_gateway_settings_sync_snapshot(&conn).expect("load gateway settings snapshot");
         assert_eq!(snapshot["customProviders"][0]["apiKey"], Value::Null);
         assert_eq!(snapshot["customProviders"][0]["apiKeyConfigured"], true);
-        assert_eq!(snapshot["customProviders"][0]["usageQuery"]["apiKey"], Value::Null);
+        assert_eq!(
+            snapshot["customProviders"][0]["usageQuery"]["apiKey"],
+            Value::Null
+        );
         assert_eq!(
             snapshot["customProviders"][0]["usageQuery"]["apiKeyConfigured"],
             true
         );
-        assert_eq!(snapshot["customProviders"][0]["usageQuery"]["accessToken"], Value::Null);
+        assert_eq!(
+            snapshot["customProviders"][0]["usageQuery"]["accessToken"],
+            Value::Null
+        );
         assert_eq!(
             snapshot["customProviders"][0]["usageQuery"]["accessTokenConfigured"],
             true
@@ -486,8 +492,7 @@ mod tests {
             ""
         );
         assert_eq!(
-            load_stt_secret(&conn, "aliyun_dashscope", "apiKey")
-                .expect("reveal local STT secret"),
+            load_stt_secret(&conn, "aliyun_dashscope", "apiKey").expect("reveal local STT secret"),
             "desktop-only-secret"
         );
         assert!(load_stt_secret(&conn, "aliyun_dashscope", "websocketUrl").is_err());
@@ -1458,7 +1463,9 @@ mod tests {
             })
             .collect::<Map<String, Value>>();
         let normalized = normalize_workspace_resource_settings(Some(&Value::Object(entries)));
-        let normalized = normalized.as_object().expect("normalized workspace resources");
+        let normalized = normalized
+            .as_object()
+            .expect("normalized workspace resources");
         assert_eq!(normalized.len(), 150);
         assert_eq!(
             normalized["/tmp/project-149"]["skillNames"],
@@ -1503,7 +1510,9 @@ mod tests {
                 "updatedAt": old
             }
         })));
-        let normalized = normalized.as_object().expect("normalized workspace resources");
+        let normalized = normalized
+            .as_object()
+            .expect("normalized workspace resources");
         assert!(!normalized.contains_key("/tmp/old-tombstone"));
         assert_eq!(normalized["/tmp/custom"]["mode"], "custom");
         assert_eq!(normalized["/tmp/off"]["mode"], "off");
@@ -1557,7 +1566,9 @@ mod tests {
             }),
         );
         let normalized = normalize_workspace_resource_settings(Some(&Value::Object(entries)));
-        let normalized = normalized.as_object().expect("normalized workspace resources");
+        let normalized = normalized
+            .as_object()
+            .expect("normalized workspace resources");
         assert_eq!(normalized.len(), MAX_WORKSPACE_RESOURCE_SETTINGS);
         for index in 0..20 {
             assert!(normalized.contains_key(&format!("/tmp/custom-{index:02}")));
@@ -1583,7 +1594,9 @@ mod tests {
             );
         }
         let normalized = normalize_workspace_resource_settings(Some(&Value::Object(entries)));
-        let normalized = normalized.as_object().expect("normalized workspace resources");
+        let normalized = normalized
+            .as_object()
+            .expect("normalized workspace resources");
         assert_eq!(normalized.len(), MAX_WORKSPACE_RESOURCE_SETTINGS);
         assert!(normalized.contains_key("/tmp/A"));
         assert!(normalized.contains_key("/tmp/_"));
@@ -1594,7 +1607,12 @@ mod tests {
     #[test]
     fn openagent_save_system_keeps_workspace_empty() {
         let mut conn = open_memory_db();
-        save_system_with_default_workdir(&mut conn, json!({"executionMode":"tools", "workdir":""}), "/tmp/openagent/default-project").unwrap();
+        save_system_with_default_workdir(
+            &mut conn,
+            json!({"executionMode":"tools", "workdir":""}),
+            "/tmp/openagent/default-project",
+        )
+        .unwrap();
         let loaded = load_system(&conn).unwrap().unwrap();
         assert_eq!(loaded["workspaceProjects"], json!([]));
         assert_eq!(loaded["activeWorkspaceProjectId"], json!(""));
@@ -1607,13 +1625,22 @@ mod tests {
         let manual = json!({"id":"mine", "name":"My project", "path":"/tmp/mine", "kind":"manual", "createdAt":10, "updatedAt":20, "isPinned":true, "pinnedAt":30});
         let payload = json!({"executionMode":"tools", "workdir":"/tmp/openagent/default-project", "activeWorkspaceProjectId":"default-project",
             "workspaceProjects":[{"id":"default-project", "path":"/tmp/openagent/default-project", "kind":"managed"}, manual.clone()]});
-        save_system_with_default_workdir(&mut conn, payload, "/tmp/openagent/default-project").unwrap();
+        save_system_with_default_workdir(&mut conn, payload, "/tmp/openagent/default-project")
+            .unwrap();
         let loaded = load_system(&conn).unwrap().unwrap();
         assert_eq!(loaded["workspaceProjects"], json!([manual]));
         assert_eq!(loaded["activeWorkspaceProjectId"], json!("mine"));
         assert_eq!(loaded["workdir"], json!("/tmp/mine"));
-        assert_eq!(loaded["hiddenWorkspaceProjectPaths"], json!(["/tmp/openagent/default-project"]));
-        save_system_with_default_workdir(&mut conn, loaded.clone(), "/tmp/openagent/default-project").unwrap();
+        assert_eq!(
+            loaded["hiddenWorkspaceProjectPaths"],
+            json!(["/tmp/openagent/default-project"])
+        );
+        save_system_with_default_workdir(
+            &mut conn,
+            loaded.clone(),
+            "/tmp/openagent/default-project",
+        )
+        .unwrap();
         assert_eq!(load_system(&conn).unwrap().unwrap(), loaded);
     }
 
@@ -1638,7 +1665,12 @@ mod tests {
         );
         // 合法值原样保留(含空白裁剪)。
         for mode in [
-            "ask", "autoEdit", "always", "autoReview", "sandbox", "sandboxOffline",
+            "ask",
+            "autoEdit",
+            "always",
+            "autoReview",
+            "sandbox",
+            "sandboxOffline",
         ] {
             assert_eq!(
                 normalize_command_safety_mode_value(Some(&json!(format!(" {mode} ")))),
@@ -1799,7 +1831,6 @@ mod tests {
         );
     }
 
-    #[cfg(windows)]
     #[test]
     fn ccswitch_db_candidates_include_home_env_fallback_on_windows() {
         // 候选列表必须覆盖 ccswitch v3.10.3 在 `%HOME%\.cc-switch\` 的遗留库位置。
@@ -1956,9 +1987,18 @@ mod tests {
         assert_eq!(
             headers,
             vec![
-                ImportedProviderHeader { key: "X-Trace".into(), value: "one".into() },
-                ImportedProviderHeader { key: "X-Empty".into(), value: "".into() },
-                ImportedProviderHeader { key: "X-Second".into(), value: "two".into() },
+                ImportedProviderHeader {
+                    key: "X-Trace".into(),
+                    value: "one".into()
+                },
+                ImportedProviderHeader {
+                    key: "X-Empty".into(),
+                    value: "".into()
+                },
+                ImportedProviderHeader {
+                    key: "X-Second".into(),
+                    value: "two".into()
+                },
             ]
         );
     }
@@ -1987,8 +2027,14 @@ mod tests {
         assert_eq!(
             item.custom_headers,
             vec![
-                ImportedProviderHeader { key: "X-Config".into(), value: "config-value".into() },
-                ImportedProviderHeader { key: "X-Meta".into(), value: "meta-value".into() },
+                ImportedProviderHeader {
+                    key: "X-Config".into(),
+                    value: "config-value".into()
+                },
+                ImportedProviderHeader {
+                    key: "X-Meta".into(),
+                    value: "meta-value".into()
+                },
             ]
         );
     }
@@ -2011,16 +2057,16 @@ mod tests {
         assert_eq!(imported.len(), 1);
         assert_eq!(
             imported[0].custom_headers,
-            vec![ImportedProviderHeader { key: "X-Provider".into(), value: "provider-value".into() }]
+            vec![ImportedProviderHeader {
+                key: "X-Provider".into(),
+                value: "provider-value".into()
+            }]
         );
     }
 
     #[test]
     fn ccs_maps_grokbuild_app_type_to_xai() {
-        assert_eq!(
-            ccs_provider_type_from_app_type("grokbuild"),
-            Some("xai")
-        );
+        assert_eq!(ccs_provider_type_from_app_type("grokbuild"), Some("xai"));
         assert_eq!(ccs_provider_type_from_app_type("grok"), Some("xai"));
         assert_eq!(ccs_provider_type_from_app_type("xai"), Some("xai"));
         assert_eq!(ccs_provider_type_from_app_type("Grok-Build"), Some("xai"));
@@ -2164,10 +2210,7 @@ mod tests {
         assert_eq!(item.app_type, "claude-desktop");
         assert_eq!(item.base_url, "https://relay.example.test");
         assert_eq!(item.api_key, "sk-desktop");
-        assert_eq!(
-            item.models,
-            vec!["claude-opus-4-5", "claude-sonnet-4-5"]
-        );
+        assert_eq!(item.models, vec!["claude-opus-4-5", "claude-sonnet-4-5"]);
     }
 
     #[test]
@@ -2380,15 +2423,22 @@ mod tests {
             conn.execute(
                 "INSERT INTO providers VALUES (?1, ?2, ?3, ?4, ?5, 0, 1)",
                 rusqlite::params![
-                    ccs["id"].as_str(), ccs["appType"].as_str(), ccs["name"].as_str(),
-                    ccs["settingsConfig"].to_string(), ccs["meta"].to_string()
+                    ccs["id"].as_str(),
+                    ccs["appType"].as_str(),
+                    ccs["name"].as_str(),
+                    ccs["settingsConfig"].to_string(),
+                    ccs["meta"].to_string()
                 ],
             )
             .expect("insert CC Switch fixture");
         }
         let ccs_before = std::fs::read(&ccs_path).expect("read CC Switch database");
-        let imported = list_ccswitch_liveagent_providers_from_db(&ccs_path).expect("scan CC Switch");
-        assert_eq!(serde_json::to_value(imported).unwrap(), json!([ccs["expected"]]));
+        let imported =
+            list_ccswitch_liveagent_providers_from_db(&ccs_path).expect("scan CC Switch");
+        assert_eq!(
+            serde_json::to_value(imported).unwrap(),
+            json!([ccs["expected"]])
+        );
         assert_eq!(std::fs::read(&ccs_path).unwrap(), ccs_before);
 
         let cherry_path = dir.path().join("cherrystudio.sqlite");
@@ -2407,9 +2457,12 @@ mod tests {
             conn.execute(
                 "INSERT INTO user_provider VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, 0)",
                 rusqlite::params![
-                    cherry["id"].as_str(), cherry["name"].as_str(),
-                    cherry["endpointConfigs"].to_string(), cherry["defaultChatEndpoint"].as_str(),
-                    cherry["apiKeys"].to_string(), cherry["authConfig"].to_string(),
+                    cherry["id"].as_str(),
+                    cherry["name"].as_str(),
+                    cherry["endpointConfigs"].to_string(),
+                    cherry["defaultChatEndpoint"].as_str(),
+                    cherry["apiKeys"].to_string(),
+                    cherry["authConfig"].to_string(),
                     cherry["providerSettings"].to_string()
                 ],
             )
@@ -2418,9 +2471,12 @@ mod tests {
                 conn.execute(
                     "INSERT INTO user_model VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0)",
                     rusqlite::params![
-                        cherry["id"].as_str(), model["id"].as_str(),
-                        model["endpointTypes"].to_string(), model["capabilities"].to_string(),
-                        model["outputModalities"].to_string(), model["enabled"].as_bool(),
+                        cherry["id"].as_str(),
+                        model["id"].as_str(),
+                        model["endpointTypes"].to_string(),
+                        model["capabilities"].to_string(),
+                        model["outputModalities"].to_string(),
+                        model["enabled"].as_bool(),
                         model["hidden"].as_bool()
                     ],
                 )
@@ -2431,7 +2487,10 @@ mod tests {
         let imported = cherry_scan_candidates(&[dir.path().to_path_buf()], true)
             .expect("scan Cherry Studio data directory");
         assert_eq!(imported.status, "success");
-        assert_eq!(serde_json::to_value(imported.providers).unwrap(), json!([cherry["expected"]]));
+        assert_eq!(
+            serde_json::to_value(imported.providers).unwrap(),
+            json!([cherry["expected"]])
+        );
         assert_eq!(std::fs::read(&cherry_path).unwrap(), cherry_before);
     }
 
@@ -2535,7 +2594,6 @@ mod tests {
         assert!(err.contains("providers"), "应指出出错的域：{err}");
     }
 
-
     #[test]
     fn collect_backup_snapshot_keeps_only_portable_system_keys() {
         // system 域里 workdir / 工作区路径 / 系统代理是设备本地态：
@@ -2589,10 +2647,7 @@ mod tests {
             !serialized.contains("proxy-sentinel-password"),
             "代理密码不得进快照"
         );
-        assert!(
-            !serialized.contains("secret-project"),
-            "本机路径不得进快照"
-        );
+        assert!(!serialized.contains("secret-project"), "本机路径不得进快照");
     }
 
     #[test]
@@ -2635,7 +2690,11 @@ mod tests {
             .expect("system present");
         assert_eq!(system["executionMode"], json!("chat"), "可移植键应被覆盖");
         assert_eq!(system["commandSafetyMode"], json!("ask"));
-        assert_eq!(system["workdir"], json!("/local/workdir"), "workdir 保持本机原值");
+        assert_eq!(
+            system["workdir"],
+            json!("/local/workdir"),
+            "workdir 保持本机原值"
+        );
         assert_eq!(
             system["systemProxy"]["password"],
             json!("local-proxy-password"),
@@ -2643,7 +2702,6 @@ mod tests {
         );
         assert_eq!(system["systemProxy"]["enabled"], json!(true));
     }
-
 
     #[test]
     fn apply_backup_snapshot_to_db_overwrites_all_domains() {
@@ -2682,7 +2740,8 @@ mod tests {
         // 整域覆盖：导入侧原有的 stale provider / 模板必须消失。
         assert_eq!(
             load_providers(&conn).expect("load providers"),
-            Some(json!([{ "id": "stale", "name": "Stale" }])), "legacy migration source remains unchanged"
+            Some(json!([{ "id": "stale", "name": "Stale" }])),
+            "legacy migration source remains unchanged"
         );
         let mcp = load_mcp(&conn).expect("load mcp").expect("mcp present");
         assert_eq!(mcp["selected"], json!(["s-1"]));
@@ -2694,8 +2753,12 @@ mod tests {
             load_model_failover(&conn).expect("load model failover"),
             Some(json!({ "claude_code": { "queue": ["p-1"] } }))
         );
-        assert!(load_stt_raw(&conn).expect("load legacy speech settings").is_none(),
-            "removed speech credentials must not be restored");
+        assert!(
+            load_stt_raw(&conn)
+                .expect("load legacy speech settings")
+                .is_none(),
+            "removed speech credentials must not be restored"
+        );
     }
 
     #[test]
@@ -2707,7 +2770,8 @@ mod tests {
         })).expect("seed legacy speech settings");
         let snapshot = collect_local_backup_domains(&conn).expect("collect local backup");
         assert!(snapshot.stt.is_none());
-        let document = serialize_backup_document(&snapshot, &build_backup_manifest(&snapshot)).expect("serialize local backup");
+        let document = serialize_backup_document(&snapshot, &build_backup_manifest(&snapshot))
+            .expect("serialize local backup");
         assert!(!document.contains("legacy-test-secret"));
         let value: Value = serde_json::from_str(&document).unwrap();
         assert!(value.get("stt").is_none());
@@ -2738,7 +2802,8 @@ mod tests {
         save_providers(&mut conn, json!([{ "id": "keep", "name": "Keep" }]))
             .expect("seed providers");
 
-        write_backup_local_domains(&conn, &BackupSnapshot::default(), "/fixture").expect("apply empty");
+        write_backup_local_domains(&conn, &BackupSnapshot::default(), "/fixture")
+            .expect("apply empty");
 
         assert_eq!(
             load_providers(&conn).expect("load providers"),
@@ -2864,8 +2929,7 @@ mod tests {
         // 缺 type 的条目不参与身份配对，避免把碰巧同名的配置错认成同一个。
         let untyped_incoming = json!([{ "id": "source-x", "name": "同名" }]);
         let untyped_local = json!([{ "id": "local-x", "name": "同名" }]);
-        let id_map =
-            build_provider_id_map(&as_array(&untyped_incoming), &as_array(&untyped_local));
+        let id_map = build_provider_id_map(&as_array(&untyped_incoming), &as_array(&untyped_local));
         assert!(id_map.is_empty(), "缺 type 不得配对：{id_map:?}");
     }
 
@@ -2964,16 +3028,8 @@ mod tests {
 
     // ===== WebDAV 同步：配置解析 / 远端路径 / 完整性校验 =====
 
-
-
-
-
-
     // 保存配置必须清掉遗留的自动同步错误。
     //
     // 那条错误描述的是改动**之前**的配置状态；继续挂在界面上，用户会以为
     // 刚填好的新地址也是坏的，从而反复折腾一个已经修好的问题。
-
-
-
 }

@@ -9,7 +9,6 @@ import { cva, type VariantProps } from "class-variance-authority";
 import * as React from "react";
 import { useIsMobile } from "../../hooks/use-mobile";
 import { useLocale } from "../../i18n";
-import { isMacLikePlatform } from "../../lib/shared/platform";
 import { cn } from "../../lib/shared/utils";
 import {
   getShortcutBinding,
@@ -112,16 +111,15 @@ function SidebarProvider({
 
   // Adds a keyboard shortcut to toggle the sidebar.
   React.useEffect(() => {
-    const isMac = isMacLikePlatform();
     const handleKeyDown = (event: KeyboardEvent) => {
       if (
         !event.defaultPrevented &&
-        // Rich-text editors keep Cmd/Ctrl+B (bold), so text fields never toggle.
+        // Rich-text editors keep Ctrl+B (bold), so text fields never toggle.
         !(
           event.target instanceof Element &&
           event.target.closest("input, textarea, [contenteditable=true], .monaco-editor, .xterm")
         ) &&
-        matchesShortcutCommand(event, "toggleSidebar", isMac)
+        matchesShortcutCommand(event, "toggleSidebar")
       ) {
         event.preventDefault();
         toggleSidebar();

@@ -5,7 +5,7 @@ import { createTsModuleLoader } from "../helpers/load-ts-module.mjs";
 const loader = createTsModuleLoader();
 const trayMenu = loader.loadModule("src/lib/tray/trayMenu.ts");
 
-const PREFS = { showConversationTitles: true, showRunningBadge: false };
+const PREFS = { showConversationTitles: true };
 
 function conversation(id, title, extra = {}) {
   return {
@@ -58,7 +58,7 @@ test("privacy pref replaces titles with numbered placeholders", () => {
     baseInput({
       conversations: [conversation("c1", "机密标题")],
       runningConversationIds: new Set(["c1"]),
-      prefs: { showConversationTitles: false, showRunningBadge: false },
+      prefs: { showConversationTitles: false },
     }),
   );
 
@@ -132,28 +132,13 @@ test("legacy remote preferences cannot add a Gateway tray entry", () => {
   assert.equal("gateway" in model.labels, false);
 });
 
-test("badge text appears only with the pref on and runs active", () => {
-  const withBadge = trayMenu.buildTrayMenuModel(
-    baseInput({
-      conversations: [conversation("c1", "跑")],
-      runningConversationIds: new Set(["c1"]),
-      prefs: { showConversationTitles: true, showRunningBadge: true },
-    }),
-  );
-  assert.equal(withBadge.badgeText, "1");
-
-  const noRuns = trayMenu.buildTrayMenuModel(
-    baseInput({ prefs: { showConversationTitles: true, showRunningBadge: true } }),
-  );
-  assert.equal(noRuns.badgeText, null);
-
-  const prefOff = trayMenu.buildTrayMenuModel(
-    baseInput({
-      conversations: [conversation("c1", "跑")],
-      runningConversationIds: new Set(["c1"]),
-    }),
-  );
-  assert.equal(prefOff.badgeText, null);
+test("legacy badge preference does not add a badge to the Windows tray model", () => {
+  const model = trayMenu.buildTrayMenuModel(baseInput({
+    conversations: [conversation("c1", "Running")],
+    runningConversationIds: new Set(["c1"]),
+    prefs: { ...PREFS, showRunningBadge: true },
+  }));
+  assert.equal("badgeText" in model, false);
 });
 
 test("en-US locale localizes static labels and theme summary", () => {

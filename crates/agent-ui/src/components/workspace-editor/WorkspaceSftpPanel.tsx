@@ -1159,7 +1159,7 @@ export function WorkspaceSftpPanel(props: WorkspaceSftpPanelProps) {
                                   event.stopPropagation();
                                   return;
                                 }
-                                selectEntry(side, entry.path, event.ctrlKey || event.metaKey);
+                                selectEntry(side, entry.path, event.ctrlKey);
                               }}
                               onDoubleClick={() => {
                                 if (entry.kind === "directory") {
@@ -1195,7 +1195,7 @@ export function WorkspaceSftpPanel(props: WorkspaceSftpPanelProps) {
                                 if (
                                   event.button === 0 &&
                                   event.isPrimary &&
-                                  (event.ctrlKey || event.metaKey)
+                                  event.ctrlKey
                                 ) {
                                   event.preventDefault();
                                   event.stopPropagation();

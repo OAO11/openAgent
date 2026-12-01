@@ -1,4 +1,9 @@
 fn main() {
+    assert!(
+        std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+            && std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64"),
+        "openAgent requires a Windows x64 target"
+    );
     println!(
         "cargo:rustc-env=LIVEAGENT_TARGET_TRIPLE={}",
         std::env::var("TARGET").expect("TARGET")

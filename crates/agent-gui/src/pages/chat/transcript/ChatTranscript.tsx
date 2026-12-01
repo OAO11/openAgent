@@ -18,7 +18,6 @@ import { buildFloorEntries } from "@liveagent/ui/lib/chat-floor-nav/floorModel";
 import { BOTTOM_REATTACH_ZONE_PX } from "@liveagent/ui/lib/chat-scroll/scrollFollowCore";
 import { useScrollFollow } from "@liveagent/ui/lib/chat-scroll/useScrollFollow";
 import { cn } from "@liveagent/ui/lib/shared/utils";
-import { isMacLikePlatform } from "@liveagent/ui/lib/transcript-find/transcriptFind";
 import { createTranscriptFindSource } from "@liveagent/ui/lib/transcript-find/transcriptFindSource";
 import { useTranscriptFind } from "@liveagent/ui/lib/transcript-find/useTranscriptFind";
 import { FloorNavRail } from "@liveagent/ui/pages/chat/transcript/FloorNavRail";
@@ -199,11 +198,10 @@ export const ChatTranscript = memo(function ChatTranscript(props: ChatTranscript
     onLoadEarlierHistory,
   ]);
 
-  // Find in conversation (Cmd/Ctrl+F): matches are counted on the row model
+  // Find in conversation (Ctrl+F): matches are counted on the row model
   // TranscriptList publishes, then the active row is mounted through the
   // floor-jump handle and highlighted in the DOM.
   const [findSource] = useState(createTranscriptFindSource);
-  const [isMac] = useState(isMacLikePlatform);
   const scrollToFindRow = useCallback((rowKey: string) => {
     transcriptNavRef.current?.scrollToRowKey(rowKey);
   }, []);
@@ -215,7 +213,6 @@ export const ChatTranscript = memo(function ChatTranscript(props: ChatTranscript
     breakFollow: scrollFollowHandle.breakFollow,
     bottomInsetPx: transcriptBottomReservePx,
     resetKey: conversationId,
-    isMac,
   });
 
   // Run-scoped state reaches row action bars through this store instead of

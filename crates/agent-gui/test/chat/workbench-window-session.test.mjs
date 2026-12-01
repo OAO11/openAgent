@@ -106,8 +106,8 @@ test("startup paints theme and shell before progressively hydrating pane content
     new URL("../../src-tauri/tauri.conf.json", import.meta.url),
     "utf8",
   );
-  const tauriMacConfigSource = readFileSync(
-    new URL("../../src-tauri/tauri.macos.conf.json", import.meta.url),
+  const tauriWindowsConfigSource = readFileSync(
+    new URL("../../src-tauri/tauri.windows.conf.json", import.meta.url),
     "utf8",
   );
   const appCommandSource = readFileSync(
@@ -202,7 +202,7 @@ test("startup paints theme and shell before progressively hydrating pane content
   );
   assert.match(htmlSource, /setTimeout\(revealOnce, 250\)/);
   assert.match(tauriConfigSource, /"visible": false/);
-  assert.match(tauriMacConfigSource, /"visible": false/);
+  assert.match(tauriWindowsConfigSource, /"visible": false/);
   assert.match(appCommandSource, /pub fn app_frontend_ready/);
   assert.match(appCommandSource, /ready_state\.0\.store\(true, Ordering::SeqCst\)/);
   assert.match(tauriLibSource, /commands::app::app_frontend_ready/);

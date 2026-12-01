@@ -246,13 +246,6 @@ async fn run_blocking_fs<R: Send + 'static>(
         .map_err(|e| FsCommandError::other(format!("{label} join failed: {e}")))?
 }
 
-#[cfg(unix)]
-fn file_identity(meta: &fs::Metadata, _canon: &Path) -> String {
-    use std::os::unix::fs::MetadataExt;
-    format!("{}:{}", meta.dev(), meta.ino())
-}
-
-#[cfg(windows)]
 fn file_identity(_meta: &fs::Metadata, canon: &Path) -> String {
     // std's volume_serial_number()/file_index() are unstable (windows_by_handle,
     // rust-lang/rust#63010); query GetFileInformationByHandle directly instead.
@@ -534,18 +527,11 @@ fn sanitize_rel_path_core(input: &str) -> Result<Option<PathBuf>, FsError> {
 }
 
 fn is_platform_reserved_rel_path_component(input: &str) -> bool {
-    #[cfg(windows)]
     {
         return is_windows_reserved_path_component(input);
     }
-    #[cfg(not(windows))]
-    {
-        let _ = input;
-        false
-    }
 }
 
-#[cfg(any(windows, test))]
 fn is_windows_reserved_path_component(input: &str) -> bool {
     let stem = input
         .split('.')
@@ -1063,51 +1049,12 @@ fn truncate_process_error(bytes: &[u8]) -> String {
     }
 }
 
-#[cfg(target_os = "macos")]
-fn convert_document_to_html_preview(target: &Path) -> Result<Vec<u8>, String> {
-    let output = Command::new("/usr/bin/textutil")
-        .arg("-convert")
-        .arg("html")
-        .arg("-stdout")
-        .arg("-encoding")
-        .arg("UTF-8")
-        .arg("--")
-        .arg(target)
-        .output()
-        .map_err(|e| format!("Failed to start textutil for document preview: {e}"))?;
-
-    if !output.status.success() {
-        let detail = truncate_process_error(&output.stderr);
-        return Err(if detail.is_empty() {
-            "Failed to convert document preview with textutil".to_string()
-        } else {
-            format!("Failed to convert document preview with textutil: {detail}")
-        });
-    }
-
-    if output.stdout.is_empty() {
-        return Err("Document preview conversion returned empty HTML".to_string());
-    }
-    if output.stdout.len() > READ_MAX_PREVIEW_BYTES {
-        return Err(FsError::Other(format!(
-            "Converted document preview is too large ({} bytes, max {READ_MAX_PREVIEW_BYTES} bytes)",
-            output.stdout.len()
-        ))
-        .to_string());
-    }
-    Ok(output.stdout)
-}
-
-#[cfg(not(target_os = "macos"))]
 fn soffice_candidate_names() -> &'static [&'static str] {
-    if cfg!(windows) {
+    {
         &["soffice.exe", "soffice.com"]
-    } else {
-        &["soffice", "libreoffice"]
     }
 }
 
-#[cfg(not(target_os = "macos"))]
 fn find_soffice_binary() -> Option<PathBuf> {
     if let Ok(raw) = std::env::var("LIVEAGENT_SOFFICE_PATH") {
         let trimmed = raw.trim().trim_matches('"');
@@ -1129,7 +1076,6 @@ fn find_soffice_binary() -> Option<PathBuf> {
         }
     }
 
-    #[cfg(windows)]
     {
         let roots = ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"]
             .iter()
@@ -1146,24 +1092,9 @@ fn find_soffice_binary() -> Option<PathBuf> {
         }
     }
 
-    #[cfg(not(windows))]
-    {
-        for candidate in [
-            "/usr/bin/soffice",
-            "/usr/local/bin/soffice",
-            "/opt/libreoffice/program/soffice",
-        ] {
-            let candidate = Path::new(candidate);
-            if candidate.is_file() {
-                return Some(candidate.to_path_buf());
-            }
-        }
-    }
-
     None
 }
 
-#[cfg(not(target_os = "macos"))]
 fn path_to_file_url(path: &Path) -> String {
     let raw = path.to_string_lossy().replace('\\', "/");
     let mut encoded = String::with_capacity(raw.len());
@@ -1187,7 +1118,6 @@ fn path_to_file_url(path: &Path) -> String {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
 fn run_soffice_document_conversion(
     soffice: &Path,
     target: &Path,
@@ -1196,7 +1126,6 @@ fn run_soffice_document_conversion(
     // A dedicated profile keeps headless conversion from clashing with a running LibreOffice.
     let profile_url = path_to_file_url(&out_dir.join("profile"));
     let mut command = Command::new(soffice);
-    #[cfg(windows)]
     crate::runtime::process::configure_child_process_group(&mut command);
     let output = command
         .arg(format!("-env:UserInstallation={profile_url}"))
@@ -1238,7 +1167,6 @@ fn run_soffice_document_conversion(
     Ok(bytes)
 }
 
-#[cfg(not(target_os = "macos"))]
 fn convert_document_to_html_preview(target: &Path) -> Result<Vec<u8>, String> {
     let soffice = find_soffice_binary().ok_or_else(|| {
         "Legacy Word/RTF preview conversion requires LibreOffice; install it or set LIVEAGENT_SOFFICE_PATH to the soffice binary".to_string()
@@ -2240,7 +2168,6 @@ fn stale_file(logical_path: &str) -> FsError {
 // Unlike file_identity on Windows, this identifies the already-open handle,
 // so replacing the path between open and metadata cannot mix two file versions.
 fn open_file_identity(file: &fs::File, target: &Path) -> io::Result<String> {
-    #[cfg(windows)]
     {
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::Storage::FileSystem::{
@@ -2254,21 +2181,9 @@ fn open_file_identity(file: &fs::File, target: &Path) -> io::Result<String> {
         let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
         Ok(format!("{}:{index}", info.dwVolumeSerialNumber))
     }
-    #[cfg(not(windows))]
-    {
-        Ok(file_identity(&file.metadata()?, target))
-    }
 }
 
 fn same_file_metadata(before: &fs::Metadata, after: &fs::Metadata) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        // Also detect same-size writes whose mtime was restored by another process.
-        if before.ctime() != after.ctime() || before.ctime_nsec() != after.ctime_nsec() {
-            return false;
-        }
-    }
     before.len() == after.len()
         && before.modified().ok() == after.modified().ok()
         && before.created().ok() == after.created().ok()
@@ -3279,7 +3194,6 @@ fn replace_saved_text(
     logical_path: &str,
     expected: &ExpectedVersion,
 ) -> Result<fs::File, FsError> {
-    #[cfg(windows)]
     use windows_sys::Win32::Foundation::{
         ERROR_ACCESS_DENIED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION,
     };
@@ -3291,15 +3205,12 @@ fn replace_saved_text(
         match staged.persist(target) {
             Ok(file) => return Ok(file),
             Err(error) => {
-                #[cfg(windows)]
                 let retryable = error.error.raw_os_error().is_some_and(|code| {
                     matches!(
                         code as u32,
                         ERROR_ACCESS_DENIED | ERROR_LOCK_VIOLATION | ERROR_SHARING_VIOLATION
                     )
                 });
-                #[cfg(not(windows))]
-                let retryable = false;
                 if retryable {
                     if let Some(delay) = retry_delays.next() {
                         staged = error.file;
@@ -3395,12 +3306,6 @@ fn fs_write_text_impl(
         .ok_or_else(|| FsError::Other("Invalid target path".into()))?;
     let mut staging = tempfile::Builder::new();
     staging.prefix(".liveagent-edit-");
-    #[cfg(unix)]
-    if !existed_before {
-        use std::os::unix::fs::PermissionsExt;
-        // Match fs::write creation permissions; Builder applies the process umask.
-        staging.permissions(fs::Permissions::from_mode(0o666));
-    }
     let mut staged = staging.tempfile_in(parent)?;
     staged.write_all(content.as_bytes())?;
     if existed_before {
@@ -3733,28 +3638,6 @@ pub struct OpenWorkspacePathResponse {
     pub mode: String,
 }
 
-#[cfg(target_os = "macos")]
-fn workspace_open_command(target: &Path, mode: &str) -> Command {
-    let mut command = Command::new("open");
-    if mode == "reveal" {
-        command.arg("-R");
-    }
-    command.arg(target);
-    command
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) fn spawn_workspace_open_command(target: &Path, mode: &str) -> Result<(), String> {
-    // 启动器进程不等，但必须收尸：Child 直接丢掉的话，子进程退出后没人
-    // wait()，每次在 Finder/资源管理器里打开或显示文件都会在本进程下留一个
-    // <defunct>（实测报告里长会话的僵尸累积就是这条路径）。
-    let mut command = workspace_open_command(target, mode);
-    crate::runtime::process::spawn_and_reap(&mut command)
-        .map(|_| ())
-        .map_err(|e| format!("Failed to open path with macOS open: {e}"))
-}
-
-#[cfg(target_os = "windows")]
 fn workspace_open_command(target: &Path, mode: &str) -> Command {
     use std::os::windows::process::CommandExt;
 
@@ -3775,7 +3658,6 @@ fn workspace_open_command(target: &Path, mode: &str) -> Command {
     command
 }
 
-#[cfg(target_os = "windows")]
 pub(crate) fn spawn_workspace_open_command(target: &Path, mode: &str) -> Result<(), String> {
     // 启动器进程不等，但必须收尸：Child 直接丢掉的话，子进程退出后没人
     // wait()，每次在 Finder/资源管理器里打开或显示文件都会在本进程下留一个
@@ -3784,29 +3666,6 @@ pub(crate) fn spawn_workspace_open_command(target: &Path, mode: &str) -> Result<
     crate::runtime::process::spawn_and_reap(&mut command)
         .map(|_| ())
         .map_err(|e| format!("Failed to open path with Windows Explorer: {e}"))
-}
-
-#[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
-fn workspace_open_command(target: &Path, mode: &str) -> Command {
-    let open_target = if mode == "reveal" {
-        target.parent().unwrap_or(target)
-    } else {
-        target
-    };
-    let mut command = Command::new("xdg-open");
-    command.arg(open_target);
-    command
-}
-
-#[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
-pub(crate) fn spawn_workspace_open_command(target: &Path, mode: &str) -> Result<(), String> {
-    // 启动器进程不等，但必须收尸：Child 直接丢掉的话，子进程退出后没人
-    // wait()，每次在 Finder/资源管理器里打开或显示文件都会在本进程下留一个
-    // <defunct>（实测报告里长会话的僵尸累积就是这条路径）。
-    let mut command = workspace_open_command(target, mode);
-    crate::runtime::process::spawn_and_reap(&mut command)
-        .map(|_| ())
-        .map_err(|e| format!("Failed to open path with xdg-open: {e}"))
 }
 
 pub(crate) fn fs_open_workspace_path_sync(
@@ -4093,16 +3952,6 @@ pub struct FsListDirsResponse {
 pub(crate) fn fs_roots_sync() -> Result<FsRootsResponse, String> {
     let mut roots: Vec<FsRoot> = Vec::new();
 
-    #[cfg(not(windows))]
-    {
-        roots.push(FsRoot {
-            id: "/".to_string(),
-            path: "/".to_string(),
-            kind: "root".to_string(),
-            label: "/".to_string(),
-        });
-    }
-
     if let Some(home) = dirs::home_dir() {
         let home_str = home.to_string_lossy().trim().to_string();
         if !home_str.is_empty() && home_str != "/" {
@@ -4115,7 +3964,6 @@ pub(crate) fn fs_roots_sync() -> Result<FsRootsResponse, String> {
         }
     }
 
-    #[cfg(windows)]
     {
         #[link(name = "kernel32")]
         extern "system" {
@@ -4240,21 +4088,6 @@ fn requested_visibility(
     }
 }
 
-#[cfg(target_os = "macos")]
-fn has_macos_hidden_flag(entry: &ignore::DirEntry) -> bool {
-    use std::os::macos::fs::MetadataExt;
-
-    const UF_HIDDEN: u32 = 0x0000_8000;
-    entry
-        .metadata()
-        .is_ok_and(|metadata| metadata.st_flags() & UF_HIDDEN != 0)
-}
-
-#[cfg(not(target_os = "macos"))]
-fn has_macos_hidden_flag(_entry: &ignore::DirEntry) -> bool {
-    false
-}
-
 fn build_workspace_walker(
     base: &Path,
     max_depth: Option<usize>,
@@ -4277,12 +4110,8 @@ fn build_workspace_walker(
         // entries silently dropped from the file tree (#820).
         .require_git(true)
         .follow_links(false);
-    let filter_macos_hidden = cfg!(target_os = "macos") && !visibility.include_system_hidden;
-    if filter_macos_hidden || skip_common_dirs {
-        builder.filter_entry(move |entry| {
-            (!filter_macos_hidden || !has_macos_hidden_flag(entry))
-                && (!skip_common_dirs || should_visit_mention_entry(entry))
-        });
+    if skip_common_dirs {
+        builder.filter_entry(should_visit_mention_entry);
     }
     if let Some(depth) = max_depth {
         builder.max_depth(Some(depth));
@@ -5184,21 +5013,6 @@ mod tests {
         assert!(!is_windows_reserved_path_component("console.txt"));
     }
 
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn macos_reveal_selects_directory_targets_in_finder() {
-        let target = Path::new("/tmp/Dangerous.prefPane");
-        let command = workspace_open_command(target, "reveal");
-        let args = command
-            .get_args()
-            .map(|value| value.to_string_lossy().into_owned())
-            .collect::<Vec<_>>();
-
-        assert_eq!(command.get_program(), std::ffi::OsStr::new("open"));
-        assert_eq!(args, vec!["-R", "/tmp/Dangerous.prefPane"]);
-    }
-
-    #[cfg(target_os = "windows")]
     #[test]
     fn windows_reveal_selects_directory_targets_in_explorer() {
         let target = Path::new(r"C:\work\Dangerous.bundle");
@@ -5212,7 +5026,6 @@ mod tests {
         assert_eq!(args, vec![r#"/select,"C:\work\Dangerous.bundle""#]);
     }
 
-    #[cfg(target_os = "windows")]
     #[test]
     fn windows_open_quotes_paths_so_commas_cannot_split_them() {
         let target = Path::new(r"C:\work\run.bat,report.pdf");
@@ -5228,7 +5041,6 @@ mod tests {
 
     // 路径含空格时引号必须保住整个路径,否则 explorer 在空格处截断参数,
     // 回退打开默认的 "文档" 目录(文件树"打开所在目录"空格路径 bug)。
-    #[cfg(target_os = "windows")]
     #[test]
     fn windows_reveal_quotes_paths_with_spaces() {
         let target = Path::new(r"D:\Videos\JianyingPro Materials\clip 01.mp4");
@@ -5245,21 +5057,6 @@ mod tests {
         );
     }
 
-    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
-    #[test]
-    fn linux_reveal_opens_the_directory_targets_parent() {
-        let target = Path::new("/tmp/work/Dangerous.bundle");
-        let command = workspace_open_command(target, "reveal");
-        let args = command
-            .get_args()
-            .map(|value| value.to_string_lossy().into_owned())
-            .collect::<Vec<_>>();
-
-        assert_eq!(command.get_program(), std::ffi::OsStr::new("xdg-open"));
-        assert_eq!(args, vec!["/tmp/work"]);
-    }
-
-    #[cfg(windows)]
     #[test]
     fn rel_path_rejects_windows_reserved_components_on_windows() {
         assert!(sanitize_rel_path("notes/readme.md").is_ok());
@@ -5526,87 +5323,6 @@ mod tests {
         let _ = fs::remove_dir_all(workdir);
     }
 
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn workspace_preview_converts_rtf_to_html_on_macos() {
-        let workdir = unique_test_workdir("workspace-preview-rtf");
-        fs::create_dir_all(workdir.join("docs")).expect("create workdir");
-        let target_path = workdir.join("docs/report.rtf");
-        let rtf = r#"{\rtf1\ansi{\fonttbl\f0\fswiss Helvetica;}\f0\pard Hello RTF\par}"#;
-        fs::write(&target_path, rtf).expect("write rtf");
-        let target = fs::canonicalize(&target_path).expect("canonical rtf path");
-
-        let response = fs_read_workspace_image_sync(
-            workdir.display().to_string(),
-            "docs/report.rtf".to_string(),
-        )
-        .expect("rtf preview should convert to html");
-
-        assert_eq!(response.kind, "preview");
-        assert_eq!(response.path, "docs/report.rtf");
-        assert_eq!(response.mime_type.as_deref(), Some("text/html"));
-        assert_eq!(response.size_bytes, Some(rtf.len()));
-        let html = String::from_utf8(
-            BASE64_STANDARD
-                .decode(response.data.expect("preview html data"))
-                .expect("decode html data"),
-        )
-        .expect("html should be utf-8");
-        assert!(html.contains("Hello RTF"), "unexpected html: {html}");
-
-        let source_bytes = fs::read(&target).expect("read source rtf");
-        let source_md = fs::metadata(&target).expect("source metadata");
-        let cache_path = document_preview_cache_path(
-            &target,
-            metadata_mtime_ms(&source_md),
-            source_bytes.len(),
-            &hash_bytes(&source_bytes),
-        );
-        assert!(cache_path.exists(), "expected document preview cache file");
-
-        let cached_html = "<html><body>Cached RTF Preview</body></html>";
-        fs::write(&cache_path, cached_html).expect("overwrite cache file");
-        let cached_response = fs_read_workspace_image_sync(
-            workdir.display().to_string(),
-            "docs/report.rtf".to_string(),
-        )
-        .expect("rtf preview should use cached html");
-        let cached = String::from_utf8(
-            BASE64_STANDARD
-                .decode(cached_response.data.expect("cached preview html data"))
-                .expect("decode cached html data"),
-        )
-        .expect("cached html should be utf-8");
-        assert!(
-            cached.contains("Cached RTF Preview"),
-            "unexpected cached html: {cached}"
-        );
-
-        let updated_rtf = r#"{\rtf1\ansi{\fonttbl\f0\fswiss Helvetica;}\f0\pard Updated RTF\par}"#;
-        fs::write(&target, updated_rtf).expect("update rtf");
-        let updated_response = fs_read_workspace_image_sync(
-            workdir.display().to_string(),
-            "docs/report.rtf".to_string(),
-        )
-        .expect("rtf preview should refresh after source change");
-        let updated = String::from_utf8(
-            BASE64_STANDARD
-                .decode(updated_response.data.expect("updated preview html data"))
-                .expect("decode updated html data"),
-        )
-        .expect("updated html should be utf-8");
-        assert!(
-            updated.contains("Updated RTF"),
-            "unexpected html: {updated}"
-        );
-        assert!(
-            !updated.contains("Cached RTF Preview"),
-            "source change should not reuse stale cache: {updated}"
-        );
-
-        let _ = fs::remove_dir_all(workdir);
-    }
-
     #[test]
     fn decode_xml_entities_covers_named_and_numeric_forms() {
         assert_eq!(
@@ -5796,7 +5512,6 @@ mod tests {
         ));
     }
 
-    #[cfg(windows)]
     #[test]
     fn editable_save_retries_when_a_reader_temporarily_prevents_replacement() {
         use std::os::windows::fs::OpenOptionsExt;
@@ -5867,50 +5582,6 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.code, FsErrorCode::TooLarge);
         assert!(!dir.path().join("must-not-exist").exists());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn editable_rewrite_preserves_creation_and_existing_permissions() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("reference.txt"), b"reference").unwrap();
-        let workdir = dir.path().display().to_string();
-        fs_write_text_sync(
-            workdir.clone(),
-            "new.txt".into(),
-            "new".into(),
-            "rewrite".into(),
-            None,
-            None,
-            None,
-        )
-        .unwrap();
-        let mode = |name| {
-            fs::metadata(dir.path().join(name))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777
-        };
-        assert_eq!(mode("new.txt"), mode("reference.txt"));
-        fs::set_permissions(
-            dir.path().join("new.txt"),
-            fs::Permissions::from_mode(0o640),
-        )
-        .unwrap();
-        let read = fs_read_editable_text_sync(workdir.clone(), "new.txt".into(), None).unwrap();
-        fs_write_text_sync(
-            workdir,
-            "new.txt".into(),
-            "updated".into(),
-            "rewrite".into(),
-            Some(read.mtime_ms),
-            Some(read.content_hash),
-            None,
-        )
-        .unwrap();
-        assert_eq!(mode("new.txt"), 0o640);
     }
 
     #[test]
@@ -6260,33 +5931,6 @@ mod tests {
 
         let _ = fs::remove_dir_all(workdir);
         let _ = fs::remove_dir_all(skills_root);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn skill_scoped_paths_reject_symlink_escape() {
-        use std::os::unix::fs::symlink;
-
-        let workdir = unique_test_workdir("skill-symlink-workspace");
-        let skills_root = unique_test_workdir("skill-symlink-root");
-        let outside_root = unique_test_workdir("skill-symlink-outside");
-        fs::create_dir_all(&workdir).expect("create workdir");
-        fs::create_dir_all(skills_root.join("demo")).expect("create skill directory");
-        fs::create_dir_all(&outside_root).expect("create outside directory");
-        fs::write(outside_root.join("secret.md"), "outside\n").expect("write outside file");
-        symlink(
-            outside_root.join("secret.md"),
-            skills_root.join("demo/linked.md"),
-        )
-        .expect("create escaping symlink");
-
-        let linked = resolve_test_scoped_path(&workdir, &skills_root, "skill://demo/linked.md");
-        let error = fs_read_editable_text_impl(&linked).expect_err("symlink escape should fail");
-        assert!(matches!(error, FsError::OutOfBounds(_)));
-
-        let _ = fs::remove_dir_all(workdir);
-        let _ = fs::remove_dir_all(skills_root);
-        let _ = fs::remove_dir_all(outside_root);
     }
 
     #[test]
@@ -6687,34 +6331,6 @@ mod tests {
         let _ = fs::remove_dir_all(workdir);
     }
 
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn list_hidden_toggle_respects_macos_finder_hidden_flag() {
-        let workdir = unique_test_workdir("list-macos-hidden");
-        fs::create_dir_all(&workdir).expect("create workdir");
-        let hidden_path = workdir.join("finder-hidden.txt");
-        fs::write(&hidden_path, "hidden").expect("write hidden file");
-        let status = Command::new("chflags")
-            .arg("hidden")
-            .arg(&hidden_path)
-            .status()
-            .expect("run chflags");
-        assert!(status.success(), "chflags hidden failed");
-
-        let hidden_entries = list_test_entries(&workdir, Some(false));
-        assert!(!hidden_entries
-            .iter()
-            .any(|entry| entry.path == "finder-hidden.txt"));
-
-        let shown_entries = list_test_entries(&workdir, Some(true));
-        assert!(shown_entries
-            .iter()
-            .any(|entry| entry.path == "finder-hidden.txt" && entry.hidden));
-
-        let _ = fs::remove_dir_all(workdir);
-    }
-
-    #[cfg(windows)]
     #[test]
     fn list_hidden_toggle_respects_windows_hidden_attribute() {
         use std::os::windows::fs::OpenOptionsExt;
@@ -6740,43 +6356,6 @@ mod tests {
             .any(|entry| entry.path == "windows-hidden.txt" && entry.hidden));
 
         let _ = fs::remove_dir_all(workdir);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn create_dir_and_rename_reject_out_of_bounds_symlink_parents() {
-        let workdir = unique_test_workdir("symlink-boundary");
-        let outside = unique_test_workdir("symlink-outside");
-        fs::create_dir_all(&workdir).expect("create workdir");
-        fs::create_dir_all(&outside).expect("create outside");
-        std::os::unix::fs::symlink(&outside, workdir.join("outside_link")).expect("create symlink");
-
-        let create_error = fs_create_dir_sync(
-            workdir.display().to_string(),
-            "outside_link/new-dir".to_string(),
-        )
-        .expect_err("create dir should reject symlink parent outside workdir");
-        assert!(
-            matches!(create_error.code, FsErrorCode::OutOfBounds),
-            "unexpected error: {:?}",
-            create_error.code
-        );
-
-        fs::write(outside.join("old.txt"), "outside").expect("write outside");
-        let rename_error = fs_rename_sync(
-            workdir.display().to_string(),
-            "outside_link/old.txt".to_string(),
-            "outside_link/new.txt".to_string(),
-        )
-        .expect_err("rename should reject symlink parent outside workdir");
-        assert!(
-            matches!(rename_error.code, FsErrorCode::OutOfBounds),
-            "unexpected error: {:?}",
-            rename_error.code
-        );
-
-        let _ = fs::remove_dir_all(workdir);
-        let _ = fs::remove_dir_all(outside);
     }
 
     #[test]
@@ -6969,29 +6548,6 @@ mod tests {
         let _ = fs::remove_dir_all(workdir);
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn path_status_reports_same_file_id_for_case_variant_queries() {
-        let workdir = unique_test_workdir("case-identity");
-        fs::create_dir_all(&workdir).expect("create workdir");
-        fs::write(workdir.join("App.tsx"), "export {}").expect("write file");
-
-        let exact = fs_path_status_sync(workdir.display().to_string(), "App.tsx".to_string())
-            .expect("exact case status should succeed");
-        assert!(exact.exists);
-        assert!(exact.file_id.is_some());
-
-        let lower = fs_path_status_sync(workdir.display().to_string(), "app.tsx".to_string())
-            .expect("lowercase status should succeed");
-        if !lower.exists {
-            return;
-        }
-        assert!(lower.file_id.is_some());
-        assert_eq!(exact.file_id, lower.file_id);
-
-        let _ = fs::remove_dir_all(workdir);
-    }
-
     #[test]
     fn list_glob_grep_accept_file_targets() {
         let workdir = unique_test_workdir("file-targets");
@@ -7047,40 +6603,6 @@ mod tests {
         assert_eq!(grep.match_count, 1);
         assert_eq!(grep.matches.len(), 1);
         assert_eq!(grep.matches[0].path, "src/app.ts");
-
-        let _ = fs::remove_dir_all(workdir);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn write_new_file_through_internal_symlink_resolves_real_parent() {
-        let workdir = unique_test_workdir("write-symlink-parent");
-        fs::create_dir_all(workdir.join("real")).expect("create real dir");
-        let workdir = fs::canonicalize(&workdir).expect("canonicalize workdir");
-        std::os::unix::fs::symlink(workdir.join("real"), workdir.join("link"))
-            .expect("create dir symlink");
-
-        // 经由工作区内部符号链接新建文件:落盘目标必须是解析后的真实路径,
-        // 否则检查点会记下链接路径,回退侧逐级拒符号链接后永远删不掉它。
-        let write = fs_write_text_sync(
-            workdir.display().to_string(),
-            "link/new.txt".to_string(),
-            "hello\n".to_string(),
-            "rewrite".to_string(),
-            None,
-            None,
-            None,
-        )
-        .expect("write through symlinked parent should succeed");
-        assert!(write.file_id.is_some());
-        assert!(workdir.join("real/new.txt").is_file());
-        // checkpoint_rel 拿到的必须是真实相对路径 real/new.txt。
-        let resolved = resolve_existing_file_target(&workdir, Path::new("link/new.txt"))
-            .expect("resolve through symlink");
-        assert_eq!(
-            checkpoint_rel(&workdir, &resolved, Path::new("link/new.txt")),
-            PathBuf::from("real/new.txt")
-        );
 
         let _ = fs::remove_dir_all(workdir);
     }

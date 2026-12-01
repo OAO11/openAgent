@@ -8,9 +8,12 @@ permissions:
 concurrency:
   group: openagent-kbrain-follow
   cancel-in-progress: false
+defaults:
+  run:
+    shell: pwsh
 jobs:
   inspect:
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     outputs:
       changed: ${{ steps.sync.outputs.changed }}
       tag: ${{ steps.sync.outputs.tag }}
@@ -18,11 +21,16 @@ jobs:
       base: ${{ steps.base.outputs.sha }}
     steps:
       - uses: actions/checkout@v6
+      - name: Set project build temp
+        run: ./scripts/release/new-windows-build-temp.ps1 -ForActions
       - uses: actions/setup-node@v6
         with:
           node-version: '22.19.0'
       - id: base
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+        run: |
+          $sha = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve inspected revision' }
+          "sha=$sha" >> $env:GITHUB_OUTPUT
       - id: sync
         name: Check stable upstream and published backend
         env:

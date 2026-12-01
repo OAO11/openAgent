@@ -12,9 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::runtime::platform::{
-    expand_tilde_path, maybe_augment_macos_path, resolve_program_path_with_current_dir,
-};
+use crate::runtime::platform::{expand_tilde_path, resolve_program_path_with_current_dir};
 use crate::runtime::process::{configure_child_process_group, kill_child_process_tree_best_effort};
 use crate::runtime::shell_runner::ShellRunRegistry;
 
@@ -118,7 +116,6 @@ impl McpServerConfig {
 fn build_stdio_command(cmd: &str, args: &[String], cwd: Option<&Path>) -> Command {
     let program = resolve_program_path_with_current_dir(cmd, cwd);
 
-    #[cfg(windows)]
     {
         if is_windows_batch_program(&program) {
             use std::os::windows::process::CommandExt;
@@ -147,7 +144,6 @@ fn build_stdio_command(cmd: &str, args: &[String], cwd: Option<&Path>) -> Comman
     command
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
 fn is_windows_batch_program(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
@@ -157,7 +153,6 @@ fn is_windows_batch_program(path: &Path) -> bool {
 
 /// 组装 `cmd.exe /S /C` 之后的整段命令行：外层再包一对引号，`/S` 语义下
 /// cmd 仅剥掉首尾引号，剩余部分按原样执行。
-#[cfg_attr(not(windows), allow(dead_code))]
 fn windows_cmd_c_argument(program: &Path, args: &[String]) -> String {
     let line = std::iter::once(program.to_string_lossy().into_owned())
         .chain(args.iter().cloned())
@@ -173,7 +168,6 @@ fn windows_cmd_c_argument(program: &Path, args: &[String]) -> String {
 ///   转义掉、与后一个参数粘连；
 /// - `%`/`\r` 前插入 `%%cd:~,` no-op（yt-dlp hack，依赖 `/E:ON`），阻止
 ///   `%VAR%` 被 cmd 当环境变量展开，子进程仍收到原文。
-#[cfg_attr(not(windows), allow(dead_code))]
 fn windows_cmd_quote_arg(value: &str) -> String {
     let mut escaped = String::with_capacity(value.len() + 2);
     escaped.push('"');
@@ -563,7 +557,6 @@ impl StdioTransport {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        maybe_augment_macos_path(&mut command);
         configure_child_process_group(&mut command);
         // 应用代理 env 先注入（含 NO_PROXY 环回豁免），server 配置的 env 后写保持更高优先级；
         // 代理配置异常时 fail fast，不静默直连。
@@ -3405,113 +3398,5 @@ mod tests {
         let mut client = McpClient::spawn(url_config("mrtr-http", "http", Some(&url))).unwrap();
         let err = client.tools_call("anything", json!({})).unwrap_err();
         assert!(err.contains("input_required"), "{err}");
-    }
-
-    #[cfg(unix)]
-    fn sh_server(id: &str, script: &str) -> McpServerConfig {
-        let mut cfg = stdio_config(id, "sh");
-        cfg.args = vec!["-c".to_string(), script.to_string()];
-        cfg.timeout_ms = Some(2_000);
-        cfg
-    }
-
-    /// sh 版 server：每行一个请求，取出 id；未匹配的 method 不回包（模拟静默）。
-    #[cfg(unix)]
-    const SH_ID: &str = r#"id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')"#;
-
-    #[cfg(unix)]
-    #[test]
-    fn silent_legacy_stdio_server_falls_back_after_probe_timeout() {
-        let script = format!(
-            r#"while IFS= read -r line; do {SH_ID}
-case "$line" in
-  *'"method":"initialize"'*) printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":"2024-11-05","capabilities":{{}}}}}}\n' "$id";;
-  *'"method":"tools/list"'*) printf '{{"jsonrpc":"2.0","id":%s,"result":{{"tools":[{{"name":"echo"}}]}}}}\n' "$id";;
-esac
-done"#
-        );
-        let mut client = McpClient::spawn(sh_server("silent-legacy-stdio", &script)).unwrap();
-        assert_eq!(client.tools_list().unwrap().len(), 1);
-        assert_eq!(client.protocol_version().as_deref(), Some("2024-11-05"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn modern_stdio_server_gets_meta_on_every_request() {
-        // 缺 modern _meta 的请求（含 initialize）一律回 -32602，模拟纯 modern server。
-        let script = format!(
-            r#"while IFS= read -r line; do {SH_ID}
-case "$line" in
-  *'io.modelcontextprotocol/protocolVersion":"2026-07-28"'*)
-    case "$line" in
-      *'"method":"server/discover"'*) printf '{{"jsonrpc":"2.0","id":%s,"result":{{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{{"tools":{{}}}}}}}}\n' "$id";;
-      *'"method":"tools/list"'*) printf '{{"jsonrpc":"2.0","id":%s,"result":{{"resultType":"complete","tools":[{{"name":"a"}},{{"name":"b"}}]}}}}\n' "$id";;
-    esac;;
-  *) printf '{{"jsonrpc":"2.0","id":%s,"error":{{"code":-32602,"message":"params._meta is required"}}}}\n' "$id";;
-esac
-done"#
-        );
-        let mut client = McpClient::spawn(sh_server("modern-stdio", &script)).unwrap();
-        assert_eq!(client.tools_list().unwrap().len(), 2);
-        assert_eq!(client.protocol_version().as_deref(), Some("2026-07-28"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn legacy_stdio_server_that_exits_on_probe_is_respawned() {
-        // 握手前收到任何非 initialize 请求就退出（部分老 SDK 的行为）。
-        let script = format!(
-            r#"while IFS= read -r line; do {SH_ID}
-case "$line" in
-  *'"method":"initialize"'*) printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":"2025-03-26","capabilities":{{}}}}}}\n' "$id";;
-  *'"method":"notifications/initialized"'*) ;;
-  *'"method":"tools/list"'*) printf '{{"jsonrpc":"2.0","id":%s,"result":{{"tools":[]}}}}\n' "$id";;
-  *) exit 1;;
-esac
-done"#
-        );
-        let mut client = McpClient::spawn(sh_server("exiting-legacy-stdio", &script)).unwrap();
-        client.tools_list().unwrap();
-        assert_eq!(client.protocol_version().as_deref(), Some("2025-03-26"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn stdio_server_that_closes_stdout_on_probe_is_respawned() {
-        // 探测后关闭 stdout 但进程仍存活：确定性复现「stdout 已 EOF、退出状态
-        // 尚不可见」的窗口，重启判定不能只看 try_wait。
-        let script = format!(
-            r#"while IFS= read -r line; do {SH_ID}
-case "$line" in
-  *'"method":"initialize"'*) printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":"2025-03-26","capabilities":{{}}}}}}\n' "$id";;
-  *'"method":"notifications/initialized"'*) ;;
-  *'"method":"tools/list"'*) printf '{{"jsonrpc":"2.0","id":%s,"result":{{"tools":[]}}}}\n' "$id";;
-  *) exec >&-; while IFS= read -r _; do :; done;;
-esac
-done"#
-        );
-        let mut client = McpClient::spawn(sh_server("stdout-closing-stdio", &script)).unwrap();
-        client.tools_list().unwrap();
-        assert_eq!(client.protocol_version().as_deref(), Some("2025-03-26"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn crashing_stdio_server_is_respawned_at_most_once() {
-        // 启动即退出的 server：探测后最多重启一次，握手再失败直接报错。
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let counter = std::env::temp_dir().join(format!(
-            "liveagent-mcp-spawns-{}-{nanos}",
-            std::process::id()
-        ));
-        let script = format!("printf x >> '{}'; exit 1", counter.display());
-        let mut client = McpClient::spawn(sh_server("crashing-stdio", &script)).unwrap();
-        assert!(client.tools_list().is_err());
-        let spawns = std::fs::read_to_string(&counter).unwrap_or_default().len();
-        let _ = std::fs::remove_file(&counter);
-        assert_eq!(spawns, 2);
     }
 }

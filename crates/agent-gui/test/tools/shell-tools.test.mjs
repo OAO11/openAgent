@@ -46,7 +46,6 @@ test("Bash tool keeps one Bash entry and uses Git Bash-first policy for Claude C
   const bundle = createShellTools({
     workdir: "/repo",
     providerId: "claude_code",
-    runtimePlatform: "windows",
   });
 
   assert.match(bundle.tools[0].description, /Windows runs Bash commands/);
@@ -105,7 +104,6 @@ test("Bash tool uses the same Git Bash-first policy for Codex", async () => {
   const bundle = createShellTools({
     workdir: "/repo",
     providerId: "codex",
-    runtimePlatform: "windows",
   });
 
   assert.match(bundle.tools[0].description, /Windows runs Bash commands/);
@@ -132,11 +130,11 @@ test("sandboxed one-shot Bash forwards the offline sandbox contract", async () =
           assert.equal(command, "shell_run");
           return {
             exit_code: 0,
-            shell: "zsh",
-            platform: "macos",
-            profile: "posix-zsh",
+            shell: "bash",
+            platform: "windows",
+            profile: "windows-git-bash",
             shell_family: "posix",
-            sandbox: "seatbelt",
+            sandbox: "appcontainer",
             stdout: "ready\n",
             stderr: "",
             stdout_truncated: false,
@@ -155,7 +153,6 @@ test("sandboxed one-shot Bash forwards the offline sandbox contract", async () =
   const bundle = createShellTools({
     workdir: "/repo",
     providerId: "codex",
-    runtimePlatform: "macos",
     managedProcessEnabled: false,
     resumableShellEnabled: false,
     sandbox: { enabled: true, allowNetwork: false },
@@ -167,7 +164,7 @@ test("sandboxed one-shot Bash forwards the offline sandbox contract", async () =
   assert.equal(calls.length, 1);
   assert.equal(calls[0].args.sandbox, true);
   assert.equal(calls[0].args.sandbox_allow_network, false);
-  assert.match(result.content[0].text, /sandbox: seatbelt/);
+  assert.match(result.content[0].text, /sandbox: appcontainer/);
 });
 
 test("sandboxed Bash describes credential masking only when the backend can mask reads", async () => {
@@ -185,7 +182,6 @@ test("sandboxed Bash describes credential masking only when the backend can mask
   const windowsOnline = createShellTools({
     workdir: "/repo",
     providerId: "codex",
-    runtimePlatform: "windows",
     managedProcessEnabled: false,
     resumableShellEnabled: false,
     sandbox: { enabled: true, allowNetwork: true },
@@ -196,22 +192,12 @@ test("sandboxed Bash describes credential masking only when the backend can mask
   const windowsOffline = createShellTools({
     workdir: "/repo",
     providerId: "codex",
-    runtimePlatform: "windows",
     managedProcessEnabled: false,
     resumableShellEnabled: false,
     sandbox: { enabled: true, allowNetwork: false },
   });
   assert.match(windowsOffline.tools[0].description, /credential dirs \(~\/\.ssh etc\.\) are masked/);
 
-  const macosOnline = createShellTools({
-    workdir: "/repo",
-    providerId: "codex",
-    runtimePlatform: "macos",
-    managedProcessEnabled: false,
-    resumableShellEnabled: false,
-    sandbox: { enabled: true, allowNetwork: true },
-  });
-  assert.match(macosOnline.tools[0].description, /credential dirs \(~\/\.ssh etc\.\) are masked/);
 });
 
 test("Bash tool schema allows larger timeout values but clamps for Codex", async () => {
@@ -311,7 +297,6 @@ test("Bash tool rejects background commands that keep stdio attached", async () 
   const bundle = createShellTools({
     workdir: "/repo",
     providerId: "claude_code",
-    runtimePlatform: "linux",
   });
 
   const result = await bundle.executeToolCall(
@@ -341,7 +326,6 @@ test("Bash tool rejects background commands when redirects belong to another com
   const bundle = createShellTools({
     workdir: "/repo",
     providerId: "claude_code",
-    runtimePlatform: "linux",
   });
 
   const result = await bundle.executeToolCall(
@@ -370,7 +354,6 @@ test("Bash tool rejects background commands with only stderr append redirected",
   const bundle = createShellTools({
     workdir: "/repo",
     providerId: "claude_code",
-    runtimePlatform: "linux",
   });
 
   const result = await bundle.executeToolCall(
@@ -399,7 +382,6 @@ test("Bash tool applies POSIX ampersand background validation on Windows", async
   const bundle = createShellTools({
     workdir: "/repo",
     providerId: "codex",
-    runtimePlatform: "windows",
   });
 
   const result = await bundle.executeToolCall(
@@ -443,7 +425,6 @@ test("Bash tool allows detached background commands on Windows", async () => {
   const bundle = createShellTools({
     workdir: "/repo",
     providerId: "codex",
-    runtimePlatform: "windows",
   });
 
   const result = await bundle.executeToolCall(
@@ -487,7 +468,6 @@ test("Bash tool hints about missing Git Bash when Windows falls back to PowerShe
   const bundle = createShellTools({
     workdir: "/repo",
     providerId: "claude_code",
-    runtimePlatform: "windows",
   });
 
   const result = await bundle.executeToolCall(createBashCall("export NAME=value"));
@@ -503,7 +483,6 @@ test("Bash tool does not hint about Git Bash when a Windows failure ran under Gi
   const bundle = createShellTools({
     workdir: "/repo",
     providerId: "claude_code",
-    runtimePlatform: "windows",
   });
 
   const result = await bundle.executeToolCall(createBashCall("exit 1"));
@@ -522,7 +501,7 @@ test("Bash tool allows background commands with detached stdio", async () => {
           assert.equal(command, "shell_run");
           return {
             exit_code: 0,
-            shell: "zsh",
+            shell: "bash",
             stdout: "",
             stderr: "",
             stdout_truncated: false,
@@ -594,7 +573,7 @@ test("ManagedProcess starts foreground commands through process manager", async 
               label: "dev",
               command: args.command,
               cwd: "/repo/app",
-              shell: "zsh",
+              shell: "bash",
               pid: 123,
               log_path: "/Users/me/.liveagent/process-logs/proc-1.log",
               started_at: 10,
@@ -655,7 +634,7 @@ test("ManagedProcess wait blocks through process manager", async () => {
               label: "dev",
               command: "echo ready; sleep 30",
               cwd: "/repo",
-              shell: "zsh",
+              shell: "bash",
               pid: 123,
               log_path: "/Users/me/.liveagent/process-logs/proc-1.log",
               started_at: 10,
@@ -716,7 +695,7 @@ test("sandboxed ManagedProcess forwards the offline sandbox contract", async () 
               label: null,
               command: args.command,
               cwd: "/repo",
-              shell: "zsh",
+              shell: "bash",
               pid: 124,
               log_path: "/tmp/proc-sandboxed.log",
               started_at: 10,
@@ -803,7 +782,7 @@ test("ManagedProcess abort stops a process returned after cancellation", async (
       label: "dev",
       command: "deno run --allow-net main.ts",
       cwd: "/repo",
-      shell: "zsh",
+      shell: "bash",
       pid: 123,
       log_path: "/tmp/proc-late.log",
       started_at: 10,
@@ -839,7 +818,6 @@ test("ManagedProcess rejects nested shell background operators", async () => {
   const bundle = createShellTools({
     workdir: "/repo",
     providerId: "claude_code",
-    runtimePlatform: "linux",
   });
 
   const result = await bundle.executeToolCall({
@@ -874,7 +852,6 @@ test("ManagedProcess rejects background ampersand commands on Windows", async ()
   const bundle = createShellTools({
     workdir: "/repo",
     providerId: "claude_code",
-    runtimePlatform: "windows",
   });
 
   const result = await bundle.executeToolCall({
@@ -900,7 +877,7 @@ test("Bash tool marks stdio-open shell responses as errors", async () => {
           assert.equal(command, "shell_run");
           return {
             exit_code: 0,
-            shell: "zsh",
+            shell: "bash",
             stdout: "ready\n",
             stderr: "LiveAgent warning: command exited, but stdout/stderr remained open after exit.",
             stdout_truncated: false,
@@ -939,7 +916,7 @@ test("Bash tool can execute from the fixed Skills root with relative cwd", async
           assert.equal(command, "shell_run");
           return {
             exit_code: 0,
-            shell: "zsh",
+            shell: "bash",
             stdout: "ok\n",
             stderr: "",
             stdout_truncated: false,
@@ -991,7 +968,7 @@ test("Bash tool allows enabled Skill scripts by direct absolute path without cd"
           assert.equal(command, "shell_run");
           return {
             exit_code: 0,
-            shell: "zsh",
+            shell: "bash",
             stdout: "ok\n",
             stderr: "",
             stdout_truncated: false,
@@ -1230,9 +1207,9 @@ test("resumable Bash yields a session without applying an implicit hard timeout"
             has_more: false,
             exit_code: null,
             duration_ms: 10_003,
-            shell: "zsh",
-            platform: "macos",
-            profile: "posix-zsh",
+            shell: "bash",
+            platform: "windows",
+            profile: "windows-git-bash",
             shell_family: "posix",
             timeout_ms: null,
           };
@@ -1305,7 +1282,6 @@ test("sandboxed resumable Bash forwards the sandbox contract to the session", as
   const bundle = createShellTools({
     workdir: "D:/workspace/project",
     providerId: "codex",
-    runtimePlatform: "windows",
     managedProcessEnabled: false,
     resumableShellEnabled: true,
     sandbox: { enabled: true, allowNetwork: true },
@@ -1534,8 +1510,8 @@ test("Bash tool spells out a provider-capped timeout instead of leaving the kill
           return {
             exit_code: -1,
             shell: "bash",
-            platform: "macos",
-            profile: "posix-bash",
+            platform: "windows",
+            profile: "windows-git-bash",
             shell_family: "posix",
             stdout: "",
             stderr: "",
@@ -1555,7 +1531,6 @@ test("Bash tool spells out a provider-capped timeout instead of leaving the kill
   const bundle = createShellTools({
     workdir: "/repo",
     providerId: "deepseek",
-    runtimePlatform: "macos",
   });
 
   const result = await bundle.executeToolCall(createBashCall("make build"));

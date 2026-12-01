@@ -278,26 +278,10 @@ fn copy_entry(source: &Path, dest: &Path, stats: &mut (u64, u64)) -> Result<(), 
     Ok(())
 }
 
-#[cfg(unix)]
-fn is_special_file(file_type: &fs::FileType) -> bool {
-    use std::os::unix::fs::FileTypeExt;
-    file_type.is_socket()
-        || file_type.is_fifo()
-        || file_type.is_block_device()
-        || file_type.is_char_device()
-}
-
-#[cfg(not(unix))]
 fn is_special_file(_file_type: &fs::FileType) -> bool {
     false
 }
 
-#[cfg(unix)]
-fn create_symlink(link: &Path, dest: &Path, _source: &Path) -> std::io::Result<()> {
-    std::os::unix::fs::symlink(link, dest)
-}
-
-#[cfg(windows)]
 fn create_symlink(link: &Path, dest: &Path, source: &Path) -> std::io::Result<()> {
     if fs::metadata(source).map(|m| m.is_dir()).unwrap_or(false) {
         std::os::windows::fs::symlink_dir(link, dest)
@@ -400,56 +384,6 @@ mod tests {
         fs::create_dir_all(&finder_only).unwrap();
         fs::write(finder_only.join(".DS_Store"), b"x").unwrap();
         validate_target(&source, &finder_only, &default_root).unwrap();
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn migration_skips_sockets_and_fifos_and_keeps_symlinks_unresolved() {
-        use std::os::unix::net::UnixListener;
-        let temp = tempfile::tempdir().unwrap();
-        let default_root = temp.path().join(".liveagent");
-        seed(&default_root);
-        let profile = default_root.join("browser-profile");
-        fs::create_dir_all(&profile).unwrap();
-        // Unix socket paths are short-limited; keep the live socket outside the deep root.
-        let sockets = tempfile::Builder::new()
-            .prefix("s")
-            .tempdir_in("/tmp")
-            .unwrap();
-        let _live = UnixListener::bind(sockets.path().join("sock")).unwrap();
-        std::os::unix::fs::symlink(sockets.path().join("sock"), profile.join("SingletonSocket"))
-            .unwrap();
-        let _direct = UnixListener::bind(sockets.path().join("direct")).unwrap();
-        fs::rename(sockets.path().join("direct"), profile.join("direct.sock")).unwrap();
-        let fifo = profile.join("pipe");
-        assert!(std::process::Command::new("mkfifo")
-            .arg(&fifo)
-            .status()
-            .unwrap()
-            .success());
-        let target = temp.path().join("moved");
-
-        // Before the fix the FIFO's open() blocked forever; bound the test instead of hanging.
-        let (tx, rx) = std::sync::mpsc::channel();
-        let (source, dest, root) = (default_root.clone(), target.clone(), default_root.clone());
-        std::thread::spawn(move || {
-            let _ = tx.send(migrate_sync(&source, &dest, &root));
-        });
-        let (files, _) = rx
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .expect("migration must not block on special files")
-            .unwrap();
-
-        assert_eq!(files, 3, "two data files plus the symlink");
-        let link = target.join("browser-profile/SingletonSocket");
-        assert!(fs::symlink_metadata(&link)
-            .unwrap()
-            .file_type()
-            .is_symlink());
-        assert_eq!(fs::read_link(&link).unwrap(), sockets.path().join("sock"));
-        assert!(fs::symlink_metadata(target.join("browser-profile/pipe")).is_err());
-        assert!(fs::symlink_metadata(target.join("browser-profile/direct.sock")).is_err());
-        assert_eq!(read_pointer(&default_root), Some(target));
     }
 
     #[test]

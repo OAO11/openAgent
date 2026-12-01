@@ -3,8 +3,16 @@
 import { spawn } from "node:child_process";
 import { createWriteStream } from "node:fs";
 import { mkdir } from "node:fs/promises";
-import { dirname } from "node:path";
-import { connect } from "node:net";
+import { dirname, join } from "node:path";
+import { connect, createServer } from "node:net";
+import { once } from "node:events";
+
+export async function assertPortFree(port) {
+  const server = createServer();
+  server.listen(port, "127.0.0.1");
+  await once(server, "listening");
+  await new Promise((resolve, reject) => server.close(err => err ? reject(err) : resolve()));
+}
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -21,14 +29,20 @@ export async function startProcess(command, args, { env, cwd, logFile, name = co
       resolve({ code, signal });
     });
   });
-  child.once("error", (error) => log.write(`--- ${name} failed to start: ${error.message}\n`));
+  try { await once(child, "spawn"); } catch (error) { log.end(error.message); throw error; }
   return {
     child,
     name,
     exited,
     async stop(timeoutMs = 5000) {
       if (child.exitCode === null && child.signalCode === null) {
-        child.kill("SIGTERM");
+        if (process.platform === "win32") {
+          // The driver owns native-driver/app descendants; pnpm owns Vite.
+          // Never kill by image name: the user's installed app may be running.
+          const kill = spawn(join(process.env.SystemRoot, "System32", "taskkill.exe"), ["/PID", String(child.pid), "/T", "/F"], { env, windowsHide: true, stdio: "ignore" });
+          const [code] = await once(kill, "exit");
+          if (code && child.exitCode === null && child.signalCode === null) throw new Error(`Could not stop owned process tree ${child.pid}`);
+        } else child.kill("SIGTERM");
         const done = await Promise.race([exited.then(() => true), sleep(timeoutMs).then(() => false)]);
         if (!done) {
           child.kill("SIGKILL");

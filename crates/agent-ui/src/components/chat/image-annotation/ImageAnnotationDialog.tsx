@@ -477,7 +477,7 @@ function ImageAnnotationEditor(
     if (!canvas) return;
     const onWheel = (event: WheelEvent) => {
       event.preventDefault();
-      if (event.ctrlKey || event.metaKey) {
+      if (event.ctrlKey) {
         const box = canvas.getBoundingClientRect();
         zoomAt(Math.exp(-event.deltaY * 0.01), {
           x: event.clientX - box.left,
@@ -765,7 +765,7 @@ function ImageAnnotationEditor(
       return;
     }
     if (isTypingTarget(event.target) || event.nativeEvent.isComposing) return;
-    const mod = event.metaKey || event.ctrlKey;
+    const mod = event.ctrlKey;
     const key = event.key.toLowerCase();
     if (mod && key === "z") {
       event.preventDefault();
@@ -1027,7 +1027,7 @@ function ImageAnnotationEditor(
               variant="ghost"
               size="icon-sm"
               aria-label={t("chat.annotate.undo")}
-              title={`${t("chat.annotate.undo")} (Ctrl/⌘+Z)`}
+              title={`${t("chat.annotate.undo")} (Ctrl+Z)`}
               disabled={!history || !canUndo(history)}
               onClick={handleUndo}
             >
@@ -1038,7 +1038,7 @@ function ImageAnnotationEditor(
               variant="ghost"
               size="icon-sm"
               aria-label={t("chat.annotate.redo")}
-              title={`${t("chat.annotate.redo")} (Shift+Ctrl/⌘+Z)`}
+              title={`${t("chat.annotate.redo")} (Shift+Ctrl+Z)`}
               disabled={!history || !canRedo(history)}
               onClick={handleRedo}
             >

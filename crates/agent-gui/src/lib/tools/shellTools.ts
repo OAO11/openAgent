@@ -2,12 +2,7 @@ import type { Tool, ToolCall, ToolResultMessage } from "@liveagent/app/lib/agent
 import { invoke } from "@liveagent/app/shims/tauriCore";
 import { createUuid } from "@liveagent/ui/lib/shared/id";
 import { type TProperties, Type } from "typebox";
-import {
-  inferRuntimePlatform,
-  normalizeRuntimePlatform,
-  type RuntimePlatform,
-  runtimePlatformLabel,
-} from "../runtimePlatform";
+import { RUNTIME_PLATFORM } from "../runtimePlatform";
 import type { ProviderId } from "../settings";
 import {
   type BashTimeoutPolicy,
@@ -63,7 +58,7 @@ type ShellSessionResponse = {
   platform?: string;
   profile?: string;
   shell_family?: string;
-  /** Effective OS sandbox mechanism (for example seatbelt/bubblewrap/low-integrity-token). */
+  /** Effective OS sandbox mechanism (for example low-integrity-token). */
   sandbox?: string;
   timeout_ms?: number | null;
 };
@@ -461,16 +456,13 @@ function buildCancelledResult(params: {
   startedAt: number;
   effectiveTimeoutMs?: number;
   shell?: string;
-  runtimePlatform?: RuntimePlatform;
   timeoutPolicy: BashTimeoutPolicy;
 }): ToolResultMessage {
   const durationMs = Date.now() - params.startedAt;
   const details: ShellRunResponse = {
     exit_code: -1,
     shell: params.shell || "unknown",
-    platform: params.runtimePlatform,
-    profile: params.runtimePlatform === "windows" ? "windows-git-bash" : undefined,
-    shell_family: params.runtimePlatform ? "posix" : undefined,
+    platform: RUNTIME_PLATFORM,
     stdout: "",
     stderr: "Cancelled",
     stdout_truncated: false,
@@ -514,7 +506,6 @@ export type ShellSandboxSettings = {
 export function createShellTools(params: {
   workdir: string;
   providerId: ProviderId;
-  runtimePlatform?: RuntimePlatform;
   skillsRootEnabled?: boolean;
   skillsRootDir?: string;
   skillAccessPolicy?: SkillAccessPolicy;
@@ -525,26 +516,17 @@ export function createShellTools(params: {
   sandbox?: ShellSandboxSettings;
 }): BuiltinToolBundle {
   const timeoutPolicy = resolveBashTimeoutPolicy(params.providerId);
-  const runtimePlatform =
-    normalizeRuntimePlatform(params.runtimePlatform) ?? inferRuntimePlatform();
-  const platformLabel = runtimePlatformLabel(runtimePlatform);
   const sandboxEnabled = params.sandbox?.enabled === true;
   const sandboxAllowNetwork = params.sandbox?.allowNetwork !== false;
-  // Windows 联网沙箱是 Low IL token:只围写、不掩读。模型描述不得承诺 ~/.ssh
-  // 被掩蔽;断网(AppContainer)以及 macOS/Linux 才有读掩蔽。
-  const sandboxMasksCredentials =
-    sandboxEnabled && !(runtimePlatform === "windows" && sandboxAllowNetwork);
+  // Only the offline AppContainer sandbox masks credential reads.
+  const sandboxMasksCredentials = sandboxEnabled && !sandboxAllowNetwork;
   const sandboxPolicy = sandboxEnabled
     ? ` Sandbox mode is ON: commands run inside an OS-level sandbox — writes are limited to the workspace and temp dirs${
         sandboxMasksCredentials ? ", credential dirs (~/.ssh etc.) are masked" : ""
       }${sandboxAllowNetwork ? "" : ", and network access is blocked"}. "Operation not permitted" outside the workspace means the sandbox blocked it; do not retry with sudo — ask the user instead.`
     : "";
   const shellPolicy =
-    runtimePlatform === "windows"
-      ? "Windows runs Bash commands with Git Bash (POSIX semantics) when available, falling back to pwsh, then Windows PowerShell, then cmd only if Git Bash is not installed. Write POSIX/bash syntax by default: `export NAME=value`, `&&`, `/dev/null`, forward-slash paths. If the result header reports `shell_family: powershell` or `shell_family: cmd`, Git Bash is missing on this machine — switch to PowerShell syntax and suggest installing Git for Windows or setting LIVEAGENT_GIT_BASH_PATH."
-      : runtimePlatform === "macos"
-        ? "macOS runs Bash commands with POSIX shell syntax: zsh first, then Bash, then sh."
-        : "Linux runs Bash commands with POSIX shell syntax: Bash first, then zsh, then sh.";
+    "Windows runs Bash commands with Git Bash (POSIX semantics) when available, falling back to pwsh, then Windows PowerShell, then cmd only if Git Bash is not installed. Write POSIX/bash syntax by default: `export NAME=value`, `&&`, `/dev/null`, forward-slash paths. If the result header reports `shell_family: powershell` or `shell_family: cmd`, Git Bash is missing on this machine — switch to PowerShell syntax and suggest installing Git for Windows or setting LIVEAGENT_GIT_BASH_PATH.";
   const backgroundPolicy =
     "Background commands using `&` must detach stdout and stderr first, for example `nohup command > /tmp/liveagent-task.log 2>&1 < /dev/null &`; otherwise the tool rejects them because inherited pipes can keep Bash running forever. Prefer ManagedProcess for dev servers, watchers, or anything long-running.";
   const workdir = params.workdir;
@@ -760,10 +742,7 @@ export function createShellTools(params: {
       );
     }
 
-    if (
-      runtimePlatform === "windows" &&
-      (params.shellFamily === "powershell" || params.shellFamily === "cmd")
-    ) {
+    if (params.shellFamily === "powershell" || params.shellFamily === "cmd") {
       hints.push(
         `Hint: Git Bash was not found, so this command ran under ${
           params.shellFamily === "cmd" ? "cmd" : "PowerShell"
@@ -815,7 +794,7 @@ export function createShellTools(params: {
 
   const toolBash: Tool = {
     name: "Bash",
-    description: `Execute a non-interactive shell command on the local machine for builds, tests, package managers, external CLIs, curl/API calls, running Skill scripts, or explicitly requested shell work. Runtime platform: ${platformLabel}. ${shellPolicy}${sandboxPolicy} Reserve it for commands that truly require a shell — do NOT use Bash for file operations the dedicated tools handle: use Read/List/Glob/Grep instead of cat/ls/find/grep/rg for any workspace or Skill content; always use Delete for intentional workspace or Skill deletions instead of Bash, scripts, or deletion-oriented CLIs such as rm/rmdir/unlink/find -delete/git rm/git clean/PowerShell Remove-Item/cmd del, erase, or rd, because only structured Delete calls make deletions visible in Edited Files and file-ledger tracking; use Image instead of open/xdg-open/file paths to show pictures. Use curl with an explicit timeout such as \`--max-time 30\` for endpoint tests. ${backgroundPolicy} Running a Skill script: set cwd to \`skill://<enabled-skill>/scripts\` and run a relative command, or execute the absolute script path directly when that Skill is enabled. Use / as the path separator; Windows \\ is auto-normalized. Returns stdout, stderr, exit_code, platform, profile, shell_family, and the effective sandbox mechanism. ${allowResumableShell ? `Bash waits up to yield_time_ms (default 10000ms), then returns a session_id while the same command continues; use ProcessWait to continue waiting and ProcessStop to terminate it. Session responses report session_duration_ms as cumulative elapsed time from the original Bash start, so never add it across responses. Terminal statuses are completed, failed, cancelled, and timed_out. timeout_ms is an optional hard runtime limit and is capped at ${GLOBAL_BASH_MAX_TIMEOUT_MS}ms; omit it for no hard limit.` : `For ${timeoutPolicy.providerLabel}, timeout defaults to ${timeoutPolicy.defaultTimeoutMs}ms and is capped at ${timeoutPolicy.maxTimeoutMs}ms; larger timeout_ms values are accepted by the schema but clamped before execution.`} High risk: use carefully.`,
+    description: `Execute a non-interactive shell command on the local machine for builds, tests, package managers, external CLIs, curl/API calls, running Skill scripts, or explicitly requested shell work. Runtime platform: Windows. ${shellPolicy}${sandboxPolicy} Reserve it for commands that truly require a shell — do NOT use Bash for file operations the dedicated tools handle: use Read/List/Glob/Grep instead of cat/ls/find/grep/rg for any workspace or Skill content; always use Delete for intentional workspace or Skill deletions instead of Bash, scripts, or deletion-oriented CLIs such as rm/rmdir/unlink/find -delete/git rm/git clean/PowerShell Remove-Item/cmd del, erase, or rd, because only structured Delete calls make deletions visible in Edited Files and file-ledger tracking; use Image instead of launching a viewer or printing file paths to show pictures. Use curl with an explicit timeout such as \`--max-time 30\` for endpoint tests. ${backgroundPolicy} Running a Skill script: set cwd to \`skill://<enabled-skill>/scripts\` and run a relative command, or execute the absolute script path directly when that Skill is enabled. Use / as the path separator; Windows \\ is auto-normalized. Returns stdout, stderr, exit_code, platform, profile, shell_family, and the effective sandbox mechanism. ${allowResumableShell ? `Bash waits up to yield_time_ms (default 10000ms), then returns a session_id while the same command continues; use ProcessWait to continue waiting and ProcessStop to terminate it. Session responses report session_duration_ms as cumulative elapsed time from the original Bash start, so never add it across responses. Terminal statuses are completed, failed, cancelled, and timed_out. timeout_ms is an optional hard runtime limit and is capped at ${GLOBAL_BASH_MAX_TIMEOUT_MS}ms; omit it for no hard limit.` : `For ${timeoutPolicy.providerLabel}, timeout defaults to ${timeoutPolicy.defaultTimeoutMs}ms and is capped at ${timeoutPolicy.maxTimeoutMs}ms; larger timeout_ms values are accepted by the schema but clamped before execution.`} High risk: use carefully.`,
     parameters: strictToolParameters({
       command: Type.String({
         description: "Shell command to execute (prefer non-interactive, idempotent commands).",
@@ -883,7 +862,7 @@ export function createShellTools(params: {
 
   const toolManagedProcess: Tool = {
     name: "ManagedProcess",
-    description: `Start, inspect, wait for, read logs for, or stop a long-running local process such as a dev server, watcher, or preview server. Runtime platform: ${platformLabel}; commands use the same platform shell policy as Bash. Use this instead of detached shell/background syntax, but never use it to intentionally delete workspace or enabled Skill paths; use Delete so LiveAgent can track the deletion. action="start" runs a foreground command under LiveAgent process management, redirects stdout/stderr to a log file (line-buffered), and returns immediately with process_id, pid, and log_path. Do not use ProcessWait with that process_id — ProcessWait only accepts Bash session_id values. Use action="wait" to block until new log output arrives, the process exits, or yield_time_ms elapses. By default managed processes are terminated automatically when LiveAgent exits; pass isolated=true only when the user explicitly wants the service to outlive LiveAgent. Use action="status" to list or inspect processes, action="read_log" to read recent log output, and action="stop" to terminate the process tree.`,
+    description: `Start, inspect, wait for, read logs for, or stop a long-running local process such as a dev server, watcher, or preview server. Runtime platform: Windows; commands use the same platform shell policy as Bash. Use this instead of detached shell/background syntax, but never use it to intentionally delete workspace or enabled Skill paths; use Delete so LiveAgent can track the deletion. action="start" runs a foreground command under LiveAgent process management, redirects stdout/stderr to a log file (line-buffered), and returns immediately with process_id, pid, and log_path. Do not use ProcessWait with that process_id — ProcessWait only accepts Bash session_id values. Use action="wait" to block until new log output arrives, the process exits, or yield_time_ms elapses. By default managed processes are terminated automatically when LiveAgent exits; pass isolated=true only when the user explicitly wants the service to outlive LiveAgent. Use action="status" to list or inspect processes, action="read_log" to read recent log output, and action="stop" to terminate the process tree.`,
     parameters: strictToolParameters({
       action: Type.Union(
         [
@@ -1374,7 +1353,6 @@ export function createShellTools(params: {
         toolCall,
         command,
         startedAt: now,
-        runtimePlatform,
         timeoutPolicy,
       });
     }
@@ -1632,7 +1610,6 @@ export function createShellTools(params: {
           cwd: formatResolvedTarget(cwdResolved),
           startedAt: now,
           effectiveTimeoutMs: timeout_ms,
-          runtimePlatform,
           timeoutPolicy,
         });
       }

@@ -29,7 +29,6 @@ test("prepare CLI builds a cold patched artifact when the builder imports prepar
       patches: [{ file: "openagent-fixture.patch", sha256: hash(patch) }],
       platforms: {
         [target]: { goos: "windows", goarch: "amd64", assets: { backend: "k-brain-windows-x64.exe", computer: "k-brain-computer-windows-x64.exe" } },
-        "aarch64-pc-windows-msvc": { goos: "windows", goarch: "arm64", assets: { backend: "k-brain-windows-arm64.exe", computer: "k-brain-computer-windows-arm64.exe" } },
       },
     };
     await writeFile(join(scripts, "kbrain.lock.json"), JSON.stringify(lock));
@@ -71,18 +70,12 @@ export async function buildSource(options) {
     const cache = join(directory, ".liveagent/kbrain-artifact");
     const recordPath = join(cache, "kbrain-artifact.json");
     const original = await readFile(recordPath, "utf8");
-    const explicit = runPrepare(nextTarget, "--artifact-dir", cache);
-    assert.equal(explicit.status, 1, explicit.stderr);
-    assert.match(explicit.stderr, /artifact asset\/target mismatch/);
-    assert.equal(await readFile(recordPath, "utf8"), original);
-
-    const switched = runPrepare(nextTarget);
-    assert.equal(switched.status, 0, switched.stderr);
-    const rebuilt = JSON.parse(await readFile(recordPath, "utf8"));
-    assert.deepEqual(rebuilt.platforms[nextTarget].assets, lock.platforms[nextTarget].assets);
-    const switchedReceipt = JSON.parse(await readFile(join(output, `k-brain-${nextTarget}.exe.json`), "utf8"));
-    assert.equal(switchedReceipt.target, nextTarget);
-    assert.deepEqual(switchedReceipt.assets, lock.platforms[nextTarget].assets);
+    for (const extra of [[], ["--artifact-dir", cache]]) {
+      const refused = runPrepare(nextTarget, ...extra);
+      assert.equal(refused.status, 1, refused.stderr);
+      assert.match(refused.stderr, /Unsupported K-brain target/);
+      assert.equal(await readFile(recordPath, "utf8"), original);
+    }
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

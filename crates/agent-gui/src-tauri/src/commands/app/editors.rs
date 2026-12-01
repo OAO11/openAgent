@@ -2,8 +2,8 @@
 //! opens workspace files or folders (optionally at a line) in one of them.
 //!
 //! Detection is data-driven: `EDITOR_SPECS` lists every supported editor with
-//! the places it installs on each platform (macOS app bundles, Windows install
-//! directories and App Paths, CLI launchers on PATH). All filesystem, PATH and
+//! Windows install
+//! directories, App Paths, and CLI launchers on PATH. All filesystem, PATH and
 //! registry lookups go through `EditorProbe`, so the detection table and the
 //! command construction are unit-tested without touching the host. Results are
 //! cached for the session; a refresh request re-runs detection.
@@ -21,25 +21,6 @@ use serde::Serialize;
 
 use crate::commands::fs::{resolve_workspace_launch_target, FsCommandError};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum HostOs {
-    MacOs,
-    Windows,
-    Linux,
-}
-
-impl HostOs {
-    fn current() -> Self {
-        if cfg!(target_os = "macos") {
-            HostOs::MacOs
-        } else if cfg!(target_os = "windows") {
-            HostOs::Windows
-        } else {
-            HostOs::Linux
-        }
-    }
-}
-
 /// How an editor's launcher takes a line (and column) to jump to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum EditorFamily {
@@ -49,8 +30,6 @@ enum EditorFamily {
     PathSuffix,
     /// JetBrains launchers: `--line <line> [--column <column>] <path>`.
     JetBrains,
-    /// Xcode through `xed`: `--line <line> <path>`.
-    Xcode,
 }
 
 /// Base directory of a Windows install location.
@@ -75,11 +54,6 @@ struct EditorSpec {
     id: &'static str,
     name: &'static str,
     family: EditorFamily,
-    /// macOS app bundle names, looked up in /Applications and ~/Applications.
-    mac_apps: &'static [&'static str],
-    /// Launchers that accept line arguments, relative to the app bundle
-    /// (or absolute, e.g. `/usr/bin/xed`). The first existing one is used.
-    mac_line_launchers: &'static [&'static str],
     /// Windows install locations, relative to their base directory.
     windows_paths: &'static [(WinBase, &'static str)],
     /// Executable names registered under the Windows "App Paths" key.
@@ -92,15 +66,11 @@ struct EditorSpec {
 }
 
 macro_rules! jetbrains_ide {
-    ($id:literal, $name:literal, [$($app:literal),+], $launcher:literal, $win_prefix:literal, $win_exe:literal, [$($cmd:literal),+]) => {
+    ($id:literal, $name:literal, $launcher:literal, $win_prefix:literal, $win_exe:literal, [$($cmd:literal),+]) => {
         EditorSpec {
             id: $id,
             name: $name,
             family: EditorFamily::JetBrains,
-            mac_apps: &[$($app),+],
-            // JetBrains IDEs are relaunched through LaunchServices with
-            // `open -na <app> --args --line`, which forwards to a running IDE.
-            mac_line_launchers: &[],
             windows_paths: &[],
             windows_app_paths: &[$win_exe],
             windows_jetbrains: Some(($win_prefix, $win_exe)),
@@ -116,8 +86,6 @@ static EDITOR_SPECS: &[EditorSpec] = &[
         id: "vscode",
         name: "VS Code",
         family: EditorFamily::VsCode,
-        mac_apps: &["Visual Studio Code.app"],
-        mac_line_launchers: &["Contents/Resources/app/bin/code"],
         windows_paths: &[
             (
                 WinBase::LocalAppData,
@@ -133,11 +101,6 @@ static EDITOR_SPECS: &[EditorSpec] = &[
         id: "cursor",
         name: "Cursor",
         family: EditorFamily::VsCode,
-        mac_apps: &["Cursor.app"],
-        mac_line_launchers: &[
-            "Contents/Resources/app/bin/cursor",
-            "Contents/Resources/app/bin/code",
-        ],
         windows_paths: &[
             (WinBase::LocalAppData, r"Programs\cursor\Cursor.exe"),
             (WinBase::ProgramFiles, r"Cursor\Cursor.exe"),
@@ -150,8 +113,6 @@ static EDITOR_SPECS: &[EditorSpec] = &[
         id: "windsurf",
         name: "Windsurf",
         family: EditorFamily::VsCode,
-        mac_apps: &["Windsurf.app"],
-        mac_line_launchers: &["Contents/Resources/app/bin/windsurf"],
         windows_paths: &[
             (WinBase::LocalAppData, r"Programs\Windsurf\Windsurf.exe"),
             (WinBase::ProgramFiles, r"Windsurf\Windsurf.exe"),
@@ -164,23 +125,18 @@ static EDITOR_SPECS: &[EditorSpec] = &[
         id: "zed",
         name: "Zed",
         family: EditorFamily::PathSuffix,
-        mac_apps: &["Zed.app"],
-        mac_line_launchers: &["Contents/MacOS/cli"],
         windows_paths: &[
             (WinBase::LocalAppData, r"Programs\Zed\bin\zed.exe"),
             (WinBase::LocalAppData, r"Programs\Zed\Zed.exe"),
         ],
         windows_app_paths: &[],
         windows_jetbrains: None,
-        // `zeditor` / `zedit` are the names some Linux distributions ship.
-        commands: &["zed", "zeditor", "zedit"],
+        commands: &["zed"],
     },
     EditorSpec {
         id: "sublime",
         name: "Sublime Text",
         family: EditorFamily::PathSuffix,
-        mac_apps: &["Sublime Text.app"],
-        mac_line_launchers: &["Contents/SharedSupport/bin/subl"],
         windows_paths: &[
             (WinBase::ProgramFiles, r"Sublime Text\subl.exe"),
             (WinBase::ProgramFiles, r"Sublime Text 3\subl.exe"),
@@ -193,11 +149,6 @@ static EDITOR_SPECS: &[EditorSpec] = &[
         id: "vscode-insiders",
         name: "VS Code Insiders",
         family: EditorFamily::VsCode,
-        mac_apps: &["Visual Studio Code - Insiders.app"],
-        mac_line_launchers: &[
-            "Contents/Resources/app/bin/code-insiders",
-            "Contents/Resources/app/bin/code",
-        ],
         windows_paths: &[
             (
                 WinBase::LocalAppData,
@@ -215,12 +166,6 @@ static EDITOR_SPECS: &[EditorSpec] = &[
     jetbrains_ide!(
         "intellij-idea",
         "IntelliJ IDEA",
-        [
-            "IntelliJ IDEA.app",
-            "IntelliJ IDEA Ultimate.app",
-            "IntelliJ IDEA CE.app",
-            "IntelliJ IDEA Community Edition.app"
-        ],
         "idea",
         "IntelliJ IDEA",
         "idea64.exe",
@@ -233,7 +178,6 @@ static EDITOR_SPECS: &[EditorSpec] = &[
     jetbrains_ide!(
         "webstorm",
         "WebStorm",
-        ["WebStorm.app"],
         "webstorm",
         "WebStorm",
         "webstorm64.exe",
@@ -242,12 +186,6 @@ static EDITOR_SPECS: &[EditorSpec] = &[
     jetbrains_ide!(
         "pycharm",
         "PyCharm",
-        [
-            "PyCharm.app",
-            "PyCharm Professional Edition.app",
-            "PyCharm CE.app",
-            "PyCharm Community Edition.app"
-        ],
         "pycharm",
         "PyCharm",
         "pycharm64.exe",
@@ -256,7 +194,6 @@ static EDITOR_SPECS: &[EditorSpec] = &[
     jetbrains_ide!(
         "goland",
         "GoLand",
-        ["GoLand.app"],
         "goland",
         "GoLand",
         "goland64.exe",
@@ -265,7 +202,6 @@ static EDITOR_SPECS: &[EditorSpec] = &[
     jetbrains_ide!(
         "clion",
         "CLion",
-        ["CLion.app"],
         "clion",
         "CLion",
         "clion64.exe",
@@ -274,24 +210,11 @@ static EDITOR_SPECS: &[EditorSpec] = &[
     jetbrains_ide!(
         "rustrover",
         "RustRover",
-        ["RustRover.app"],
         "rustrover",
         "RustRover",
         "rustrover64.exe",
         ["rustrover64"]
     ),
-    EditorSpec {
-        id: "xcode",
-        name: "Xcode",
-        family: EditorFamily::Xcode,
-        mac_apps: &["Xcode.app"],
-        mac_line_launchers: &["/usr/bin/xed"],
-        windows_paths: &[],
-        windows_app_paths: &[],
-        windows_jetbrains: None,
-        // Xcode is macOS-only; `xed` alone (Command Line Tools) is no editor.
-        commands: &[],
-    },
 ];
 
 fn spec_by_id(id: &str) -> Option<&'static EditorSpec> {
@@ -301,11 +224,9 @@ fn spec_by_id(id: &str) -> Option<&'static EditorSpec> {
 /// Host lookups used by detection; the real implementation reads the
 /// filesystem, environment and (on Windows) the registry.
 pub(crate) trait EditorProbe {
-    fn is_dir(&self, path: &Path) -> bool;
     fn is_file(&self, path: &Path) -> bool;
     /// Entry names of a directory (empty when it is missing).
     fn list_dir(&self, path: &Path) -> Vec<String>;
-    fn home_dir(&self) -> Option<PathBuf>;
     /// A directory-valued environment variable such as `LOCALAPPDATA`.
     fn env_dir(&self, key: &str) -> Option<PathBuf>;
     /// Absolute PATH entries (relative entries are dropped by the caller).
@@ -314,23 +235,10 @@ pub(crate) trait EditorProbe {
     fn windows_app_path(&self, exe: &str) -> Option<PathBuf>;
 }
 
-/// How a detected editor is started.
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum EditorInstall {
-    /// A macOS app bundle, opened through LaunchServices (`open -a`). The
-    /// optional launcher accepts line arguments.
-    MacApp {
-        app: PathBuf,
-        line_launcher: Option<PathBuf>,
-    },
-    /// An executable or launcher script started directly.
-    Executable(PathBuf),
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DetectedEditor {
     spec: &'static EditorSpec,
-    install: EditorInstall,
+    install: PathBuf,
 }
 
 impl PartialEq for EditorSpec {
@@ -371,43 +279,21 @@ fn join_windows_relative(base: &Path, relative: &str) -> PathBuf {
 }
 
 /// Extra CLI directories a GUI-launched process may not have on PATH
-/// (macOS apps started from Finder get launchd's minimal PATH).
-fn extra_command_dirs(os: HostOs, probe: &dyn EditorProbe) -> Vec<PathBuf> {
-    let home = probe.home_dir();
+/// (including JetBrains Toolbox scripts).
+fn extra_command_dirs(probe: &dyn EditorProbe) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    match os {
-        HostOs::MacOs => {
-            dirs.push(PathBuf::from("/opt/homebrew/bin"));
-            dirs.push(PathBuf::from("/usr/local/bin"));
-            if let Some(home) = &home {
-                dirs.push(home.join(".local/bin"));
-                dirs.push(home.join("Library/Application Support/JetBrains/Toolbox/scripts"));
-            }
-        }
-        HostOs::Linux => {
-            dirs.push(PathBuf::from("/usr/local/bin"));
-            dirs.push(PathBuf::from("/usr/bin"));
-            dirs.push(PathBuf::from("/snap/bin"));
-            if let Some(home) = &home {
-                dirs.push(home.join(".local/bin"));
-                dirs.push(home.join(".local/share/JetBrains/Toolbox/scripts"));
-            }
-        }
-        HostOs::Windows => {
-            if let Some(local) = probe.env_dir(WinBase::LocalAppData.env_key()) {
-                dirs.push(join_windows_relative(&local, r"JetBrains\Toolbox\scripts"));
-            }
-        }
+    if let Some(local) = probe.env_dir(WinBase::LocalAppData.env_key()) {
+        dirs.push(join_windows_relative(&local, r"JetBrains\Toolbox\scripts"));
     }
     dirs
 }
 
-fn command_dirs(os: HostOs, probe: &dyn EditorProbe) -> Vec<PathBuf> {
+fn command_dirs(probe: &dyn EditorProbe) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
     for dir in probe
         .path_dirs()
         .into_iter()
-        .chain(extra_command_dirs(os, probe))
+        .chain(extra_command_dirs(probe))
     {
         // Never resolve launchers relative to the current directory.
         if dir.is_absolute() && !dirs.contains(&dir) {
@@ -417,25 +303,17 @@ fn command_dirs(os: HostOs, probe: &dyn EditorProbe) -> Vec<PathBuf> {
     dirs
 }
 
-fn command_file_names(os: HostOs, command: &str) -> Vec<String> {
-    match os {
-        HostOs::Windows => [".exe", ".cmd", ".bat"]
-            .iter()
-            .map(|ext| format!("{command}{ext}"))
-            .collect(),
-        HostOs::MacOs | HostOs::Linux => vec![command.to_string()],
-    }
+fn command_file_names(command: &str) -> Vec<String> {
+    [".exe", ".cmd", ".bat"]
+        .iter()
+        .map(|ext| format!("{command}{ext}"))
+        .collect()
 }
 
-fn find_command(
-    os: HostOs,
-    probe: &dyn EditorProbe,
-    dirs: &[PathBuf],
-    commands: &[&str],
-) -> Option<PathBuf> {
+fn find_command(probe: &dyn EditorProbe, dirs: &[PathBuf], commands: &[&str]) -> Option<PathBuf> {
     for command in commands {
         for dir in dirs {
-            for file_name in command_file_names(os, command) {
+            for file_name in command_file_names(command) {
                 let candidate = dir.join(file_name);
                 if probe.is_file(&candidate) {
                     return Some(candidate);
@@ -444,30 +322,6 @@ fn find_command(
         }
     }
     None
-}
-
-fn detect_mac_app(probe: &dyn EditorProbe, spec: &EditorSpec) -> Option<EditorInstall> {
-    let mut roots = vec![PathBuf::from("/Applications")];
-    if let Some(home) = probe.home_dir() {
-        roots.push(home.join("Applications"));
-    }
-    let app = roots
-        .iter()
-        .flat_map(|root| spec.mac_apps.iter().map(move |name| root.join(name)))
-        .find(|candidate| probe.is_dir(candidate))?;
-    let line_launcher = spec
-        .mac_line_launchers
-        .iter()
-        .map(|launcher| {
-            let launcher = Path::new(launcher);
-            if launcher.is_absolute() {
-                launcher.to_path_buf()
-            } else {
-                app.join(launcher)
-            }
-        })
-        .find(|candidate| probe.is_file(candidate));
-    Some(EditorInstall::MacApp { app, line_launcher })
 }
 
 fn detect_windows_install(probe: &dyn EditorProbe, spec: &EditorSpec) -> Option<PathBuf> {
@@ -510,21 +364,13 @@ fn detect_windows_install(probe: &dyn EditorProbe, spec: &EditorSpec) -> Option<
 }
 
 /// Detects the installed editors, in `EDITOR_SPECS` order.
-pub(crate) fn detect_editors(os: HostOs, probe: &dyn EditorProbe) -> Vec<DetectedEditor> {
-    let dirs = command_dirs(os, probe);
+pub(crate) fn detect_editors(probe: &dyn EditorProbe) -> Vec<DetectedEditor> {
+    let dirs = command_dirs(probe);
     EDITOR_SPECS
         .iter()
         .filter_map(|spec| {
-            let install = match os {
-                HostOs::MacOs => detect_mac_app(probe, spec),
-                HostOs::Windows => {
-                    detect_windows_install(probe, spec).map(EditorInstall::Executable)
-                }
-                HostOs::Linux => None,
-            }
-            .or_else(|| {
-                find_command(os, probe, &dirs, spec.commands).map(EditorInstall::Executable)
-            })?;
+            let install = detect_windows_install(probe, spec)
+                .or_else(|| find_command(probe, &dirs, spec.commands))?;
             Some(DetectedEditor { spec, install })
         })
         .collect()
@@ -569,15 +415,8 @@ fn editor_args(family: EditorFamily, target: &Path, location: EditorLocation) ->
             args.push(target.as_os_str().to_os_string());
             args
         }
-        EditorFamily::Xcode => vec![
-            "--line".into(),
-            line.to_string().into(),
-            target.as_os_str().to_os_string(),
-        ],
     }
 }
-
-const MAC_OPEN: &str = "/usr/bin/open";
 
 /// Builds the command that opens `target` in `editor`. Folders never carry a
 /// line; a zero line or column is treated as absent.
@@ -593,51 +432,15 @@ pub(crate) fn build_launch_plan(
         column: line.and(location.column.filter(|column| *column > 0)),
     };
     let family = editor.spec.family;
-    match &editor.install {
-        EditorInstall::Executable(program) => LaunchPlan {
-            program: program.clone(),
-            args: editor_args(family, target, location),
-        },
-        EditorInstall::MacApp { app, line_launcher } => {
-            match (location.line, line_launcher, family) {
-                (Some(_), Some(launcher), _) => LaunchPlan {
-                    program: launcher.clone(),
-                    args: editor_args(family, target, location),
-                },
-                // JetBrains documents `open -na <app> --args ...` for passing
-                // command-line options to an IDE bundle.
-                (Some(_), None, EditorFamily::JetBrains) => {
-                    let mut args: Vec<OsString> = vec![
-                        "-na".into(),
-                        app.as_os_str().to_os_string(),
-                        "--args".into(),
-                    ];
-                    args.extend(editor_args(family, target, location));
-                    LaunchPlan {
-                        program: PathBuf::from(MAC_OPEN),
-                        args,
-                    }
-                }
-                _ => LaunchPlan {
-                    program: PathBuf::from(MAC_OPEN),
-                    args: vec![
-                        "-a".into(),
-                        app.as_os_str().to_os_string(),
-                        target.as_os_str().to_os_string(),
-                    ],
-                },
-            }
-        }
+    LaunchPlan {
+        program: editor.install.clone(),
+        args: editor_args(family, target, location),
     }
 }
 
 struct SystemProbe;
 
 impl EditorProbe for SystemProbe {
-    fn is_dir(&self, path: &Path) -> bool {
-        path.is_dir()
-    }
-
     fn is_file(&self, path: &Path) -> bool {
         path.is_file()
     }
@@ -653,10 +456,6 @@ impl EditorProbe for SystemProbe {
             .unwrap_or_default()
     }
 
-    fn home_dir(&self) -> Option<PathBuf> {
-        dirs::home_dir()
-    }
-
     fn env_dir(&self, key: &str) -> Option<PathBuf> {
         std::env::var_os(key)
             .map(PathBuf::from)
@@ -670,19 +469,12 @@ impl EditorProbe for SystemProbe {
     }
 
     fn windows_app_path(&self, exe: &str) -> Option<PathBuf> {
-        #[cfg(windows)]
         {
             windows_registry::app_path(exe)
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = exe;
-            None
         }
     }
 }
 
-#[cfg(windows)]
 mod windows_registry {
     use std::path::PathBuf;
     use windows_sys::Win32::Foundation::NO_ERROR;
@@ -746,7 +538,7 @@ fn detected_editors(refresh: bool) -> Arc<Vec<DetectedEditor>> {
         }
     }
     // Detect outside the lock; a concurrent first call at worst detects twice.
-    let editors = Arc::new(detect_editors(HostOs::current(), &SystemProbe));
+    let editors = Arc::new(detect_editors(&SystemProbe));
     if let Ok(mut guard) = cache.lock() {
         *guard = Some(editors.clone());
     }
@@ -852,7 +644,6 @@ mod tests {
         env: BTreeMap<String, PathBuf>,
         path: Vec<PathBuf>,
         app_paths: BTreeMap<String, PathBuf>,
-        home: Option<PathBuf>,
     }
 
     impl FakeProbe {
@@ -872,10 +663,6 @@ mod tests {
             self.path.push(PathBuf::from(dir));
             self
         }
-        fn home(mut self, home: &str) -> Self {
-            self.home = Some(PathBuf::from(home));
-            self
-        }
         fn app_path(mut self, exe: &str, path: &str) -> Self {
             self.app_paths.insert(exe.to_string(), PathBuf::from(path));
             self
@@ -883,9 +670,6 @@ mod tests {
     }
 
     impl EditorProbe for FakeProbe {
-        fn is_dir(&self, path: &Path) -> bool {
-            self.dirs.contains(path)
-        }
         fn is_file(&self, path: &Path) -> bool {
             self.files.contains(path)
         }
@@ -896,9 +680,6 @@ mod tests {
                 .filter_map(|dir| dir.file_name())
                 .map(|name| name.to_string_lossy().into_owned())
                 .collect()
-        }
-        fn home_dir(&self) -> Option<PathBuf> {
-            self.home.clone()
         }
         fn env_dir(&self, key: &str) -> Option<PathBuf> {
             self.env.get(key).cloned()
@@ -932,11 +713,7 @@ mod tests {
         for spec in EDITOR_SPECS {
             assert!(seen.insert(spec.id), "duplicate editor id {}", spec.id);
             assert!(!spec.name.is_empty());
-            assert!(
-                !spec.mac_apps.is_empty() || !spec.commands.is_empty(),
-                "{} is undetectable",
-                spec.id
-            );
+            assert!(!spec.commands.is_empty(), "{} is undetectable", spec.id);
         }
         for required in [
             "vscode",
@@ -951,7 +728,6 @@ mod tests {
             "goland",
             "clion",
             "rustrover",
-            "xcode",
         ] {
             assert!(seen.contains(required), "missing {required}");
         }
@@ -959,178 +735,63 @@ mod tests {
 
     #[test]
     fn nothing_installed_detects_nothing() {
-        for os in [HostOs::MacOs, HostOs::Windows, HostOs::Linux] {
-            assert!(detect_editors(os, &FakeProbe::default().home("/home/u")).is_empty());
-        }
-    }
-
-    #[test]
-    fn macos_detects_bundles_in_both_application_dirs_in_table_order() {
-        let probe = FakeProbe::default()
-            .home("/Users/u")
-            .dir("/Applications/Zed.app")
-            .file("/Applications/Zed.app/Contents/MacOS/cli")
-            .dir("/Applications/Visual Studio Code.app")
-            .file("/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code")
-            .dir("/Users/u/Applications/PyCharm CE.app")
-            .dir("/Applications/Xcode.app");
-        let editors = detect_editors(HostOs::MacOs, &probe);
-        assert_eq!(ids(&editors), ["vscode", "zed", "pycharm", "xcode"]);
-        assert_eq!(
-            find(&editors, "pycharm").install,
-            EditorInstall::MacApp {
-                app: PathBuf::from("/Users/u/Applications/PyCharm CE.app"),
-                line_launcher: None,
-            }
-        );
-        assert_eq!(
-            find(&editors, "vscode").install,
-            EditorInstall::MacApp {
-                app: PathBuf::from("/Applications/Visual Studio Code.app"),
-                line_launcher: Some(PathBuf::from(
-                    "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"
-                )),
-            }
-        );
-        // No /usr/bin/xed: Xcode still opens, just without a line launcher.
-        assert_eq!(
-            find(&editors, "xcode").install,
-            EditorInstall::MacApp {
-                app: PathBuf::from("/Applications/Xcode.app"),
-                line_launcher: None,
-            }
-        );
-    }
-
-    #[test]
-    fn macos_falls_back_to_cli_in_extra_dirs_when_no_bundle_exists() {
-        // GUI apps get launchd's PATH; Homebrew and Toolbox dirs are added.
-        let probe = FakeProbe::default()
-            .home("/Users/u")
-            .path_dir("/usr/bin")
-            .file("/opt/homebrew/bin/subl")
-            .file("/Users/u/Library/Application Support/JetBrains/Toolbox/scripts/goland");
-        let editors = detect_editors(HostOs::MacOs, &probe);
-        assert_eq!(ids(&editors), ["sublime", "goland"]);
-        assert_eq!(
-            find(&editors, "goland").install,
-            EditorInstall::Executable(PathBuf::from(
-                "/Users/u/Library/Application Support/JetBrains/Toolbox/scripts/goland"
-            ))
-        );
-    }
-
-    #[test]
-    fn xcode_is_not_detected_from_xed_alone() {
-        let probe = FakeProbe::default()
-            .home("/Users/u")
-            .path_dir("/usr/bin")
-            .file("/usr/bin/xed");
-        assert!(detect_editors(HostOs::MacOs, &probe).is_empty());
-    }
-
-    #[test]
-    fn linux_detects_cli_launchers_and_ignores_relative_path_entries() {
-        let probe = FakeProbe::default()
-            .home("/home/u")
-            .path_dir(".")
-            .path_dir("node_modules/.bin")
-            .path_dir("/usr/bin")
-            .file("./code")
-            .file("node_modules/.bin/cursor")
-            .file("/usr/bin/zeditor")
-            .file("/snap/bin/intellij-idea-community")
-            .file("/home/u/.local/share/JetBrains/Toolbox/scripts/rustrover")
-            .file("/home/u/.local/bin/windsurf");
-        let editors = detect_editors(HostOs::Linux, &probe);
-        assert_eq!(
-            ids(&editors),
-            ["windsurf", "zed", "intellij-idea", "rustrover"]
-        );
-        assert_eq!(
-            find(&editors, "zed").install,
-            EditorInstall::Executable(PathBuf::from("/usr/bin/zeditor"))
-        );
-    }
-
-    #[test]
-    fn linux_never_reports_xcode_or_mac_bundles() {
-        let probe = FakeProbe::default()
-            .home("/home/u")
-            .dir("/Applications/Xcode.app")
-            .dir("/Applications/Visual Studio Code.app");
-        assert!(detect_editors(HostOs::Linux, &probe).is_empty());
+        assert!(detect_editors(&FakeProbe::default()).is_empty());
     }
 
     #[test]
     fn windows_detects_install_dirs_app_paths_jetbrains_and_path() {
-        // Drive paths are spelled Unix-style so the test runs on every host;
-        // the table's backslash paths are joined segment by segment.
         let probe = FakeProbe::default()
-            .env("LOCALAPPDATA", "/c/Users/u/AppData/Local")
-            .env("ProgramFiles", "/c/Program Files")
-            .path_dir("/c/bin")
-            .file("/c/Users/u/AppData/Local/Programs/Microsoft VS Code/Code.exe")
-            .app_path("sublime_text.exe", "/d/Apps/Sublime/sublime_text.exe")
-            .file("/d/Apps/Sublime/sublime_text.exe")
-            .dir("/c/Program Files/JetBrains")
-            .dir("/c/Program Files/JetBrains/WebStorm 2023.3")
-            .file("/c/Program Files/JetBrains/WebStorm 2023.3/bin/webstorm64.exe")
-            .dir("/c/Program Files/JetBrains/WebStorm 2024.2")
-            .file("/c/Program Files/JetBrains/WebStorm 2024.2/bin/webstorm64.exe")
-            .file("/c/bin/cursor.cmd")
-            .file("/c/Users/u/AppData/Local/JetBrains/Toolbox/scripts/clion.cmd");
-        let editors = detect_editors(HostOs::Windows, &probe);
+            .env("LOCALAPPDATA", "C:/Users/u/AppData/Local")
+            .env("ProgramFiles", "C:/Program Files")
+            .path_dir("C:/bin")
+            .file("C:/Users/u/AppData/Local/Programs/Microsoft VS Code/Code.exe")
+            .app_path("sublime_text.exe", "D:/Apps/Sublime/sublime_text.exe")
+            .file("D:/Apps/Sublime/sublime_text.exe")
+            .dir("C:/Program Files/JetBrains")
+            .dir("C:/Program Files/JetBrains/WebStorm 2023.3")
+            .file("C:/Program Files/JetBrains/WebStorm 2023.3/bin/webstorm64.exe")
+            .dir("C:/Program Files/JetBrains/WebStorm 2024.2")
+            .file("C:/Program Files/JetBrains/WebStorm 2024.2/bin/webstorm64.exe")
+            .file("C:/bin/cursor.cmd")
+            .file("C:/Users/u/AppData/Local/JetBrains/Toolbox/scripts/clion.cmd");
+        let editors = detect_editors(&probe);
         assert_eq!(
             ids(&editors),
             ["vscode", "cursor", "sublime", "webstorm", "clion"]
         );
-        let path = |editor: &DetectedEditor| match &editor.install {
-            EditorInstall::Executable(path) => path.clone(),
-            other => panic!("unexpected install {other:?}"),
-        };
+        let path = |editor: &DetectedEditor| editor.install.clone();
         assert_eq!(
             path(find(&editors, "vscode")),
-            PathBuf::from("/c/Users/u/AppData/Local/Programs/Microsoft VS Code/Code.exe")
+            PathBuf::from("C:/Users/u/AppData/Local/Programs/Microsoft VS Code/Code.exe")
         );
         assert_eq!(
             path(find(&editors, "webstorm")),
-            PathBuf::from("/c/Program Files/JetBrains/WebStorm 2024.2/bin/webstorm64.exe")
+            PathBuf::from("C:/Program Files/JetBrains/WebStorm 2024.2/bin/webstorm64.exe")
         );
         assert_eq!(
             path(find(&editors, "sublime")),
-            PathBuf::from("/d/Apps/Sublime/sublime_text.exe")
+            PathBuf::from("D:/Apps/Sublime/sublime_text.exe")
         );
         assert_eq!(
             path(find(&editors, "cursor")),
-            PathBuf::from("/c/bin/cursor.cmd")
+            PathBuf::from("C:/bin/cursor.cmd")
         );
         assert_eq!(
             path(find(&editors, "clion")),
-            PathBuf::from("/c/Users/u/AppData/Local/JetBrains/Toolbox/scripts/clion.cmd")
+            PathBuf::from("C:/Users/u/AppData/Local/JetBrains/Toolbox/scripts/clion.cmd")
         );
     }
 
     #[test]
     fn windows_ignores_stale_app_path_registrations() {
-        let probe = FakeProbe::default().app_path("Code.exe", "/c/gone/Code.exe");
-        assert!(detect_editors(HostOs::Windows, &probe).is_empty());
-    }
-
-    fn mac_editor(id: &str, app: &str, launcher: Option<&str>) -> DetectedEditor {
-        DetectedEditor {
-            spec: spec_by_id(id).unwrap(),
-            install: EditorInstall::MacApp {
-                app: PathBuf::from(app),
-                line_launcher: launcher.map(PathBuf::from),
-            },
-        }
+        let probe = FakeProbe::default().app_path("Code.exe", "C:/gone/Code.exe");
+        assert!(detect_editors(&probe).is_empty());
     }
 
     fn exe_editor(id: &str, program: &str) -> DetectedEditor {
         DetectedEditor {
             spec: spec_by_id(id).unwrap(),
-            install: EditorInstall::Executable(PathBuf::from(program)),
+            install: PathBuf::from(program),
         }
     }
 
@@ -1139,77 +800,6 @@ mod tests {
             line: Some(line),
             column,
         }
-    }
-
-    #[test]
-    fn mac_bundle_without_line_opens_through_launch_services() {
-        let editor = mac_editor(
-            "vscode",
-            "/Applications/Visual Studio Code.app",
-            Some("/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"),
-        );
-        let plan = build_launch_plan(
-            &editor,
-            Path::new("/work/my project/a b.ts"),
-            false,
-            EditorLocation::default(),
-        );
-        assert_eq!(plan.program, PathBuf::from("/usr/bin/open"));
-        assert_eq!(
-            plan.args,
-            os_args(&[
-                "-a",
-                "/Applications/Visual Studio Code.app",
-                "/work/my project/a b.ts"
-            ])
-        );
-    }
-
-    #[test]
-    fn mac_bundle_with_line_uses_the_bundled_launcher() {
-        let launcher = "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code";
-        let editor = mac_editor(
-            "vscode",
-            "/Applications/Visual Studio Code.app",
-            Some(launcher),
-        );
-        let plan = build_launch_plan(&editor, Path::new("/w/a.ts"), false, at(12, Some(3)));
-        assert_eq!(plan.program, PathBuf::from(launcher));
-        assert_eq!(plan.args, os_args(&["--goto", "/w/a.ts:12:3"]));
-    }
-
-    #[test]
-    fn mac_jetbrains_line_goes_through_open_args() {
-        let editor = mac_editor("intellij-idea", "/Applications/IntelliJ IDEA.app", None);
-        let plan = build_launch_plan(&editor, Path::new("/w/A.java"), false, at(7, None));
-        assert_eq!(plan.program, PathBuf::from("/usr/bin/open"));
-        assert_eq!(
-            plan.args,
-            os_args(&[
-                "-na",
-                "/Applications/IntelliJ IDEA.app",
-                "--args",
-                "--line",
-                "7",
-                "/w/A.java"
-            ])
-        );
-    }
-
-    #[test]
-    fn xcode_uses_xed_for_lines_and_drops_unsupported_columns() {
-        let editor = mac_editor("xcode", "/Applications/Xcode.app", Some("/usr/bin/xed"));
-        let plan = build_launch_plan(&editor, Path::new("/w/main.swift"), false, at(4, Some(9)));
-        assert_eq!(plan.program, PathBuf::from("/usr/bin/xed"));
-        assert_eq!(plan.args, os_args(&["--line", "4", "/w/main.swift"]));
-
-        let without_xed = mac_editor("xcode", "/Applications/Xcode.app", None);
-        let plan = build_launch_plan(&without_xed, Path::new("/w/main.swift"), false, at(4, None));
-        assert_eq!(plan.program, PathBuf::from("/usr/bin/open"));
-        assert_eq!(
-            plan.args,
-            os_args(&["-a", "/Applications/Xcode.app", "/w/main.swift"])
-        );
     }
 
     #[test]

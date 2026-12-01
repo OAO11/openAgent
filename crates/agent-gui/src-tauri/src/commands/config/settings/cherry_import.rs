@@ -226,22 +226,7 @@ fn cherry_user_data_candidates() -> Vec<PathBuf> {
         &mut candidates,
     );
 
-    #[cfg(target_os = "macos")]
-    cherry_push_unique_path(
-        &mut candidates,
-        home.join("Library")
-            .join("Application Support")
-            .join("CherryStudio"),
-    );
-    #[cfg(target_os = "windows")]
     if let Some(config_dir) = dirs::config_dir() {
-        cherry_push_unique_path(&mut candidates, config_dir.join("CherryStudio"));
-    }
-    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
-    {
-        let config_dir = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".config"));
         cherry_push_unique_path(&mut candidates, config_dir.join("CherryStudio"));
     }
     candidates

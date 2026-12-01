@@ -160,16 +160,6 @@ pub fn is_close_window_exit(state: &CloseWindowBehaviorState) -> bool {
     state.load(Ordering::SeqCst) == CLOSE_WINDOW_BEHAVIOR_EXIT
 }
 
-#[allow(dead_code)]
-#[derive(Clone, Debug, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MacOsTrafficLightMetrics {
-    pub top: f64,
-    pub left: f64,
-    pub width: f64,
-    pub height: f64,
-}
-
 #[derive(Clone, Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimePlatformResponse {
@@ -178,14 +168,9 @@ pub struct RuntimePlatformResponse {
 
 #[tauri::command]
 pub fn app_runtime_platform() -> RuntimePlatformResponse {
-    let platform = if cfg!(windows) {
-        "windows"
-    } else if cfg!(target_os = "macos") {
-        "macos"
-    } else {
-        "linux"
-    };
-    RuntimePlatformResponse { platform }
+    RuntimePlatformResponse {
+        platform: "windows",
+    }
 }
 
 /// Whether the first-run guide may open on its own. Only the test harness turns
@@ -224,168 +209,6 @@ pub fn app_confirmed_exit(
     Ok(())
 }
 
-#[allow(dead_code)]
-#[tauri::command]
-pub async fn app_macos_traffic_light_metrics(
-    window: tauri::Window,
-) -> Result<Option<MacOsTrafficLightMetrics>, String> {
-    read_macos_traffic_light_metrics(window).await
-}
-
-#[cfg(not(target_os = "macos"))]
-#[allow(dead_code)]
-async fn read_macos_traffic_light_metrics(
-    _window: tauri::Window,
-) -> Result<Option<MacOsTrafficLightMetrics>, String> {
-    Ok(None)
-}
-
-#[cfg(target_os = "macos")]
-#[allow(dead_code)]
-async fn read_macos_traffic_light_metrics(
-    window: tauri::Window,
-) -> Result<Option<MacOsTrafficLightMetrics>, String> {
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    let window_for_task = window.clone();
-    window
-        .run_on_main_thread(move || {
-            let result = read_macos_traffic_light_metrics_on_main_thread(&window_for_task);
-            let _ = tx.send(result);
-        })
-        .map_err(|error| format!("failed to read macOS traffic light metrics: {error}"))?;
-
-    rx.await
-        .map_err(|_| "failed to receive macOS traffic light metrics".to_string())?
-}
-
-#[cfg(target_os = "macos")]
-#[allow(dead_code)]
-fn read_macos_traffic_light_metrics_on_main_thread(
-    window: &tauri::Window,
-) -> Result<Option<MacOsTrafficLightMetrics>, String> {
-    use objc2_app_kit::{NSView, NSWindow, NSWindowButton, NSWindowStyleMask};
-
-    let ns_window_ptr = window
-        .ns_window()
-        .map_err(|error| format!("failed to get native macOS window: {error}"))?;
-    if ns_window_ptr.is_null() {
-        return Ok(None);
-    }
-
-    let ns_window: &NSWindow = unsafe { &*ns_window_ptr.cast::<NSWindow>() };
-    // 原生全屏时红绿灯被 AppKit 移进独立的 NSToolbarFullScreenWindow,平时隐藏、
-    // 鼠标移到屏幕顶部才滑出。此时既没有需要避让的按钮,按主窗口换算出的坐标也
-    // 毫无意义(曾把 --app-header-height 算成数千像素,整个界面被推出屏幕)。
-    if ns_window
-        .styleMask()
-        .contains(NSWindowStyleMask::FullScreen)
-    {
-        return Ok(None);
-    }
-    let window_frame = ns_window.frame();
-
-    let mut button_frames = Vec::with_capacity(3);
-    for button in [
-        NSWindowButton::CloseButton,
-        NSWindowButton::MiniaturizeButton,
-        NSWindowButton::ZoomButton,
-    ]
-    .into_iter()
-    .filter_map(|button| ns_window.standardWindowButton(button))
-    {
-        // 全屏过渡期间 styleMask 可能尚未更新,但按钮已被挪到别的窗口;
-        // 只信任仍挂在主窗口上的按钮。
-        let owned_by_main_window =
-            NSView::window(&button).is_some_and(|owner| std::ptr::eq(&*owner, ns_window));
-        if !owned_by_main_window {
-            return Ok(None);
-        }
-        button_frames.push(macos_window_button_screen_frame(ns_window, &button));
-    }
-
-    if button_frames.is_empty() {
-        return Ok(None);
-    }
-
-    let min_x = button_frames
-        .iter()
-        .map(|frame| frame.0)
-        .fold(f64::INFINITY, f64::min);
-    let min_y = button_frames
-        .iter()
-        .map(|frame| frame.1)
-        .fold(f64::INFINITY, f64::min);
-    let max_x = button_frames
-        .iter()
-        .map(|frame| frame.0 + frame.2)
-        .fold(f64::NEG_INFINITY, f64::max);
-    let max_y = button_frames
-        .iter()
-        .map(|frame| frame.1 + frame.3)
-        .fold(f64::NEG_INFINITY, f64::max);
-    let width = max_x - min_x;
-    let height = max_y - min_y;
-    // AppKit 屏幕坐标原点在左下角:距窗口上边缘 = 窗口顶边 y - 按钮组顶边 y。
-    let top = window_frame.origin.y + window_frame.size.height - max_y;
-    let left = min_x - window_frame.origin.x;
-
-    if !traffic_light_metrics_in_bounds(
-        (top, left, width, height),
-        (window_frame.size.width, window_frame.size.height),
-    ) {
-        return Ok(None);
-    }
-
-    Ok(Some(MacOsTrafficLightMetrics {
-        top,
-        left,
-        width,
-        height,
-    }))
-}
-
-/// 红绿灯按钮组必须落在窗口内,且位于标题栏高度范围;否则视为不可用,
-/// 由前端回退默认布局,避免异常几何撑爆顶部栏。
-#[allow(dead_code)]
-fn traffic_light_metrics_in_bounds(
-    (top, left, width, height): (f64, f64, f64, f64),
-    (window_width, window_height): (f64, f64),
-) -> bool {
-    const MAX_TITLEBAR_EXTENT: f64 = 120.0;
-    [top, left, width, height, window_width, window_height]
-        .iter()
-        .all(|value| value.is_finite())
-        && width > 0.0
-        && height > 0.0
-        && top >= 0.0
-        && left >= 0.0
-        && top + height <= MAX_TITLEBAR_EXTENT.min(window_height)
-        && left + width <= window_width
-}
-
-#[cfg(target_os = "macos")]
-#[allow(dead_code)]
-fn macos_window_button_screen_frame(
-    ns_window: &objc2_app_kit::NSWindow,
-    button: &objc2_app_kit::NSButton,
-) -> (f64, f64, f64, f64) {
-    use objc2_app_kit::NSView;
-
-    let frame = NSView::frame(button);
-    let window_frame = unsafe {
-        NSView::superview(button)
-            .map(|superview| superview.convertRect_toView(frame, None))
-            .unwrap_or(frame)
-    };
-    let screen_frame = ns_window.convertRectToScreen(window_frame);
-    (
-        screen_frame.origin.x,
-        screen_frame.origin.y,
-        screen_frame.size.width,
-        screen_frame.size.height,
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -396,32 +219,6 @@ mod tests {
         assert!(!onboarding_suppressed(true, Some("0".into())));
         assert!(!onboarding_suppressed(true, None));
         assert!(!onboarding_suppressed(false, Some("1".into())));
-    }
-
-    #[test]
-    fn traffic_light_metrics_bounds_reject_fullscreen_garbage() {
-        let window = (1750.0, 1130.0);
-        assert!(traffic_light_metrics_in_bounds(
-            (20.0, 18.0, 52.0, 12.0),
-            window
-        ));
-        // 全屏时按错误窗口换算出的几何:top 落到数千点之外。
-        assert!(!traffic_light_metrics_in_bounds(
-            (2206.0, 18.0, 52.0, 12.0),
-            window
-        ));
-        assert!(!traffic_light_metrics_in_bounds(
-            (-30.0, 18.0, 52.0, 12.0),
-            window
-        ));
-        assert!(!traffic_light_metrics_in_bounds(
-            (20.0, 1740.0, 52.0, 12.0),
-            window
-        ));
-        assert!(!traffic_light_metrics_in_bounds(
-            (f64::NAN, 18.0, 52.0, 12.0),
-            window
-        ));
     }
 
     #[test]

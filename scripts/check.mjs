@@ -8,8 +8,7 @@ import { dirname, join, relative, resolve } from "node:path";
 const repoRoot = resolve(import.meta.dirname, "..");
 const profile = process.argv[2] ?? "fast";
 const keepGoing = process.env.LIVEAGENT_CHECK_KEEP_GOING === "1";
-const userKey =
-  typeof process.getuid === "function" ? String(process.getuid()) : (process.env.USERNAME ?? "user");
+const userKey = process.env.USERNAME ?? "user";
 const logRoot = resolve(
   process.env.LIVEAGENT_CHECK_LOG_DIR ?? join(tmpdir(), `liveagent-check-${userKey}`),
 );

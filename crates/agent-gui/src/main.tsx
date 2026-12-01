@@ -13,7 +13,6 @@ import {
   notifyFrontendReady,
   restartKBrainBackend,
 } from "./lib/kbrain/bootstrap";
-import { inferRuntimePlatform } from "./lib/runtimePlatform";
 import { createStartupRenderer } from "./lib/startup/render";
 import { runStartupSequence } from "./lib/startup/sequence";
 import { installWebviewNavigationGuard } from "./lib/system/webviewNavigationGuard";
@@ -136,7 +135,6 @@ const bootstrap = createKBrainBootstrapRunner(async () => {
 // F5/Ctrl+R 等 webview 内置浏览器行为会把整个应用当网页刷新/导航走——在 React
 // 挂载前安装守卫。dev 下放行刷新组合键，保留本地整页重载的调试手段。
 installWebviewNavigationGuard({
-  isMac: inferRuntimePlatform() === "macos",
   allowReloadChords: import.meta.env.DEV,
 });
 

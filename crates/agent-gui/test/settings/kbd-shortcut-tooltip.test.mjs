@@ -27,20 +27,16 @@ test("KbdShortcut compact renders one cap with the compact label", async () => {
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
   try {
-    for (const [isMac, label] of [
-      [true, "⇧⌘O"],
-      [false, "Ctrl+Shift+O"],
-    ]) {
-      await act(async () =>
-        root.render(
-          React.createElement(kbd.KbdShortcut, { shortcut: "Mod+Shift+KeyO", isMac, compact: true }),
-        ),
-      );
-      const caps = [...host.querySelectorAll('[data-slot="kbd"]')];
-      assert.deepEqual(caps.map((cap) => cap.textContent), [label]);
-      assert.equal(host.querySelector('[data-slot="kbd-shortcut"]'), null);
-      assert.equal(keys.formatShortcutLabel("Mod+Shift+KeyO", isMac), label);
-    }
+    const label = "Ctrl+Shift+O";
+    await act(async () =>
+      root.render(
+        React.createElement(kbd.KbdShortcut, { shortcut: "Mod+Shift+KeyO", compact: true }),
+      ),
+    );
+    const caps = [...host.querySelectorAll('[data-slot="kbd"]')];
+    assert.deepEqual(caps.map((cap) => cap.textContent), [label]);
+    assert.equal(host.querySelector('[data-slot="kbd-shortcut"]'), null);
+    assert.equal(keys.formatShortcutLabel("Mod+Shift+KeyO"), label);
   } finally {
     await act(async () => root.unmount());
     host.remove();
@@ -52,7 +48,7 @@ test("KbdShortcut renders one cap per key and a single screen-reader label", asy
   const root = createRoot(host);
   try {
     await act(async () =>
-      root.render(React.createElement(kbd.KbdShortcut, { shortcut: "Mod+Shift+KeyO", isMac: false })),
+      root.render(React.createElement(kbd.KbdShortcut, { shortcut: "Mod+Shift+KeyO" })),
     );
     const group = host.querySelector('[data-slot="kbd-shortcut"]');
     assert.equal(group.tagName, "KBD");
@@ -74,7 +70,7 @@ test("ShortcutTooltip shows label + keys on keyboard focus and falls back to tit
       root.render(
         React.createElement(
           ShortcutTooltip,
-          { label: "Close sidebar", shortcut: "Mod+KeyB", isMac: true, delay: 0, ...props },
+          { label: "Close sidebar", shortcut: "Mod+KeyB", delay: 0, ...props },
           React.createElement("button", { type: "button", "aria-label": "Close sidebar", disabled: props?.triggerDisabled }, "x"),
         ),
       ),
@@ -82,7 +78,7 @@ test("ShortcutTooltip shows label + keys on keyboard focus and falls back to tit
   try {
     await render();
     const button = host.querySelector("button");
-    assert.equal(button.getAttribute("aria-keyshortcuts"), "Meta+B");
+    assert.equal(button.getAttribute("aria-keyshortcuts"), "Control+B");
     assert.equal(button.getAttribute("title"), null, "no native tooltip next to the custom one");
     assert.equal(document.querySelector('[data-slot="tooltip-content"]'), null, "closed until focused");
 
@@ -96,12 +92,12 @@ test("ShortcutTooltip shows label + keys on keyboard focus and falls back to tit
     assert.match(content.textContent, /Close sidebar/);
     assert.deepEqual(
       [...content.querySelectorAll('[data-slot="kbd"]')].map((cap) => cap.textContent),
-      ["⌘", "B"],
+      ["Ctrl", "B"],
     );
 
     await act(async () => button.blur());
     await render({ triggerDisabled: true });
-    assert.equal(host.querySelector("button").getAttribute("title"), "Close sidebar (⌘B)");
+    assert.equal(host.querySelector("button").getAttribute("title"), "Close sidebar (Ctrl+B)");
   } finally {
     await act(async () => root.unmount());
     host.remove();

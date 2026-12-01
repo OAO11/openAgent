@@ -1,6 +1,5 @@
 use std::env;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 pub(crate) fn expand_tilde_path(raw: &str) -> PathBuf {
     let trimmed = raw.trim();
@@ -19,7 +18,6 @@ pub(crate) fn expand_tilde_path(raw: &str) -> PathBuf {
 /// form is required for child-process cwd (cmd.exe / Windows PowerShell
 /// mishandle verbatim) and for user-facing workdir strings. No-op elsewhere.
 pub(crate) fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
-    #[cfg(windows)]
     {
         let raw = path.to_string_lossy();
         if let Some(stripped) = raw.strip_prefix(r"\\?\UNC\") {
@@ -36,7 +34,6 @@ pub(crate) fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
 mod tests {
     use super::*;
 
-    #[cfg(windows)]
     #[test]
     fn strip_windows_verbatim_prefix_strips_drive_prefix() {
         assert_eq!(
@@ -45,7 +42,6 @@ mod tests {
         );
     }
 
-    #[cfg(windows)]
     #[test]
     fn strip_windows_verbatim_prefix_restores_unc_prefix() {
         assert_eq!(
@@ -53,43 +49,6 @@ mod tests {
             PathBuf::from(r"\\server\share\worktree")
         );
     }
-}
-
-pub(crate) fn maybe_augment_macos_path(command: &mut Command) {
-    if !cfg!(target_os = "macos") {
-        return;
-    }
-
-    let mut extra: Vec<String> = vec![
-        "/opt/homebrew/bin".to_string(),
-        "/usr/local/bin".to_string(),
-        "/usr/bin".to_string(),
-        "/bin".to_string(),
-        "/usr/sbin".to_string(),
-        "/sbin".to_string(),
-    ];
-    if let Some(home) = dirs::home_dir() {
-        extra.push(home.join(".local/bin").to_string_lossy().into_owned());
-    }
-
-    let current = env::var("PATH").unwrap_or_default();
-    let mut current_parts: Vec<String> = current
-        .split(':')
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-        .map(String::from)
-        .collect();
-
-    let mut out: Vec<String> = Vec::new();
-    for p in extra.drain(..) {
-        if current_parts.iter().any(|existing| existing == &p) {
-            continue;
-        }
-        out.push(p);
-    }
-    out.append(&mut current_parts);
-
-    command.env("PATH", out.join(":"));
 }
 
 pub(crate) fn shell_basename(shell: &str) -> String {
@@ -106,18 +65,11 @@ pub(crate) fn resolve_program_path_with_current_dir(
 ) -> PathBuf {
     let expanded = expand_tilde_path(raw);
 
-    #[cfg(windows)]
     {
         resolve_windows_program_path(raw, &expanded, _current_dir).unwrap_or(expanded)
     }
-
-    #[cfg(not(windows))]
-    {
-        expanded
-    }
 }
 
-#[cfg(windows)]
 fn resolve_windows_program_path(
     raw: &str,
     expanded: &Path,
@@ -155,7 +107,6 @@ fn resolve_windows_program_path(
     None
 }
 
-#[cfg(windows)]
 fn resolve_windows_path_candidate(path: &Path) -> Option<PathBuf> {
     if path.is_file() {
         return Some(path.to_path_buf());
@@ -173,7 +124,6 @@ fn resolve_windows_path_candidate(path: &Path) -> Option<PathBuf> {
     None
 }
 
-#[cfg(windows)]
 fn windows_program_names(raw: &str) -> Vec<String> {
     if Path::new(raw).extension().is_some() {
         return vec![raw.to_string()];
@@ -184,7 +134,6 @@ fn windows_program_names(raw: &str) -> Vec<String> {
         .collect()
 }
 
-#[cfg(windows)]
 fn windows_path_extensions() -> Vec<String> {
     let raw = env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string());
     let mut out: Vec<String> = raw

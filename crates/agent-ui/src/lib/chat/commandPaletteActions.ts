@@ -91,7 +91,6 @@ export type CommandPaletteModelOption = {
  */
 export type BuildCommandPaletteActionsInput = {
   t: (key: string) => string;
-  isMac: boolean;
   onNewConversation?: () => void;
   onOpenWorkspace?: () => void;
   onOpenSettings?: (section?: string) => void;
@@ -472,17 +471,16 @@ export function buildCommandPaletteActions(
     }
   }
 
-  return withCommandShortcuts(actions, input.isMac);
+  return withCommandShortcuts(actions);
 }
 
 /** Fills each row's shortcut hint from the shortcut table (user overrides included). */
 export function withCommandShortcuts(
   actions: CommandPaletteAction[],
-  isMac: boolean,
 ): CommandPaletteAction[] {
   return actions.map((action) => {
     if (action.shortcut) return action;
-    const shortcut = formatPaletteActionShortcut(action.id, isMac);
+    const shortcut = formatPaletteActionShortcut(action.id);
     return shortcut ? { ...action, shortcut } : action;
   });
 }

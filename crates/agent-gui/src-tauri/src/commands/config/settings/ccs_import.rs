@@ -30,10 +30,7 @@ fn imported_headers_from_values(values: &[&Value]) -> Vec<ImportedProviderHeader
     headers
 }
 
-fn append_imported_headers_from_tree(
-    headers: &mut Vec<ImportedProviderHeader>,
-    value: &Value,
-) {
+fn append_imported_headers_from_tree(headers: &mut Vec<ImportedProviderHeader>, value: &Value) {
     match value {
         Value::Object(entries) => {
             for (key, child) in entries {
@@ -95,7 +92,9 @@ fn push_imported_header(headers: &mut Vec<ImportedProviderHeader>, key: &str, va
     if key.is_empty()
         || value.contains(['\r', '\n'])
         || key.contains(['\r', '\n'])
-        || headers.iter().any(|header| header.key.eq_ignore_ascii_case(key))
+        || headers
+            .iter()
+            .any(|header| header.key.eq_ignore_ascii_case(key))
     {
         return;
     }
@@ -156,7 +155,6 @@ fn ccswitch_db_candidates() -> Vec<PathBuf> {
     // Windows 上 `HOME` 可能被 Git/MSYS 等注入且不等于真实用户目录，ccswitch
     // v3.10.3 曾据此把数据库写到 `%HOME%\.cc-switch\`，上游至今保留该位置作读取
     // 兜底（见其 config.rs get_app_config_dir），这里同样纳入候选。
-    #[cfg(windows)]
     if let Ok(home_env) = std::env::var("HOME") {
         let trimmed = home_env.trim();
         if !trimmed.is_empty() {

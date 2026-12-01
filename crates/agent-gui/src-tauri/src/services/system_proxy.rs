@@ -280,7 +280,7 @@ pub fn cached_client() -> Result<reqwest::Client, String> {
 fn os_proxy_fallback_builder_for_mode(mode: &ProxyMode) -> Result<reqwest::ClientBuilder, String> {
     match mode {
         // 不调 no_proxy()：保留 reqwest 默认代理探测（OS 代理环境变量与
-        // macOS/Windows 系统代理设置，system-proxy 默认特性），无系统代理即直连。
+        // Windows 系统代理设置，system-proxy 默认特性），无系统代理即直连。
         ProxyMode::Disabled => Ok(reqwest::Client::builder()),
         mode => async_client_builder_for_mode(mode),
     }

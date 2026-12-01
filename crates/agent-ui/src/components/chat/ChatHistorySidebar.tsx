@@ -44,7 +44,6 @@ import {
   type CommandPaletteAction,
   isCommandPaletteShortcut,
   isCommandPaletteSuppressed,
-  isMacLikePlatform,
   listenForSidebarShortcuts,
 } from "@liveagent/ui/lib/chat/commandPalette";
 import { withCommandShortcuts } from "@liveagent/ui/lib/chat/commandPaletteActions";
@@ -321,9 +320,7 @@ export const ChatHistorySidebar = memo(function ChatHistorySidebar(props: ChatHi
     sidebarShortcuts = normalizeSidebarShortcuts(undefined),
     onOpenSettings,
     onOpenResourceHub,
-    headerTop,
     brand,
-    hideCloseButton = false,
     footerTrailing,
   } = props;
   const { t } = useLocale();
@@ -475,9 +472,8 @@ export const ChatHistorySidebar = memo(function ChatHistorySidebar(props: ChatHi
   });
   useEffect(() => {
     if (sectionsDisabled) return;
-    const isMac = isMacLikePlatform();
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (commandPaletteEnabled && isCommandPaletteShortcut(event, isMac)) {
+      if (commandPaletteEnabled && isCommandPaletteShortcut(event)) {
         // A covering surface (the desktop settings overlay) owns the keyboard.
         if (isCommandPaletteSuppressed()) return;
         event.preventDefault();
@@ -493,12 +489,12 @@ export const ChatHistorySidebar = memo(function ChatHistorySidebar(props: ChatHi
         return;
       }
       // Quick open: the palette straight in its `@` file scope. The desktop
-      // webview guard cancels ⌘P's print default, so only a handler other
+      // webview guard cancels Ctrl+P's print default, so only a handler other
       // than the host guard counts as "handled elsewhere" here.
       if (
         commandPaletteEnabled &&
         !isKeyEventHandledElsewhere(event) &&
-        matchesShortcutCommand(event, "quickOpenFile", isMac)
+        matchesShortcutCommand(event, "quickOpenFile")
       ) {
         if (isCommandPaletteSuppressed()) return;
         event.preventDefault();
@@ -508,7 +504,7 @@ export const ChatHistorySidebar = memo(function ChatHistorySidebar(props: ChatHi
       }
       if (isKeyEventHandledElsewhere(event) || isCommandPaletteSuppressed()) return;
       const command = SIDEBAR_SHORTCUT_COMMANDS.find((id) =>
-        matchesShortcutCommand(event, id, isMac),
+        matchesShortcutCommand(event, id),
       );
       if (!command) return;
       // An open dialog (the palette itself, confirmations) owns the keyboard.
@@ -698,7 +694,7 @@ export const ChatHistorySidebar = memo(function ChatHistorySidebar(props: ChatHi
         },
       );
     }
-    return withCommandShortcuts(actions, isMacLikePlatform());
+    return withCommandShortcuts(actions);
   });
   const visibleRunningProjectPathKeys = useMemo(() => {
     // A conversation waiting on the user — for a tool approval or for an
@@ -1603,7 +1599,6 @@ export const ChatHistorySidebar = memo(function ChatHistorySidebar(props: ChatHi
             "web:max-820:w-full web:max-820:min-w-0 web:max-820:translate-z-0 web:max-820:[backface-visibility:hidden]",
           )}
         >
-          {headerTop}
           <SidebarHeader className="px-3 pb-2 pt-2">
             <div className="flex items-center justify-between gap-2">
               {brand ?? (
@@ -1640,23 +1635,21 @@ export const ChatHistorySidebar = memo(function ChatHistorySidebar(props: ChatHi
                     <Search className="size-4" />
                   </Button>
                 </ShortcutTooltip>
-                {!hideCloseButton || isMobileMenuLayout ? (
-                  <ShortcutTooltip
-                    label={t("sidebar.closeSidebar")}
-                    shortcut={sidebarToggleShortcut}
-                    side="bottom"
+                <ShortcutTooltip
+                  label={t("sidebar.closeSidebar")}
+                  shortcut={sidebarToggleShortcut}
+                  side="bottom"
+                >
+                  <SidebarTrigger
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={t("sidebar.closeSidebar")}
+                    className="shrink-0 rounded-lg text-muted-foreground hover:text-foreground desktop:min-[768px]:hidden"
                   >
-                    <SidebarTrigger
-                      type="button"
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label={t("sidebar.closeSidebar")}
-                      className="shrink-0 rounded-lg text-muted-foreground hover:text-foreground desktop:min-[768px]:hidden"
-                    >
-                      <PanelLeftClose className="size-4" />
-                    </SidebarTrigger>
-                  </ShortcutTooltip>
-                ) : null}
+                    <PanelLeftClose className="size-4" />
+                  </SidebarTrigger>
+                </ShortcutTooltip>
               </div>
             </div>
 
@@ -2415,8 +2408,8 @@ export const ChatHistorySidebar = memo(function ChatHistorySidebar(props: ChatHi
             <Button
               type="button"
               variant="ghost"
-              // 与 macOS 标题栏那个设置入口同一个 testid：自动化脚本据此定位，
-              // 不必靠文案或坐标去猜。可读名走 i18n——屏幕阅读器念给用户听的
+
+              // 可读名走 i18n——屏幕阅读器念给用户听的
               // 东西不该为了脚本方便固定成英文。
               data-testid="open-settings"
               onClick={() => onOpenSettings()}

@@ -23,7 +23,6 @@ import {
 } from "@liveagent/ui/pages/settings/ShortcutCommandsSection";
 import { AgentActivationSwitch } from "@liveagent/ui/pages/settings/shared";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { inferRuntimePlatform } from "../../lib/runtimePlatform";
 import {
   applyGlobalShortcuts,
   GLOBAL_SHORTCUT_ACTIONS,
@@ -38,7 +37,6 @@ import {
   writeGlobalShortcutBindings,
 } from "../../lib/shortcuts/globalShortcuts";
 
-const IS_MAC = inferRuntimePlatform() === "macos";
 
 /** 应用内版本已由共享快捷键命令表提供，这两项在此只能注册为系统全局快捷键。 */
 const SYSTEM_WIDE_ONLY_ACTIONS = new Set<GlobalShortcutAction>(["newChat", "searchConversations"]);
@@ -126,7 +124,6 @@ function ShortcutRecordButton({
       {chord ? (
         <KbdShortcut
           shortcut={chord}
-          isMac={IS_MAC}
           variant="tile"
           className="gap-1"
           keyClassName="ghk-kbd rounded-md px-1.5"
@@ -307,7 +304,7 @@ export function GlobalShortcutsSection() {
           (other) => other !== action && bindingsRef.current[other]?.accelerator === accelerator,
         ) ||
         SHORTCUT_COMMANDS.some(
-          (command) => getResolvedShortcutBinding(command.id, IS_MAC) === accelerator,
+          (command) => getResolvedShortcutBinding(command.id) === accelerator,
         );
       if (conflict) {
         setStatus({ kind: "error", text: t("settings.shortcutConflict") });
@@ -425,7 +422,6 @@ export function GlobalShortcutsSection() {
   return (
     <div className="ghk-root space-y-6">
       <ShortcutCommandsSection
-        isMac={IS_MAC}
         externalBindings={externalBindings}
         onRecordingChange={handleInAppRecordingChange}
       />
@@ -455,9 +451,9 @@ export function GlobalShortcutsSection() {
             </span>
             <ShortcutChoiceSwitch
               checked={sendShortcut === "ctrlEnter"}
-              leftLabel={formatShortcutLabel("Enter", IS_MAC)}
-              rightLabel={formatShortcutLabel("Mod+Enter", IS_MAC)}
-              label={`${t("settings.shortcutSend")} · ${formatShortcutLabel("Mod+Enter", IS_MAC)}`}
+              leftLabel={formatShortcutLabel("Enter")}
+              rightLabel={formatShortcutLabel("Mod+Enter")}
+              label={`${t("settings.shortcutSend")} · ${formatShortcutLabel("Mod+Enter")}`}
               title={t("settings.shortcutSendSwitchHint")}
               onChange={(checked) => {
                 const next: SendShortcut = checked ? "ctrlEnter" : "enter";

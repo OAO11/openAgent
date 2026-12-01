@@ -294,7 +294,7 @@ test("palette scopes: @ quick-opens files, # searches conversations, hints switc
 test("hosts wire the file scope and the quick-open shortcut", () => {
   const read = (relative) => fs.readFileSync(new URL(relative, import.meta.url), "utf8");
   const sidebar = read("../../../agent-ui/src/components/chat/ChatHistorySidebar.tsx");
-  assert.match(sidebar, /matchesShortcutCommand\(event, "quickOpenFile", isMac\)/);
+  assert.match(sidebar, /matchesShortcutCommand\(event, "quickOpenFile"\)/);
   assert.match(sidebar, /getFileSource=\{getCommandPaletteFiles\}/);
   for (const host of [
     "../../src/pages/ChatPage.tsx",

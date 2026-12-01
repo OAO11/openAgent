@@ -53,7 +53,7 @@ test("command palette filter is case-insensitive, token based and keeps group or
   }
 });
 
-test("Cmd+K on macOS / Ctrl+K elsewhere, never inside editors, terminals or IME", async () => {
+test("Ctrl+K, never inside editors, terminals or IME", async () => {
   const env = await createEnv();
   try {
     const { isCommandPaletteShortcut, isCommandPaletteSuppressed } = env.loadModule(
@@ -81,20 +81,18 @@ test("Cmd+K on macOS / Ctrl+K elsewhere, never inside editors, terminals or IME"
       ...overrides,
     });
 
-    assert.equal(isCommandPaletteShortcut(event({ metaKey: true }), true), true);
-    assert.equal(isCommandPaletteShortcut(event({ metaKey: true, target: composer }), true), true, "works from the composer");
-    assert.equal(isCommandPaletteShortcut(event({ ctrlKey: true }), true), false, "macOS Ctrl+K stays kill-line");
-    assert.equal(isCommandPaletteShortcut(event({ ctrlKey: true }), false), true);
-    assert.equal(isCommandPaletteShortcut(event({ metaKey: true }), false), false);
-    assert.equal(isCommandPaletteShortcut(event({ ctrlKey: true, key: "K", code: "KeyK" }), false), true);
-    assert.equal(isCommandPaletteShortcut(event({ metaKey: true, shiftKey: true }), true), false);
-    assert.equal(isCommandPaletteShortcut(event({ metaKey: true, altKey: true }), true), false);
-    assert.equal(isCommandPaletteShortcut(event({ metaKey: true, isComposing: true }), true), false);
-    assert.equal(isCommandPaletteShortcut(event({ metaKey: true, keyCode: 229 }), true), false);
-    assert.equal(isCommandPaletteShortcut(event({ metaKey: true, defaultPrevented: true }), true), false);
-    assert.equal(isCommandPaletteShortcut(event({ metaKey: true, target: monacoInput }), true), false, "Monaco owns Cmd+K chords");
-    assert.equal(isCommandPaletteShortcut(event({ metaKey: true, target: xterm }), true), false, "terminal owns Cmd+K");
-    assert.equal(isCommandPaletteShortcut(event({ metaKey: true, key: "j", code: "KeyJ" }), true), false);
+    assert.equal(isCommandPaletteShortcut(event({ ctrlKey: true, target: composer })), true, "works from the composer");
+    assert.equal(isCommandPaletteShortcut(event({ ctrlKey: true })), true);
+    assert.equal(isCommandPaletteShortcut(event({ metaKey: true })), false);
+    assert.equal(isCommandPaletteShortcut(event({ ctrlKey: true, key: "K", code: "KeyK" })), true);
+    assert.equal(isCommandPaletteShortcut(event({ ctrlKey: true, shiftKey: true })), false);
+    assert.equal(isCommandPaletteShortcut(event({ ctrlKey: true, altKey: true })), false);
+    assert.equal(isCommandPaletteShortcut(event({ ctrlKey: true, isComposing: true })), false);
+    assert.equal(isCommandPaletteShortcut(event({ ctrlKey: true, keyCode: 229 })), false);
+    assert.equal(isCommandPaletteShortcut(event({ ctrlKey: true, defaultPrevented: true })), false);
+    assert.equal(isCommandPaletteShortcut(event({ ctrlKey: true, target: monacoInput })), false, "Monaco owns Ctrl+K chords");
+    assert.equal(isCommandPaletteShortcut(event({ ctrlKey: true, target: xterm })), false, "terminal owns Ctrl+K");
+    assert.equal(isCommandPaletteShortcut(event({ ctrlKey: true, key: "j", code: "KeyJ" })), false);
 
     assert.equal(isCommandPaletteSuppressed(document), false);
     const overlay = body.appendChild(document.createElement("div"));
@@ -145,12 +143,11 @@ test("action builder only lists actions the host wires", async () => {
         "chat.commandPalette.showView": "Show {name}",
       })[key] ?? key;
 
-    assert.deepEqual(buildCommandPaletteActions({ t, isMac: true }), [], "no handlers, no actions");
+    assert.deepEqual(buildCommandPaletteActions({ t }), [], "no handlers, no actions");
 
     const calls = [];
     const actions = buildCommandPaletteActions({
       t,
-      isMac: false,
       onNewConversation: () => calls.push("new"),
       onOpenSettings: (section) => calls.push(["settings", section]),
       settingsSections: [{ id: "providers", labelKey: "Providers" }],
@@ -303,7 +300,7 @@ test("palette mode lists actions with conversations, runs actions and honours th
 test("desktop and WebUI hosts wire the palette and suppress it under settings", () => {
   const read = (relative) => fs.readFileSync(new URL(relative, import.meta.url), "utf8");
   const sidebar = read("../../../agent-ui/src/components/chat/ChatHistorySidebar.tsx");
-  assert.match(sidebar, /isCommandPaletteShortcut\(event, isMac\)/);
+  assert.match(sidebar, /isCommandPaletteShortcut\(event\)/);
   assert.match(sidebar, /isCommandPaletteSuppressed\(\)/);
   assert.match(sidebar, /listenForSidebarShortcuts\(handleKeyDown, commandPaletteEnabled\)/);
   assert.match(sidebar, /mode=\{conversationSearchMode\}/);
@@ -335,7 +332,6 @@ test("typing settings keeps Open settings and drops the sidebar toggle", async (
     const noop = () => {};
     const actions = buildCommandPaletteActions({
       t: (key) => en[key] ?? key,
-      isMac: false,
       onNewConversation: noop,
       onOpenSettings: noop,
       sidebar: { open: true, onToggle: noop },
@@ -367,7 +363,6 @@ test("onboarding and diagnostics export are palette commands where the host wire
     const calls = [];
     const actions = buildCommandPaletteActions({
       t: (key) => en[key] ?? key,
-      isMac: false,
       onOpenOnboarding: () => calls.push("onboarding"),
       onExportDiagnostics: () => calls.push("diagnostics"),
     });

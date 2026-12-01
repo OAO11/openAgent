@@ -3,7 +3,6 @@ import { useDocumentColorTheme } from "../../lib/appearance/useDocumentAppearanc
 import "@liveagent/ui/i18n/namespaces/projectTools";
 import {
   readWorkspaceClipboardText,
-  WorkspaceOverlayTitleBar,
   workspaceOverlayStackClassName,
 } from "@liveagent/adapters/workspacePreview";
 import type { IconComponent } from "@liveagent/ui/components/IconSet";
@@ -45,7 +44,6 @@ import { EmptyState } from "@liveagent/ui/components/ui/empty-state";
 import { KbdShortcut } from "@liveagent/ui/components/ui/kbd";
 import { isWorkspacePreviewPath } from "@liveagent/ui/components/workspace-editor/workspaceImagePreview";
 import { useLocale } from "@liveagent/ui/i18n/index";
-import { isMacLikePlatform } from "@liveagent/ui/lib/chat/commandPalette";
 import {
   type CodeMentionReference,
   createCodeMentionReference,
@@ -216,18 +214,17 @@ function editorModelUri(tabKey: string) {
   });
 }
 
-/** Monaco's own chords; redo and replace use different keys per platform. */
+/** Monaco's own chords. */
 function getEditorContextMenuShortcuts() {
-  const isMac = isMacLikePlatform();
   return {
     undo: "Mod+KeyZ",
-    redo: isMac ? "Mod+Shift+KeyZ" : "Ctrl+KeyY",
+    redo: "Ctrl+KeyY",
     cut: "Mod+KeyX",
     copy: "Mod+KeyC",
     paste: "Mod+KeyV",
     selectAll: "Mod+KeyA",
     find: "Mod+KeyF",
-    replace: isMac ? "Alt+Mod+KeyF" : "Ctrl+KeyH",
+    replace: "Ctrl+KeyH",
   } as const;
 }
 
@@ -1074,7 +1071,7 @@ export function WorkspaceCodeEditorOverlay(props: WorkspaceCodeEditorOverlayProp
         setContextMenu(null);
       }
       if (!isOpen) return;
-      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "s") return;
+      if (!event.ctrlKey || event.key.toLowerCase() !== "s") return;
       const currentKey = activeKeyRef.current;
       if (!currentKey) return;
       event.preventDefault();
@@ -1110,7 +1107,6 @@ export function WorkspaceCodeEditorOverlay(props: WorkspaceCodeEditorOverlayProp
           : "pointer-events-none -translate-x-2 opacity-0 shadow-lg",
       )}
     >
-      <WorkspaceOverlayTitleBar />
       <div
         className={cn(
           "flex h-11 shrink-0 items-center gap-2",

@@ -610,7 +610,7 @@
     --tool-search-accent: 38 92% 50%;
     --tool-list-accent: 262 52% 56%;
 
-    /* Context checkpoint tokens – macOS frosted glass */
+    /* Context checkpoint tokens – frosted glass */
     --checkpoint-accent: 220 9% 46%;
     --checkpoint-bg: 0 0% 100% / 0.72;
     --checkpoint-border: 0 0% 0% / 0.06;
@@ -712,7 +712,7 @@
     --tool-search-accent: 38 90% 66%;
     --tool-list-accent: 262 60% 74%;
 
-    /* Context checkpoint tokens – macOS frosted glass (dark) */
+    /* Context checkpoint tokens – frosted glass (dark) */
     --checkpoint-accent: 220 12% 78%;
     --checkpoint-bg: 0 0% 100% / 0.08;
     --checkpoint-border: 0 0% 100% / 0.14;
@@ -1264,10 +1264,7 @@
 
 /* Fixed presentation values consumed by CSS and drawing-library adapters. */
 :root {
-  /* Workbench chrome height. macOS overrides this at runtime from the live
-     traffic-light geometry; every other platform keeps this value. Declared
-     statically so the header never collapses to an inline fallback when the
-     publishing component remounts. */
+  /* Shared by the workbench and settings headers. */
   --app-header-height: 48px;
   /* Single source of truth for full-viewport surfaces. Stacking h-100vh,
      h-100svh and [height:100dvh] on one element left the winner up to class

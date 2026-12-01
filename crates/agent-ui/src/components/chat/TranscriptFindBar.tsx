@@ -50,7 +50,7 @@ export function TranscriptFindBar(props: TranscriptFindBarProps) {
   };
 
   return (
-    // biome-ignore lint/a11y/useSemanticElements: <search> is unknown to older WebKit/WebKitGTK webviews the desktop app still runs on.
+    // biome-ignore lint/a11y/useSemanticElements: keep the accessible role for older webviews.
     <div
       ref={(element) => {
         find.barRef.current = element;

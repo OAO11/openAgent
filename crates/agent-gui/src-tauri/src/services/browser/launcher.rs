@@ -23,20 +23,6 @@ pub(crate) fn discover_browser_executable() -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
-#[cfg(target_os = "macos")]
-fn browser_candidates() -> Vec<PathBuf> {
-    [
-        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-        "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-        "/Applications/Chromium.app/Contents/MacOS/Chromium",
-        "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-    ]
-    .iter()
-    .map(PathBuf::from)
-    .collect()
-}
-
-#[cfg(target_os = "windows")]
 fn browser_candidates() -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
     for var in ["PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"] {
@@ -53,27 +39,6 @@ fn browser_candidates() -> Vec<PathBuf> {
     for suffix in suffixes {
         for root in &roots {
             out.push(root.join(suffix));
-        }
-    }
-    out
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-fn browser_candidates() -> Vec<PathBuf> {
-    let names = [
-        "google-chrome",
-        "google-chrome-stable",
-        "microsoft-edge",
-        "chromium",
-        "chromium-browser",
-        "brave-browser",
-    ];
-    let mut out = Vec::new();
-    if let Some(path_var) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            for name in names {
-                out.push(dir.join(name));
-            }
         }
     }
     out

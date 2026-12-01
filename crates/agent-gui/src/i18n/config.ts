@@ -393,8 +393,6 @@ export const GUI_TRANSLATION_OVERRIDES: Record<Locale, Record<string, string>> =
     "settings.trayTitle": "托盘菜单",
     "settings.trayShowTitles": "显示对话标题",
     "settings.trayShowTitlesDesc": "关闭后托盘菜单以「对话 1/2/3」代替真实标题，投屏更安心。",
-    "settings.trayRunningBadge": "菜单栏运行数徽标",
-    "settings.trayRunningBadgeDesc": "有对话运行时在 macOS 菜单栏图标旁显示数量。",
     "settings.workdirDesc": "Agent 模式下文件工具使用当前项目文件夹作为根目录。",
     "settings.remoteAgentIdHint": "由此安装自动生成并持久化，连接不同 Gateway 时保持不变",
     "settings.remoteWebTerminalHint": "开启后，已登录 WebUI 可启动并控制本机项目终端。",
@@ -823,8 +821,6 @@ export const GUI_TRANSLATION_OVERRIDES: Record<Locale, Record<string, string>> =
     "settings.trayShowTitles": "Show conversation titles",
     "settings.trayShowTitlesDesc":
       'When off, the tray menu shows "Chat 1/2/3" instead of real titles — safer for screen sharing.',
-    "settings.trayRunningBadge": "Menu bar running badge",
-    "settings.trayRunningBadgeDesc": "Show the running-chat count next to the macOS menu bar icon.",
     "settings.workdirDesc":
       "File tools in Agent mode use the current project folder as their root.",
     "settings.remoteAgentIdHint":

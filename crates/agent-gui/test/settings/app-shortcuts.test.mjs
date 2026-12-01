@@ -20,7 +20,7 @@ let focused = true;
 document.hasFocus = () => focused;
 // Match production ordering: main.tsx installs the guard before App mounts.
 const navigation = env.loadModule("src/lib/system/webviewNavigationGuard.ts");
-const cleanupGuard = navigation.installWebviewNavigationGuard({ isMac: true });
+const cleanupGuard = navigation.installWebviewNavigationGuard({});
 const cleanup = shortcuts.installAppShortcutListener();
 const input = document.createElement("input");
 document.body.append(input);

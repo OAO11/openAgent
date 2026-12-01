@@ -813,13 +813,6 @@ fn test_upload_staging_base() -> &'static Path {
         ));
         let real = root.join("real");
         fs::create_dir_all(&real).expect("create test staging dir");
-        #[cfg(unix)]
-        {
-            let link = root.join("staging");
-            std::os::unix::fs::symlink(&real, &link).expect("symlink test staging dir");
-            link
-        }
-        #[cfg(not(unix))]
         {
             real
         }

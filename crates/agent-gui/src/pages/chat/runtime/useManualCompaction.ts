@@ -3,21 +3,13 @@ import { createKBrainClient } from "../../../lib/kbrain/client";
 import { getKBrainSessionId } from "../../../lib/kbrain/mapping";
 import { getConfiguredKBrainConnection } from "../../../lib/kbrain/runtimeConnection";
 
-const activeCompactions = new Map<
-  string,
-  {
-    controller: AbortController;
-    client: ReturnType<typeof createKBrainClient>;
-    sessionId: string;
-    runId: string;
-  }
->();
+const activeCompactions = new Map<string, AbortController>();
 
-export function cancelManualCompaction(conversationId: string): void {
+export function cancelManualCompaction(conversationId: string): boolean {
   const active = activeCompactions.get(conversationId.trim());
-  if (!active) return;
-  active.controller.abort();
-  void active.client.cancelRun(active.sessionId, active.runId).catch(() => undefined);
+  if (!active) return false;
+  active.abort();
+  return true;
 }
 
 export type ManualCompactionResult = {
@@ -33,6 +25,7 @@ export type ManualCompactionRequest = {
 
 export function useManualCompaction(options?: {
   onCompleted?: (conversationId: string) => Promise<void>;
+  onRunning?: (conversationId: string, running: boolean) => void;
 }) {
   return useCallback(
     async (request?: ManualCompactionRequest): Promise<ManualCompactionResult> => {
@@ -55,8 +48,22 @@ export function useManualCompaction(options?: {
           message: "The session is already compacting.",
         };
       }
+      const controller = new AbortController();
+      activeCompactions.set(conversationId, controller);
+      const timeout = AbortSignal.timeout(130_000);
+      const signal = AbortSignal.any([controller.signal, timeout]);
+      let runId: string | undefined;
+      let terminal = false;
+      let cancellation: Promise<void> | undefined;
+      const cancelBackend = () => {
+        if (runId && !terminal) cancellation ??= client.cancelRun(sessionId, runId, AbortSignal.timeout(5_000)).catch(() => undefined);
+        return cancellation;
+      };
+      signal.addEventListener("abort", cancelBackend, { once: true });
       try {
-        const session = await client.getSession(sessionId);
+        options?.onRunning?.(conversationId, true);
+        const session = await client.getSession(sessionId, signal);
+        signal.throwIfAborted();
         if (!session.revision) throw new Error("Session revision is unavailable.");
         const clientRequestId =
           request?.operationId?.trim() ||
@@ -64,15 +71,11 @@ export function useManualCompaction(options?: {
         const accepted = await client.compactSession(sessionId, {
           client_request_id: clientRequestId,
           expected_revision: session.revision,
-        });
+        }, signal);
+        runId = accepted.run_id;
+        signal.throwIfAborted();
         request?.onAccepted?.();
-        const abort = new AbortController();
-        activeCompactions.set(conversationId, {
-          controller: abort,
-          client,
-          sessionId,
-          runId: accepted.run_id,
-        });
+        const stream = new AbortController();
         let result: ManualCompactionResult = {
           status: "failed",
           message: "Compaction ended without a result.",
@@ -93,39 +96,47 @@ export function useManualCompaction(options?: {
                           status: "failed",
                           message: payload?.error ?? "Compaction failed.",
                         };
-                  abort.abort();
+                  terminal = true;
+                  stream.abort();
                 } else if (event.type === "run.cancelled") {
                   result = {
                     status: "skipped",
                     message: "Compaction cancelled.",
                   };
-                  abort.abort();
+                  terminal = true;
+                  stream.abort();
                 } else if (event.type === "run.failed") {
                   const payload = event.payload as { error?: string } | undefined;
                   result = {
                     status: "failed",
                     message: payload?.error ?? "Compaction failed.",
                   };
-                  abort.abort();
+                  terminal = true;
+                  stream.abort();
                 }
               },
             },
-            abort.signal,
+            AbortSignal.any([signal, stream.signal]),
           )
           .catch((error) => {
-            if (!abort.signal.aborted) throw error;
+            if (!terminal) throw error;
           });
-        activeCompactions.delete(conversationId);
+        if (!terminal) signal.throwIfAborted();
         if (result.status === "compacted") await options?.onCompleted?.(conversationId);
         return result;
       } catch (error) {
-        activeCompactions.delete(conversationId);
+        if (controller.signal.aborted) return { status: "skipped", message: "Compaction cancelled." };
         const status = (error as { status?: number }).status;
         if (status === 409) return { status: "busy", message: "The session is busy." };
         return {
           status: "failed",
           message: error instanceof Error ? error.message : String(error),
         };
+      } finally {
+        signal.removeEventListener("abort", cancelBackend);
+        await cancelBackend();
+        activeCompactions.delete(conversationId);
+        options?.onRunning?.(conversationId, false);
       }
     },
     [options],

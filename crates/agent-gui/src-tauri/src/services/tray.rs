@@ -3,8 +3,7 @@
 //! 设计约束（勿破坏）：
 //! - 菜单骨架只建一次（bootstrap 用 zh-CN 默认文案），此后所有更新都走
 //!   [`apply_tray_menu`] 改内容（set_text/set_checked/set_enabled + 子菜单重建），
-//!   绝不整棵 `set_menu` 替换——Linux 托盘菜单一旦设置不可替换，macOS 菜单
-//!   展开时替换会闪烁。
+//!   不在菜单展开时整棵替换，以免闪烁。
 //! - 文案单一真源在前端 i18n（`i18n/config.ts`），Rust 不建翻译表也不猜
 //!   locale；前端经 `app_tray_menu_sync` 推送已本地化的 [`TrayMenuModel`]。
 //! - 会话标题等用户数据进菜单前必须过 [`sanitize_menu_label`]（`&` 转义、
@@ -104,8 +103,6 @@ pub struct TrayMenuModel {
     pub show_accelerator: Option<String>,
     pub new_chat_accelerator: Option<String>,
     pub tooltip: Option<String>,
-    /// macOS 状态栏文字徽标（如「2」）；None 清除。其他平台忽略。
-    pub badge_text: Option<String>,
 }
 
 /// 固定骨架的全部句柄。菜单项句柄是主线程代理（Send+Sync），
@@ -429,14 +426,7 @@ pub fn apply_tray_menu(
     // 托盘图标附属状态。
     let tooltip = model.tooltip.as_deref().unwrap_or("openAgent");
     if let Err(error) = handles.tray_icon.set_tooltip(Some(tooltip)) {
-        // Linux 不支持 tooltip；仅记录不失败。
         eprintln!("failed to set tray tooltip: {error}");
-    }
-    #[cfg(target_os = "macos")]
-    {
-        if let Err(error) = handles.tray_icon.set_title(model.badge_text.as_deref()) {
-            eprintln!("failed to set tray title badge: {error}");
-        }
     }
 
     Ok(())
@@ -520,8 +510,7 @@ fn rebuild_submenu(
 }
 
 /// 用户数据进菜单前的统一消毒：控制字符/零宽字符转空格并折叠、
-/// 按显示宽度截断（CJK 记 2 个半角）、`&`→`&&`（Windows 助记符；
-/// macOS 由 muda strip_mnemonic 剥裸 `&`，转义后可原样显示）。
+/// 按显示宽度截断（CJK 记 2 个半角），转义 Windows 助记符 `&`。
 pub(crate) fn sanitize_menu_label(text: &str, max_width: usize) -> String {
     let mut cleaned = String::with_capacity(text.len());
     let mut pending_space = false;
@@ -660,7 +649,6 @@ mod tests {
             model.new_chat_accelerator.as_deref(),
             Some("Ctrl+Shift+KeyN")
         );
-        assert!(model.badge_text.is_none());
         // 缺省字段回退默认。
         assert!(model.labels.show.is_empty());
         assert!(model.show_accelerator.is_none());

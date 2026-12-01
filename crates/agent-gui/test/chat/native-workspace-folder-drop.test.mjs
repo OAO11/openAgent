@@ -6,8 +6,7 @@ function mountDropHook(t) {
   const previousWindow = globalThis.window;
   const previousDocument = globalThis.document;
   globalThis.window = {
-    navigator: { userAgent: "Macintosh; Intel Mac OS X" },
-    devicePixelRatio: 2,
+    devicePixelRatio: 1,
   };
   globalThis.document = {
     querySelectorAll(selector) {

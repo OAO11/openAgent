@@ -20,12 +20,11 @@ const env = await createDomTestEnv({ mocks: {
   "../../../src-tauri/icons/icon-simple.png": "icon.png",
   "@tauri-apps/api/window": { getCurrentWindow: () => appWindow },
   "@liveagent/ui/components/IconSet": new Proxy({}, { get: () => () => null }),
-  "@liveagent/adapters/chatHeaderChrome": { isDesktopChatHeaderInset: () => false },
   "@liveagent/app/lib/settings": { getNextTheme: () => "dark" },
 }});
 const { React, act, createRoot } = env;
-Object.defineProperty(navigator, "platform", { value: "Win32", configurable: true });
-Object.defineProperty(navigator, "userAgent", { value: "Windows NT 10.0", configurable: true });
+
+
 window.__TAURI_INTERNALS__ = {};
 const { WindowsTitleBar } = env.loadModule(fileURLToPath(new URL("../../src/components/WindowsTitleBar.tsx", import.meta.url)));
 const { WindowsSettingsHeader } = env.loadModule(fileURLToPath(new URL("../../src/components/WindowsSettingsHeader.tsx", import.meta.url)));
@@ -99,20 +98,17 @@ test("Windows settings reuses the workbench frame and native controls across nav
     await act(async () => root.render(chat));
     assert.equal(host.querySelectorAll("[data-windows-window-controls]").length, 1);
     assert.equal(host.querySelector("[data-windows-settings-header]"), null);
-    for (const platform of ["MacIntel", "Linux x86_64"]) {
-      Object.defineProperty(navigator, "platform", { value: platform, configurable: true });
-      Object.defineProperty(navigator, "userAgent", { value: platform, configurable: true });
-      await act(async () => root.render(React.createElement(WindowsSettingsHeader)));
-      assert.equal(host.childElementCount, 0);
-    }
+    delete window.__TAURI_INTERNALS__;
+    await act(async () => root.render(React.createElement(WindowsSettingsHeader)));
+    assert.equal(host.childElementCount, 0);
   } finally {
-    Object.defineProperty(navigator, "platform", { value: "Win32", configurable: true });
-    Object.defineProperty(navigator, "userAgent", { value: "Windows NT 10.0", configurable: true });
+    window.__TAURI_INTERNALS__ = {};
+
     await act(async () => root.unmount()); host.remove();
   }
 });
 
-test("Windows boot and error fallback retain window controls; non-Windows renders none", async () => {
+test("Windows boot and error fallback retain window controls; browser renders none", async () => {
   const host = document.createElement("div"); document.body.append(host);
   const root = createRoot(host);
   const oldError = console.error;

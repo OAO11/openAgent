@@ -3,7 +3,6 @@ import {
   copyWorkspacePreviewImage,
   saveWorkspacePreviewImage,
   supportsExternalWorkspaceOpen,
-  WorkspaceOverlayTitleBar,
   workspaceOverlayStackClassName,
 } from "@liveagent/adapters/workspacePreview";
 import {
@@ -616,7 +615,6 @@ export function WorkspaceFilePreviewOverlay(props: WorkspaceFilePreviewOverlayPr
           : "pointer-events-none -translate-x-2 opacity-0 shadow-lg",
       )}
     >
-      <WorkspaceOverlayTitleBar />
       <div
         className={cn(
           "flex h-11 shrink-0 items-center gap-2",
@@ -1385,7 +1383,7 @@ function WorkspaceImagePreviewBody(props: {
           // copy and digit keys while the preview is open.
           if (event.currentTarget !== event.target || event.defaultPrevented) return;
           if (
-            (event.ctrlKey || event.metaKey) &&
+            event.ctrlKey &&
             !event.altKey &&
             !event.shiftKey &&
             event.key.toLowerCase() === "c"

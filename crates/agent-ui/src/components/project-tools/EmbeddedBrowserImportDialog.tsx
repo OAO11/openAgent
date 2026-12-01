@@ -199,10 +199,7 @@ export function EmbeddedBrowserImportDialog(props: EmbeddedBrowserImportDialogPr
               </div>
               <div className="flex gap-2.5 rounded-lg bg-muted/50 px-3 py-2.5 text-xs leading-relaxed text-muted-foreground">
                 <ShieldCheck className="mt-0.5 size-4 shrink-0 text-success" />
-                <div className="space-y-1">
-                  <p>{t("projectTools.browserImportKeychainNote")}</p>
-                  <p>{t("projectTools.browserImportPrivacyNote")}</p>
-                </div>
+                <p>{t("projectTools.browserImportPrivacyNote")}</p>
               </div>
             </fieldset>
           )}

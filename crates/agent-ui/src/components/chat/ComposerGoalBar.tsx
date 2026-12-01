@@ -98,10 +98,10 @@ export function ComposerGoalBar({
     });
   };
   const onEditKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    // 多行编辑：Enter 换行，Ctrl/Cmd+Enter 保存。
+    // 多行编辑：Enter 换行，Ctrl+Enter 保存。
     if (
       event.key === "Enter" &&
-      (event.ctrlKey || event.metaKey) &&
+      event.ctrlKey &&
       !event.nativeEvent.isComposing
     ) {
       event.preventDefault();

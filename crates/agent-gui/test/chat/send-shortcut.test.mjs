@@ -55,14 +55,14 @@ test("default Enter sends and Shift+Enter inserts a line break", async () => {
   assert.equal(sends, 1);
   assert.equal(lineBreaks, 1);
 });
-test("Ctrl+Enter preference changes the mounted editor immediately and supports Command+Enter", async () => {
+test("Ctrl+Enter preference changes the mounted editor immediately without treating Win as Ctrl", async () => {
   writeSendShortcut("ctrlEnter");
   await enter();
   await enter({ ctrlKey: true });
   await enter({ metaKey: true });
   await enter({ shiftKey: true, ctrlKey: true });
-  assert.equal(sends, 2);
-  assert.equal(lineBreaks, 2);
+  assert.equal(sends, 1);
+  assert.equal(lineBreaks, 3);
 });
 test("composition confirmation and held send keys do not submit", async () => {
   writeSendShortcut("ctrlEnter");

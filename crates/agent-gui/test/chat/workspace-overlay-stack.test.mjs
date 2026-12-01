@@ -7,7 +7,6 @@ import { createTsModuleLoader } from "../helpers/load-ts-module.mjs";
 const loader = createTsModuleLoader({
   rootDir: fileURLToPath(new URL("../../", import.meta.url)),
   mocks: {
-    "../components/MacOsTitleBarSpacer": { MacOsTitleBarSpacer: () => null },
     "../lib/system/clipboardText": { readClipboardText: async () => null },
   },
 });

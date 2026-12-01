@@ -341,7 +341,7 @@ const cancelSettleTimeoutMs = 10_000;
 // K-brain 在上一轮收尾、或后台任务仍在跑时拒绝开始新一轮；按退避重试，直到上限。
 const sessionBusyError = "session already has a running turn";
 const sessionBusyRetryDelaysMs = [250, 500, 1_000, 2_000, 3_000];
-const sessionBusyWaitMs = 180_000;
+const sessionBusyWaitMs = 12_000;
 // 后端在上一轮终止事件之后才发起目标续跑；按请求标识轮询，直到它被接受。
 const goalAttachPollMs = 150;
 const goalAttachTimeoutMs = 60_000;
@@ -736,13 +736,19 @@ async function executeKBrainTurn(params: KBrainTurnParams): Promise<AssistantMes
         if (!isSessionBusyError(error)) throw error;
         if (Date.now() >= deadline) {
           throw new Error(
-            "该会话上一轮仍在运行，已等待 3 分钟仍未结束。请点击停止按钮结束当前任务后重新发送，或稍后再试。",
+            "该会话上一轮仍在运行。请停止正在运行的任务后重新发送。",
           );
         }
         reportProgress({ stage: "waiting_session" });
         const delay =
           sessionBusyRetryDelaysMs[Math.min(attempt, sessionBusyRetryDelaysMs.length - 1)];
-        await waitMs(delay ?? 3_000, params.signal);
+        try {
+          await waitMs(delay ?? 3_000, params.signal);
+        } catch (error) {
+          // No new run was accepted. An explicit Stop here targets the busy session.
+          if (params.signal.aborted) await client.closeSession(kbrainSessionId, AbortSignal.timeout(5_000)).catch(() => undefined);
+          throw error;
+        }
       }
     }
   };
@@ -804,7 +810,12 @@ async function executeKBrainTurn(params: KBrainTurnParams): Promise<AssistantMes
     for (const pending of pendingElicitations.values()) pending.controller.abort();
     pendingElicitations.clear();
   };
-  const abortStream = () => streamAbortController.abort();
+  let cancellation: Promise<void> | undefined;
+  const cancelAcceptedRun = () => cancellation ??= cancelAndSettleRun(client, kbrainSessionId, accepted.run_id, afterSeq);
+  const abortStream = () => {
+    if (!sawTerminal) void cancelAcceptedRun();
+    streamAbortController.abort();
+  };
   params.signal.addEventListener("abort", abortStream, { once: true });
 
   const onEvent = (event: KBrainEvent) => {
@@ -1370,12 +1381,7 @@ async function executeKBrainTurn(params: KBrainTurnParams): Promise<AssistantMes
     if (terminal === "error") errorMessage = error instanceof Error ? error.message : String(error);
     streamAbortController.abort();
     cancelPendingPermissions();
-    await cancelAndSettleRun(
-      client,
-      kbrainSessionId,
-      accepted.run_id,
-      params.signal.aborted && !sawTerminal ? afterSeq : undefined,
-    );
+    if (!sawTerminal) await cancelAcceptedRun();
   }
   if (sawTerminal) cancelPendingPermissions();
   params.signal.removeEventListener("abort", abortStream);

@@ -5,9 +5,10 @@
   "type": "module",
   "description": "WebdriverIO end-to-end suite for the LiveAgent desktop app",
   "scripts": {
+    "check:fixtures": "node scripts/check-fixtures.mjs",
     "build:app": "node scripts/build-app.mjs",
-    "test": "wdio run wdio.conf.mjs",
-    "test:web": "E2E_TARGET=web wdio run wdio.conf.mjs"
+    "test": "node scripts/run.mjs",
+    "test:web": "node scripts/run.mjs web"
   },
   "devDependencies": {
     "@wdio/cli": "9.33.1",

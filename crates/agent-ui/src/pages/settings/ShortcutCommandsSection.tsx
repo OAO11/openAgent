@@ -5,7 +5,6 @@ import { KbdShortcut } from "@liveagent/ui/components/ui/kbd";
 import { useLocale } from "@liveagent/ui/i18n/index";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { shortcutCommandSettingsAnchor } from "../../lib/settings/settingsSearchIndex";
-import { isMacLikePlatform } from "../../lib/shared/platform";
 import { cn } from "../../lib/shared/utils";
 import {
   findShortcutConflicts,
@@ -36,7 +35,6 @@ export type ShortcutCommandsSectionProps = {
   externalBindings?: readonly ExternalShortcutBinding[];
   /** Hosts with their own key listeners suspend them while a binding is recorded. */
   onRecordingChange?: (recording: boolean) => void;
-  isMac?: boolean;
 };
 
 type Status = { kind: "ok" | "error"; text: string } | null;
@@ -57,10 +55,8 @@ export function ShortcutCommandsSection({
   excludeCommandIds = [],
   externalBindings = [],
   onRecordingChange,
-  isMac: isMacProp,
 }: ShortcutCommandsSectionProps) {
   const { t } = useLocale();
-  const isMac = useMemo(() => isMacProp ?? isMacLikePlatform(), [isMacProp]);
   const overrides = useShortcutOverrides();
   const [recording, setRecording] = useState<ShortcutCommandId | null>(null);
   const [draftModifiers, setDraftModifiers] = useState<ShortcutModifier[]>([]);
@@ -88,7 +84,7 @@ export function ShortcutCommandsSection({
     ],
     [commands, externalBindings, overrides],
   );
-  const conflicts = useMemo(() => findShortcutConflicts(allBindings, isMac), [allBindings, isMac]);
+  const conflicts = useMemo(() => findShortcutConflicts(allBindings), [allBindings]);
 
   const recordingRef = useRef(recording);
   recordingRef.current = recording;
@@ -107,13 +103,13 @@ export function ShortcutCommandsSection({
     (command: ShortcutCommand, accelerator: string) => {
       const next = { ...overrides };
       const defaultBinding = command.defaultBinding
-        ? resolveAccelerator(command.defaultBinding, isMac)
+        ? resolveAccelerator(command.defaultBinding)
         : "";
-      if (resolveAccelerator(accelerator, isMac) === defaultBinding) delete next[command.id];
+      if (resolveAccelerator(accelerator) === defaultBinding) delete next[command.id];
       else next[command.id] = accelerator;
       writeShortcutOverrides(next);
     },
-    [isMac, overrides],
+    [overrides],
   );
 
   const commitRecording = useCallback(
@@ -122,16 +118,16 @@ export function ShortcutCommandsSection({
       const command = commands.find((entry) => entry.id === id);
       setRecordingState(null);
       if (!command) return;
-      const chord = resolveAccelerator(accelerator, isMac);
+      const chord = resolveAccelerator(accelerator);
       const taken = allBindings.find(
         (entry) =>
-          entry.id !== command.id && resolveAccelerator(entry.accelerator, isMac) === chord,
+          entry.id !== command.id && resolveAccelerator(entry.accelerator) === chord,
       );
       if (taken) {
         setStatus({
           kind: "error",
           text: format(t("shortcuts.rejectedConflict"), {
-            keys: formatShortcutLabel(accelerator, isMac),
+            keys: formatShortcutLabel(accelerator),
             name: labelFor(taken.id),
           }),
         });
@@ -140,7 +136,7 @@ export function ShortcutCommandsSection({
       saveBinding(command, accelerator);
       setStatus({ kind: "ok", text: t("shortcuts.saved") });
     },
-    [allBindings, commands, isMac, labelFor, saveBinding, setRecordingState, t],
+    [allBindings, commands, labelFor, saveBinding, setRecordingState, t],
   );
 
   useEffect(() => {
@@ -258,9 +254,9 @@ export function ShortcutCommandsSection({
               const overridden = overrides[command.id] !== undefined;
               const conflictNames = (conflicts.get(command.id) ?? []).map(labelFor);
               const chord = isRecording ? draftModifiers.join("+") : binding;
-              const hasKeys = shortcutDisplayTokens(chord, isMac).length > 0;
+              const hasKeys = shortcutDisplayTokens(chord).length > 0;
               const defaultLabel = command.defaultBinding
-                ? formatShortcutLabel(command.defaultBinding, isMac)
+                ? formatShortcutLabel(command.defaultBinding)
                 : t("shortcuts.notAssigned");
               return (
                 <div
@@ -302,7 +298,6 @@ export function ShortcutCommandsSection({
                     {hasKeys ? (
                       <KbdShortcut
                         shortcut={chord}
-                        isMac={isMac}
                         variant="tile"
                         className="gap-1"
                         keyClassName="rounded-md px-1.5"

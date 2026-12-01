@@ -14,7 +14,6 @@ const loader = createTsModuleLoader({
         return Promise.resolve(command === "system_save_preview_file" ? false : undefined);
       },
     },
-    "../components/MacOsTitleBarSpacer": { MacOsTitleBarSpacer: () => null },
     "../lib/system/clipboardText": { readClipboardText: async () => null },
   },
 });

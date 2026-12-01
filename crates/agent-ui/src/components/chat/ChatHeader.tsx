@@ -1,4 +1,3 @@
-import { isDesktopChatHeaderInset } from "@liveagent/adapters/chatHeaderChrome";
 import type { AppSettings } from "@liveagent/app/lib/settings";
 import { PanelLeft, Settings } from "@liveagent/ui/components/IconSet";
 import { Button } from "@liveagent/ui/components/ui/button";
@@ -18,7 +17,6 @@ export type ChatHeaderProps = {
   onOpenSettings: (section?: "providers", providerId?: string) => void;
   onToggleTheme: () => void;
   onOpenSidebar: () => void;
-  navigationActions?: ReactNode;
   /** Back / forward buttons after the sidebar controls. */
   history?: NavigationHistoryControls;
   leadingActions?: ReactNode;
@@ -35,7 +33,6 @@ export const ChatHeader = memo(function ChatHeader(props: ChatHeaderProps) {
     onOpenSettings,
     onToggleTheme,
     onOpenSidebar,
-    navigationActions,
     history,
     leadingActions,
     preThemeActions,
@@ -45,7 +42,6 @@ export const ChatHeader = memo(function ChatHeader(props: ChatHeaderProps) {
   } = props;
   const { t } = useLocale();
   const sidebarToggleShortcut = useSidebarToggleShortcut();
-  const desktopTitleBarInset = isDesktopChatHeaderInset();
   const sidebarToggleLabel = t(sidebarOpen ? "sidebar.closeSidebar" : "tooltip.openSidebar");
 
   return (
@@ -64,29 +60,26 @@ export const ChatHeader = memo(function ChatHeader(props: ChatHeaderProps) {
             "desktop:min-[768px]:min-w-[calc(var(--sidebar-width)-1rem)] web:min-[821px]:min-w-[calc(var(--sidebar-width)-1rem)]",
         )}
       >
-        {navigationActions}
-        {!desktopTitleBarInset ? (
-          <ShortcutTooltip
-            label={sidebarToggleLabel}
-            shortcut={sidebarToggleShortcut}
-            side="bottom"
+        <ShortcutTooltip
+          label={sidebarToggleLabel}
+          shortcut={sidebarToggleShortcut}
+          side="bottom"
+        >
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            onClick={onOpenSidebar}
+            aria-expanded={sidebarOpen}
+            aria-label={sidebarToggleLabel}
+            className={cn(
+              "rounded-lg text-muted-foreground hover:text-foreground",
+              // web 端侧栏打开时折叠入口在侧栏品牌行（搜索右侧），顶部只保留收起态的展开入口；桌面端不变。
+              sidebarOpen && "web:hidden",
+            )}
           >
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              onClick={onOpenSidebar}
-              aria-expanded={sidebarOpen}
-              aria-label={sidebarToggleLabel}
-              className={cn(
-                "rounded-lg text-muted-foreground hover:text-foreground",
-                // web 端侧栏打开时折叠入口在侧栏品牌行（搜索右侧），顶部只保留收起态的展开入口；桌面端不变。
-                sidebarOpen && "web:hidden",
-              )}
-            >
-              <PanelLeft className="size-4.5" />
-            </Button>
-          </ShortcutTooltip>
-        ) : null}
+            <PanelLeft className="size-4.5" />
+          </Button>
+        </ShortcutTooltip>
         {history ? <NavigationHistoryButtons history={history} /> : null}
       </div>
       <div
@@ -103,7 +96,7 @@ export const ChatHeader = memo(function ChatHeader(props: ChatHeaderProps) {
       >
         {preThemeActions}
         <ThemeToggleButton theme={settings.theme} onToggle={onToggleTheme} />
-        {!sidebarOpen && !desktopTitleBarInset ? (
+        {!sidebarOpen ? (
           <ShortcutTooltip label={t("tooltip.settings")} side="bottom">
             <IconButton
               label={t("tooltip.settings")}

@@ -225,8 +225,7 @@ fn scan_codex() -> SystemExternalMcpToolScan {
 }
 
 fn scan_claude_desktop() -> SystemExternalMcpToolScan {
-    // Windows: %APPDATA%/Claude；macOS: ~/Library/Application Support/Claude；
-    // Linux: ~/.config/Claude。dirs::config_dir 与三者一一对应。
+    // Windows: %APPDATA%/Claude。
     let mut servers = Vec::new();
     let mut errors = Vec::new();
     let mut scanned_paths = Vec::new();

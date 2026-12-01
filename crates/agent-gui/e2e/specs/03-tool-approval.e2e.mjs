@@ -1,4 +1,4 @@
-import { readFile, rm } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { $, expect } from "@wdio/globals";
 import { TOOL_MARKER, TOOL_OUTPUT } from "../support/fake-provider.mjs";
 import { toolMarkerFile } from "../support/env.mjs";
@@ -13,7 +13,7 @@ import {
 
 describe("tool approval", () => {
   before(async () => {
-    await rm(toolMarkerFile, { force: true });
+    // The marker belongs to this fresh run; never delete a pre-existing file.
     await waitForAppReady();
     // Switch the composer to "ask every time" so the Bash call needs approval.
     const picker = await $(byTestId("composer-safety-mode"));
@@ -32,13 +32,13 @@ describe("tool approval", () => {
     await bar.waitForDisplayed({ timeout: TIMEOUTS.reply, timeoutMsg: "approval bar never appeared" });
     await expect($("[data-approval-command]")).toHaveText(expect.stringContaining(TOOL_OUTPUT));
     // Nothing ran yet.
-    await expect(readFile(toolMarkerFile, "utf8")).rejects.toThrow();
+    await expect(readFile(toolMarkerFile(), "utf8")).rejects.toThrow();
 
     await $(byTestId("tool-approval-approve")).click();
     await bar.waitForDisplayed({ reverse: true, timeout: TIMEOUTS.ui });
 
     await waitForAssistantText(`Tool finished: ${TOOL_OUTPUT}`);
     await waitForIdle();
-    expect(await readFile(toolMarkerFile, "utf8")).toBe(TOOL_OUTPUT);
+    expect(await readFile(toolMarkerFile(), "utf8")).toBe(TOOL_OUTPUT);
   });
 });

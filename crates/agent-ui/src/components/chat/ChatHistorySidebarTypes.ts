@@ -73,7 +73,7 @@ export type ChatHistorySidebarProps = {
   /** Incremented by the desktop host when its configured search shortcut fires. */
   conversationSearchRequestKey?: number;
   /**
-   * Host actions for the Cmd/Ctrl+K command palette. When provided the
+   * Host actions for the Ctrl+K command palette. When provided the
    * sidebar installs the shortcut and opens the search dialog in palette mode.
    */
   getCommandPaletteActions?: CommandPaletteActionsProvider;
@@ -167,9 +167,7 @@ export type ChatHistorySidebarProps = {
   sidebarShortcuts?: SidebarShortcuts;
   onOpenSettings: () => void;
   onOpenResourceHub: (resource: SidebarShortcutId) => void;
-  headerTop?: ReactNode;
   brand?: ReactNode;
-  hideCloseButton?: boolean;
   footerTrailing?: ReactNode;
 };
 

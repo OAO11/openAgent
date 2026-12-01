@@ -1,6 +1,5 @@
 import { type RefObject, useEffect, useRef } from "react";
 import { isCommandPaletteSuppressed } from "../chat/commandPalette";
-import { isMacLikePlatform } from "../shared/platform";
 import { matchesShortcutCommand } from "./shortcutCommands";
 import { isKeyEventHandledElsewhere } from "./shortcutKeys";
 
@@ -32,13 +31,12 @@ export function useComposerShortcuts(options: {
   const { enabled } = options;
   useEffect(() => {
     if (!enabled) return;
-    const isMac = isMacLikePlatform();
     const handleKeyDown = (event: KeyboardEvent) => {
       if (isKeyEventHandledElsewhere(event) || isCommandPaletteSuppressed()) return;
       const current = latest.current;
-      const command = matchesShortcutCommand(event, "focusComposer", isMac)
+      const command = matchesShortcutCommand(event, "focusComposer")
         ? "focusComposer"
-        : current.openModelPicker && matchesShortcutCommand(event, "openModelPicker", isMac)
+        : current.openModelPicker && matchesShortcutCommand(event, "openModelPicker")
           ? "openModelPicker"
           : null;
       if (!command || !ownsComposerShortcut(current.rootRef.current)) return;

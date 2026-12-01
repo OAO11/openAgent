@@ -18,11 +18,10 @@ import {
   SettingsGroup,
   SettingsRow,
 } from "@liveagent/ui/pages/settings/shared";
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { isTauriHost } from "../lib/host";
 import { LegacyHistoryImportSettings } from "../lib/kbrain/LegacyHistoryImportSettings";
 import { completionSoundPlayer } from "../lib/notifications/completionSound";
-import { inferRuntimePlatform } from "../lib/runtimePlatform";
 import { CLOSE_WINDOW_BEHAVIOR_OPTIONS } from "../lib/settings";
 import { useTrayPrefs, writeTrayPrefs } from "../lib/tray/trayPrefs";
 import type { SettingsSectionProps } from "../pages/settings/types";
@@ -99,7 +98,6 @@ export function SystemSettingsExtensions(props: SettingsSectionProps) {
   const { settings, setSettings } = props;
   const { t } = useLocale();
   const trayPrefs = useTrayPrefs();
-  const isMacPlatform = useMemo(() => inferRuntimePlatform() === "macos", []);
   const [notificationMessage, setNotificationMessage] = useState("");
   const [testingNotification, setTestingNotification] = useState(false);
 
@@ -196,20 +194,6 @@ export function SystemSettingsExtensions(props: SettingsSectionProps) {
             />
           }
         />
-        {isMacPlatform ? (
-          <SettingsRow
-            data-settings-anchor="tray-badge"
-            title={t("settings.trayRunningBadge")}
-            description={t("settings.trayRunningBadgeDesc")}
-            control={
-              <AgentActivationSwitch
-                checked={trayPrefs.showRunningBadge}
-                title={t("settings.trayRunningBadge")}
-                onToggle={() => writeTrayPrefs({ showRunningBadge: !trayPrefs.showRunningBadge })}
-              />
-            }
-          />
-        ) : null}
       </SettingsGroup>
     </>
   );

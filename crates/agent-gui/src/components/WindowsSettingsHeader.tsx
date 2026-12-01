@@ -1,12 +1,13 @@
 import { AppHeaderFrame } from "@liveagent/ui/application/AppWorkbenchChrome";
 import { useLocale } from "@liveagent/ui/i18n/index";
-import { isWindowsTauriRuntime, WindowsTitleBar } from "./WindowsTitleBar";
+import { isTauriHost } from "../lib/host";
+import { WindowsTitleBar } from "./WindowsTitleBar";
 
 // Back to chat stays in the settings sidebar ("返回对话", Esc); the header only
 // carries the title, the drag surface and the native window controls.
 export function WindowsSettingsHeader() {
   const { t } = useLocale();
-  if (!isWindowsTauriRuntime()) return null;
+  if (!isTauriHost()) return null;
 
   return (
     <AppHeaderFrame>

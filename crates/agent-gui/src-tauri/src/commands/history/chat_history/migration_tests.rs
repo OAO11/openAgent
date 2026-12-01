@@ -172,20 +172,6 @@ mod migration_tests {
         let export = checkpoint_export("partial", temp.path());
         assert_eq!(export.status, "partial");
         assert!(export.records[0].blob_base64.is_none());
-        #[cfg(unix)]
-        {
-            std::fs::write(temp.path().join("secret"), "x").unwrap();
-            std::os::unix::fs::symlink(temp.path().join("secret"), dir.join("blobs/link")).unwrap();
-            record["blob"] = serde_json::json!("link");
-            std::fs::write(dir.join("index.jsonl"), record.to_string()).unwrap();
-            let export = checkpoint_export("partial", temp.path());
-            assert_eq!(export.status, "partial");
-            assert!(export.records[0].blob_base64.is_none());
-            assert_eq!(
-                std::fs::read_to_string(temp.path().join("secret")).unwrap(),
-                "x"
-            );
-        }
     }
     #[test]
     fn exports_checkpoint_acceptance_fixture() {

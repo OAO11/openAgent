@@ -199,7 +199,6 @@ export function stepTranscriptFindIndex(current: number, total: number, directio
   return (current + direction + total) % total;
 }
 
-export { isMacLikePlatform } from "../shared/platform";
 
 type FindShortcutEvent = Pick<
   KeyboardEvent,
@@ -215,15 +214,14 @@ type FindShortcutEvent = Pick<
 >;
 
 /**
- * The find binding from the shortcut table (default Cmd+F on macOS, Ctrl+F
- * elsewhere). `defaultPrevented` is deliberately not checked: the desktop
- * webview guard cancels the browser's own Cmd/Ctrl+F in the capture phase
+ * The find binding from the shortcut table (default Ctrl+F). `defaultPrevented` is deliberately not checked: the desktop
+ * webview guard cancels the browser's own Ctrl+F in the capture phase
  * before any app handler runs.
  */
-export function isTranscriptFindShortcut(event: FindShortcutEvent, isMac: boolean) {
+export function isTranscriptFindShortcut(event: FindShortcutEvent) {
   // Same guard as every other table command: a rebinding to a bare key must
   // not fire while the user is typing in a field.
-  return matchesShortcutCommand(event, "findInConversation", isMac);
+  return matchesShortcutCommand(event, "findInConversation");
 }
 
 /** Editors and terminals bring their own find widget. */
@@ -240,7 +238,7 @@ const DIALOG = "[role=dialog], [role=alertdialog], [aria-modal=true]";
 const CHAT_SHELL = '[data-slot="sidebar-wrapper"]';
 
 /**
- * Decides whether the transcript rooted at `root` owns a Cmd/Ctrl+F press.
+ * Decides whether the transcript rooted at `root` owns a Ctrl+F press.
  *
  * - never inside Monaco or xterm (their own find widget handles it);
  * - a press inside a conversation (its transcript, its composer, or the find

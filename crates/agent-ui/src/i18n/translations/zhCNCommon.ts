@@ -31,7 +31,7 @@ export const ZH_CN_COMMON_TRANSLATIONS = {
   "trajectory.toolbar.search": "搜索轨迹",
   "trajectory.toolbar.searchPlaceholder": "搜索",
   "trajectory.timeline.aria": "轨迹时间轴",
-  "trajectory.timeline.hint": "拖拽框选并缩放；Ctrl/⌘ + 滚轮缩放；双击或 Esc 重置",
+  "trajectory.timeline.hint": "拖拽框选并缩放；Ctrl + 滚轮缩放；双击或 Esc 重置",
   "trajectory.timeline.laneInput": "输入",
   "trajectory.timeline.laneModel": "模型",
   "trajectory.timeline.laneTools": "工具",
@@ -173,7 +173,7 @@ export const ZH_CN_COMMON_TRANSLATIONS = {
   "chat.annotate.textPlaceholder": "输入文字…",
   "chat.annotate.markerPlaceholder": "说明（可选）",
   "chat.annotate.includeNote": "同时以文字发送标记说明",
-  "chat.annotate.hint": "按住空格拖动或用鼠标中键平移；Ctrl/⌘ + 滚轮缩放",
+  "chat.annotate.hint": "按住空格拖动或用鼠标中键平移；Ctrl + 滚轮缩放",
   "chat.annotate.cancel": "取消",
   "chat.annotate.save": "保存",
   "chat.annotate.saving": "正在保存…",
@@ -336,7 +336,7 @@ export const ZH_CN_COMMON_TRANSLATIONS = {
   "chat.conversationDeleteConfirm": "删除「{title}」？",
   "chat.conversationDeleteWarning": "此操作无法撤销",
   "chat.conversationBulkSelect": "选择多个",
-  "chat.conversationBulkSelectHint": "选择多个对话（Shift 连选，Ctrl/⌘ 切换单项）",
+  "chat.conversationBulkSelectHint": "选择多个对话（Shift 连选，Ctrl 切换单项）",
   "chat.conversationBulkSelectedCount": "已选 {count} 项",
   "chat.conversationBulkDelete": "删除所选对话",
   "chat.conversationBulkDeleteConfirmOne": "删除 1 个对话？",
@@ -618,7 +618,7 @@ export const ZH_CN_COMMON_TRANSLATIONS = {
   "chat.safety.sandboxUnavailable": "K-brain 无法在本机启用沙箱",
   // 接在 chat.safety.sandboxUnavailable 之后，用于 run_sandbox.path_protection=false。
   "chat.safety.sandboxNoPathProtection":
-    "Landlock 回退方案无法让受保护路径（.liveagent、.git/hooks）保持只读；请安装 bubblewrap 或允许非特权用户命名空间",
+    "当前沙箱无法让受保护路径（.liveagent、.git/hooks）保持只读，因此不能使用此模式",
   "chat.safety.sandboxOfflineUnavailable": "K-brain 无法在本机断开沙箱网络",
   // Windows：通过 K-brain 的沙箱 setup（POST /v1/sandbox/setup）启用离线沙箱。
   "chat.safety.setupOffline": "设置离线沙箱…",

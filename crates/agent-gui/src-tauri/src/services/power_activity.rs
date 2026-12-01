@@ -3,9 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-#[cfg(all(target_os = "macos", not(test)))]
-use std::process::{Child, Command, Stdio};
-#[cfg(all(windows, not(test)))]
+#[cfg(not(test))]
 use std::{io, sync::mpsc, thread::JoinHandle};
 
 #[derive(Default)]
@@ -178,45 +176,16 @@ fn sync_keep_awake(state: &mut PowerActivityState) {
     }
 }
 
-#[cfg(all(target_os = "macos", not(test)))]
-struct KeepAwakeHandle {
-    child: Child,
-}
-
-#[cfg(all(windows, not(test)))]
+#[cfg(not(test))]
 struct KeepAwakeHandle {
     stop_tx: Option<mpsc::Sender<()>>,
     thread: Option<JoinHandle<()>>,
 }
 
-#[cfg(any(test, not(any(target_os = "macos", windows))))]
+#[cfg(test)]
 struct KeepAwakeHandle;
 
-#[cfg(all(target_os = "macos", not(test)))]
-impl KeepAwakeHandle {
-    fn start() -> Result<Self, String> {
-        // `-w <pid>` binds the assertion to this process: if the app crashes
-        // without running stop(), caffeinate exits on its own instead of
-        // blocking system sleep until reboot.
-        let child = Command::new("caffeinate")
-            .arg("-i")
-            .arg("-w")
-            .arg(std::process::id().to_string())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|error| format!("spawn caffeinate failed: {error}"))?;
-        Ok(Self { child })
-    }
-
-    fn stop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-#[cfg(any(test, not(any(target_os = "macos", windows))))]
+#[cfg(test)]
 impl KeepAwakeHandle {
     fn start() -> Result<Self, String> {
         Ok(Self)
@@ -225,7 +194,7 @@ impl KeepAwakeHandle {
     fn stop(&mut self) {}
 }
 
-#[cfg(all(windows, not(test)))]
+#[cfg(not(test))]
 impl KeepAwakeHandle {
     fn start() -> Result<Self, String> {
         let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
@@ -272,7 +241,7 @@ impl KeepAwakeHandle {
     }
 }
 
-#[cfg(all(windows, not(test)))]
+#[cfg(not(test))]
 fn set_windows_keep_awake(active: bool) -> Result<(), String> {
     const ES_CONTINUOUS: u32 = 0x8000_0000;
     const ES_SYSTEM_REQUIRED: u32 = 0x0000_0001;

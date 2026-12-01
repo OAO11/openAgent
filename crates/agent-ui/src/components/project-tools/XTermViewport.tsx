@@ -257,19 +257,12 @@ export function XTermViewport({
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(container);
-    // 终端复制/粘贴快捷键：xterm 的键盘映射不处理 Ctrl+Shift+字母（^C 控制
-    // 字符分支要求无 shift）和 Cmd 组合，所以选中后按 Ctrl+Shift+C/Cmd+C
-    // 什么都不发生（#355）。挂自定义键盘处理：Ctrl+Shift+C/V（Linux/Windows）
-    // 和 Cmd+C/V（macOS）走剪贴板，其余按键全部放行由 xterm 自行处理。
-    // 命中分支必须 event.preventDefault()：返回 false 只跳过 xterm 自身处理，
-    // 浏览器默认行为仍会执行——Chromium 的 Ctrl+Shift+V 和 macOS 的 Cmd+V
-    // 会另行派发原生 paste 事件（xterm 在 textarea 上有原生 paste 监听），
-    // 不拦截同一次按键会粘贴两遍。
+    // Use Ctrl+Shift+C/V for the clipboard; plain Ctrl+C belongs to the terminal.
     term.attachCustomKeyEventHandler((event) => {
       if (event.type !== "keydown") return true;
       const key = event.key.toLowerCase();
       const isMod =
-        (event.ctrlKey && event.shiftKey) || (event.metaKey && !event.ctrlKey && !event.altKey);
+        event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey;
       if (isMod && key === "c") {
         const selection = term.getSelection();
         if (!selection) return true;
@@ -281,7 +274,7 @@ export function XTermViewport({
       if (isMod && key === "v") {
         const clipboard = navigator.clipboard;
         // 非安全上下文里 readText 不存在，此时放行让原生 paste 事件路径
-        // （macOS Cmd+V / Chromium Ctrl+Shift+V）作为仅剩的粘贴通道。
+        // （Chromium Ctrl+Shift+V）作为仅剩的粘贴通道。
         if (!clipboard?.readText) return true;
         event.preventDefault();
         void clipboard.readText().then((text) => {

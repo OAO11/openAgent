@@ -115,7 +115,7 @@ impl TerminalSessionRegistry {
             cmd.arg(arg);
         }
         cmd.cwd(&cwd);
-        configure_terminal_shell_env(&mut cmd, &shell_spec.command);
+        configure_terminal_shell_env(&mut cmd);
 
         let child = pair
             .slave

@@ -4,25 +4,9 @@ import { cn } from "@liveagent/ui/lib/shared/utils";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type MouseEvent, useCallback, useEffect, useRef, useState } from "react";
 import iconSimpleUrl from "../../src-tauri/icons/icon-simple.png";
-
-type TauriRuntimeWindow = Window & {
-  __TAURI__?: unknown;
-  __TAURI_INTERNALS__?: unknown;
-};
+import { isTauriHost } from "../lib/host";
 
 type AppWindow = ReturnType<typeof getCurrentWindow>;
-
-export function isWindowsTauriRuntime() {
-  if (typeof window === "undefined") {
-    return false;
-  }
-
-  const runtimeWindow = window as TauriRuntimeWindow;
-  const hasTauriRuntime =
-    runtimeWindow.__TAURI__ !== undefined || runtimeWindow.__TAURI_INTERNALS__ !== undefined;
-  const platformText = `${navigator.userAgent} ${navigator.platform}`;
-  return hasTauriRuntime && /\bWindows\b|Win32|Win64|WOW64/i.test(platformText);
-}
 
 function reportWindowChromeError(action: string, error: unknown) {
   console.error(`failed to ${action} LiveAgent window`, error);
@@ -67,7 +51,7 @@ function CaptionGlyph({ kind }: { kind: CaptionGlyphKind }) {
 
 export function WindowsTitleBar({ controlsOnly = false }: { controlsOnly?: boolean }) {
   const { t } = useLocale();
-  const [isVisible, setIsVisible] = useState(() => isWindowsTauriRuntime());
+  const isVisible = isTauriHost();
   const [isMaximized, setIsMaximized] = useState(false);
   const [isFocused, setIsFocused] = useState(true);
   const appWindowRef = useRef<AppWindow | null>(null);
@@ -88,10 +72,6 @@ export function WindowsTitleBar({ controlsOnly = false }: { controlsOnly?: boole
       .then(setIsMaximized)
       .catch((error) => reportWindowChromeError("read maximized state for", error));
   }, [getAppWindow, isVisible]);
-
-  useEffect(() => {
-    setIsVisible(isWindowsTauriRuntime());
-  }, []);
 
   useEffect(() => {
     if (!isVisible) {

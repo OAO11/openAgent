@@ -37,25 +37,19 @@
 //! std 句柄(取代 `bInheritHandles=TRUE` 的全句柄表继承,收敛句柄泄漏面);显式
 //! `lpDesktop = winsta0\default`(Low IL token/AC 启动必须显式设桌面,否则句柄站点解析歧义);
 //! Job Object `KILL_ON_JOB_CLOSE` 在非 isolated 时兜底级联杀,isolated 常驻进程则跳过
-//!(对齐 Linux bwrap 省略 `--die-with-parent`);启动失败退出码(0xC0000142/0135/0022
+//! 启动失败退出码(0xC0000142/0135/0022
 //! 以及 CLR `0xE0434352` / HRESULT `0x80070005`)转可读中英诊断经既有管道上传。
 //! 盖章跳过等诊断默认不写子进程 stderr(会污染 ManagedProcess 日志);设置
 //! `LIVEAGENT_SANDBOX_LOG=1` 才回落到 stderr。
 
-/// 非 Windows:自我再执行启动器不存在,空操作。
-#[cfg(not(windows))]
-pub fn run_sandbox_launcher_if_requested() {}
-
 /// 运行时探测两个 Windows 后端能否真的建出安全上下文(P1#4)。
 /// 返回 (联网 Low IL token 后端,断网 AppContainer 后端);非 Windows 平台不参与编译。
-#[cfg(windows)]
 pub(crate) fn probe_backends() -> (Result<(), String>, Result<(), String>) {
     (win::probe_networked_token(), win::probe_appcontainer())
 }
 
 /// Windows:若本次进程是 `__sandbox_exec` 启动器,执行真实命令并以其退出码退出;
 /// 否则原样返回,交由正常的 Tauri 启动流程继续。
-#[cfg(windows)]
 pub fn run_sandbox_launcher_if_requested() {
     use crate::runtime::sandbox::{parse_launcher_args, SANDBOX_EXEC_SUBCOMMAND};
 
@@ -91,7 +85,6 @@ pub fn run_sandbox_launcher_if_requested() {
     std::process::exit(code);
 }
 
-#[cfg(windows)]
 mod win {
     use std::ffi::c_void;
     use std::path::{Path, PathBuf};
@@ -2694,8 +2687,7 @@ mod win {
 
             // Job Object(KILL_ON_JOB_CLOSE):启动器意外死亡时连带杀子进程,为
             // taskkill /T 之外的兜底。尽力而为,失败仅告警。isolated 常驻进程刻意
-            // 不入 Job:它必须在启动器/LiveAgent 亡后继续存活(对齐 Linux bwrap
-            // 省略 --die-with-parent)。
+            // 不入 Job：它必须在启动器/LiveAgent 退出后继续存活。
             let job = if isolated {
                 null_mut()
             } else {
@@ -2746,7 +2738,7 @@ mod win {
 }
 
 // AC profile 名的确定性与硬约束校验只在 Windows 有意义(win 模块整体 cfg(windows)),
-// 但公式本身平台无关——为了让 mac/Linux 的开发机与 CI 也能守住它,这里用一份独立的
+// 这里用一份独立的
 // 纯逻辑镜像测试(与 win::appcontainer_profile_name 的实现保持字面一致)。
 #[cfg(test)]
 mod tests {
@@ -2786,7 +2778,6 @@ mod tests {
         );
     }
 
-    #[cfg(windows)]
     mod win_only {
         use super::super::win;
 

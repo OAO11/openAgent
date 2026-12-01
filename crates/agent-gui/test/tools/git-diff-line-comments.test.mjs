@@ -319,12 +319,12 @@ test("diff lines can be commented, edited, deleted and sent to the composer", as
     assert.match(card.textContent, /why 3\?/);
     assert.match(view.pending().textContent, /1 pending comment/);
 
-    // Comment the deleted line with Cmd+Enter; Escape cancels another editor.
+    // Comment the deleted line with Ctrl+Enter; Escape cancels another editor.
     await view.click(chunkA.querySelector('[data-add="old:2"]'));
     const textarea = await view.type("keep the old value");
     await act(async () => {
       textarea.dispatchEvent(
-        new window.KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true }),
+        new window.KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }),
       );
     });
     assert.match(chunkA.querySelector('[data-extend="old:2"]').textContent, /Deleted line 2/);

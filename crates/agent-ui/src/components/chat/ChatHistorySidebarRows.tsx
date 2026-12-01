@@ -584,7 +584,7 @@ export const HistoryRow = memo(function HistoryRow(props: HistoryRowProps) {
           if (event.detail > 1) return;
           handleSelect({
             shiftKey: event.shiftKey,
-            toggleKey: event.ctrlKey || event.metaKey,
+            toggleKey: event.ctrlKey,
           });
         } else {
           event.preventDefault();
@@ -595,7 +595,7 @@ export const HistoryRow = memo(function HistoryRow(props: HistoryRowProps) {
       if (event.detail > 1) return;
       handleSelect({
         shiftKey: event.shiftKey,
-        toggleKey: event.ctrlKey || event.metaKey,
+        toggleKey: event.ctrlKey,
       });
     },
     [handleSelect, isMobileMenuLayout, isSelectionMode],

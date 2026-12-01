@@ -9,7 +9,7 @@
 //!    转成 CDP `Network.CookieParam`；
 //! 3. `apply_cookies_via_cdp`：browser-level `Storage.setCookies` 分批写入。
 //!
-//! 密钥获取（macOS Keychain / Linux secret service / Windows DPAPI）全部经
+//! 密钥获取（Windows DPAPI）全部经
 //! `KeyProvider` trait，测试注入假实现，绝不触碰真实钥匙串。
 //!
 //! 已知限制：Windows Chrome 127+ 的 app-bound 加密（`v20`）第三方无法解密，
@@ -34,7 +34,7 @@ pub(crate) use apply::IN_APP_BROWSER_NOT_RUNNING;
 #[allow(unused_imports)]
 pub use apply::{apply_cookies_via_cdp, ApplyReport, CdpCaller, ImportTarget};
 #[allow(unused_imports)]
-pub use discovery::{list_source_profiles, BrowserKind, CookieCrypto, SourceProfile};
+pub use discovery::{list_source_profiles, BrowserKind, SourceProfile};
 #[allow(unused_imports)]
 pub use keys::{import_key_provider, KeyProvider, SystemKeyProvider};
 pub use reader::read_cookies;

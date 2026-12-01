@@ -36,7 +36,7 @@ function keydown(init, target = document.body) {
 
 test.beforeEach(reset);
 
-test("one table drives defaults: Mod resolves to Cmd on mac and Ctrl elsewhere", () => {
+test("one table drives defaults: Mod resolves to Ctrl", () => {
   const table = Object.fromEntries(
     commands.SHORTCUT_COMMANDS.map((command) => [command.id, command.defaultBinding]),
   );
@@ -63,18 +63,16 @@ test("one table drives defaults: Mod resolves to Cmd on mac and Ctrl elsewhere",
     zoomOut: "Mod+Minus",
     zoomReset: "Mod+Digit0",
   });
-  assert.equal(commands.formatShortcutCommand("newConversation", true), "⇧⌘O");
-  assert.equal(commands.formatShortcutCommand("newConversation", false), "Ctrl+Shift+O");
-  assert.equal(commands.formatShortcutCommand("openSettings", true), "⌘,");
-  assert.equal(commands.formatShortcutCommand("toggleRightPanel", false), "Ctrl+Alt+B");
-  assert.equal(commands.formatShortcutCommand("searchConversations", true), undefined);
+  assert.equal(commands.formatShortcutCommand("newConversation"), "Ctrl+Shift+O");
+  assert.equal(commands.formatShortcutCommand("openSettings"), "Ctrl+,");
+  assert.equal(commands.formatShortcutCommand("toggleRightPanel"), "Ctrl+Alt+B");
+  assert.equal(commands.formatShortcutCommand("searchConversations"), undefined);
   assert.deepEqual(
     [...commands.findShortcutConflicts(
       commands.SHORTCUT_COMMANDS.map((command) => ({
         id: command.id,
         accelerator: commands.getShortcutBinding(command.id),
       })),
-      true,
     ).keys()],
     [],
     "defaults never collide with each other",
@@ -92,7 +90,7 @@ test("overrides persist, drop values equal to the default and keep explicit unbi
     { toggleSidebar: "", openSettings: "Ctrl+Shift+KeyP" },
   );
   assert.equal(commands.getShortcutBinding("toggleSidebar"), "");
-  assert.equal(commands.formatShortcutCommand("openSettings", false), "Ctrl+Shift+P");
+  assert.equal(commands.formatShortcutCommand("openSettings"), "Ctrl+Shift+P");
   assert.equal(commands.isShortcutOverridden("newConversation"), false);
   commands.writeShortcutOverrides({});
   assert.equal(window.localStorage.getItem(commands.SHORTCUT_OVERRIDES_STORAGE_KEY), null);
@@ -123,39 +121,36 @@ test("legacy app-scoped desktop bindings migrate into the shared table once", ()
 test("typing and IME guards: plain keys never fire from editors, modifier chords do", () => {
   const input = document.body.appendChild(document.createElement("textarea"));
   try {
-    assert.ok(commands.matchesShortcutCommand(keydown({ key: "/", code: "Slash" }), "focusComposer", false));
+    assert.ok(commands.matchesShortcutCommand(keydown({ key: "/", code: "Slash" }), "focusComposer"));
     assert.ok(
-      !commands.matchesShortcutCommand(keydown({ key: "/", code: "Slash" }, input), "focusComposer", false),
+      !commands.matchesShortcutCommand(keydown({ key: "/", code: "Slash" }, input), "focusComposer"),
       "a bare / typed in the composer stays text",
     );
     const chord = { key: "O", code: "KeyO", ctrlKey: true, shiftKey: true };
-    assert.ok(commands.matchesShortcutCommand(keydown(chord, input), "newConversation", false));
-    assert.ok(!commands.matchesShortcutCommand(keydown(chord, input), "newConversation", true), "mac needs Cmd");
+    assert.ok(commands.matchesShortcutCommand(keydown(chord, input), "newConversation"));
     assert.ok(
-      !commands.matchesShortcutCommand(keydown({ ...chord, isComposing: true }, input), "newConversation", false),
+      !commands.matchesShortcutCommand(keydown({ ...chord, isComposing: true }, input), "newConversation"),
       "nothing fires during IME composition",
     );
     keys.setInAppShortcutsSuspended(true);
-    assert.ok(!commands.matchesShortcutCommand(keydown(chord), "newConversation", false), "recording suspends");
+    assert.ok(!commands.matchesShortcutCommand(keydown(chord), "newConversation"), "recording suspends");
   } finally {
     input.remove();
   }
 });
 
 test("palette rows show the bound shortcut and follow overrides", () => {
-  const rows = (isMac) =>
+  const rows = () =>
     withCommandShortcuts(
       [
         { id: "new-conversation", group: "suggested", title: "New", run() {} },
         { id: "toggle-sidebar", group: "view", title: "Sidebar", run() {} },
         { id: "toggle-theme", group: "view", title: "Theme", run() {} },
       ],
-      isMac,
     ).map((action) => action.shortcut);
-  assert.deepEqual(rows(true), ["⇧⌘O", "⌘B", "⇧⌘L"]);
-  assert.deepEqual(rows(false), ["Ctrl+Shift+O", "Ctrl+B", "Ctrl+Shift+L"]);
+  assert.deepEqual(rows(), ["Ctrl+Shift+O", "Ctrl+B", "Ctrl+Shift+L"]);
   commands.writeShortcutOverrides({ toggleSidebar: "", cycleTheme: "" });
-  assert.deepEqual(rows(false), ["Ctrl+Shift+O", undefined, undefined]);
+  assert.deepEqual(rows(), ["Ctrl+Shift+O", undefined, undefined]);
 });
 
 test("settings section records, flags conflicts, rejects taken chords and resets", async () => {
@@ -166,7 +161,6 @@ test("settings section records, flags conflicts, rejects taken chords and resets
     env.act(async () =>
       root.render(
         env.React.createElement(ShortcutCommandsSection, {
-          isMac: false,
           externalBindings: [{ id: "global:toggle", label: "Show window", accelerator: "Ctrl+Shift+KeyY" }],
           onRecordingChange: (value) => recording.push(value),
         }),

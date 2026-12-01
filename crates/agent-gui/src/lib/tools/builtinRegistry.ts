@@ -3,7 +3,6 @@ import { homeDir } from "@liveagent/app/shims/tauriPath";
 import type { ConversationMentionReference } from "@liveagent/ui/lib/chat/mentionReferences";
 import type { SystemToolRuntimeScope } from "@liveagent/ui/lib/tools/systemToolOptions";
 import { isKBrainBackendEnabled } from "../host";
-import type { RuntimePlatform } from "../runtimePlatform";
 import {
   type McpSettings,
   type McpSettingsOp,
@@ -159,7 +158,6 @@ type BuildBuiltinBaseToolRegistryParams = {
   /** Structured file-tool roots only; never forwarded to shell/process tools. */
   additionalRoots?: readonly AdditionalProjectRoot[];
   providerId: ProviderId;
-  runtimePlatform?: RuntimePlatform;
   fileState: FileToolState;
   /** OS 级沙箱设置;透传给 Bash / ManagedProcess 执行层。 */
   sandbox?: ShellSandboxSettings;
@@ -231,7 +229,6 @@ async function buildBaseBuiltinToolBundles(
     createShellTools({
       workdir: params.workdir,
       providerId: params.providerId,
-      runtimePlatform: params.runtimePlatform,
       skillsRootEnabled: params.skillsEnabled,
       skillsRootDir: params.skillsRootDir,
       skillAccessPolicy: params.skillAccessPolicy,

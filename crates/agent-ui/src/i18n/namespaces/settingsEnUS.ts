@@ -1102,7 +1102,7 @@ export const SETTINGS_EN_US = {
   "settings.providerModelsNeedApiKey":
     "The address changed. Enter the API key again to fetch the model list automatically.",
   "shortcuts.inAppDesc":
-    "Work while openAgent is focused. Click a shortcut and press a new key combination; Esc cancels. Shortcuts without Ctrl or ⌘ never fire while you type in a text field.",
+    "Work while openAgent is focused. Click a shortcut and press a new key combination; Esc cancels. Shortcuts without Ctrl never fire while you type in a text field.",
   "shortcuts.group.general": "General",
   "shortcuts.group.navigation": "Navigation",
   "shortcuts.group.composer": "Message input",

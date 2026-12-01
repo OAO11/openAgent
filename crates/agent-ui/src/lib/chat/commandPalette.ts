@@ -3,7 +3,7 @@ import { matchesShortcutCommand } from "../shortcuts/shortcutCommands";
 import { SHORTCUT_IGNORED_TARGETS } from "../shortcuts/shortcutKeys";
 
 /**
- * Cmd/Ctrl+K command palette model. The palette lives inside the conversation
+ * Ctrl+K command palette model. The palette lives inside the conversation
  * search dialog: hosts hand over a snapshot of actions that already exist in
  * the app (new conversation, settings, panels, ...) and the dialog lists them
  * next to the conversation search results.
@@ -26,7 +26,7 @@ export type CommandPaletteAction = {
   /** Extra search terms (English aliases, section ids, ...). */
   keywords?: readonly string[];
   icon?: ComponentType<{ className?: string }>;
-  /** Display-only shortcut hint such as "⌘B". */
+  /** Display-only shortcut hint such as "Ctrl+B". */
   shortcut?: string;
   /** Marks the current choice (active model, active mode, ...). */
   active?: boolean;
@@ -139,7 +139,6 @@ export function filterCommandPaletteActions(
     .map(({ action }) => action);
 }
 
-export { isMacLikePlatform } from "../shared/platform";
 
 type ShortcutKeyEvent = Pick<
   KeyboardEvent,
@@ -157,18 +156,17 @@ type ShortcutKeyEvent = Pick<
 >;
 
 /**
- * Editors and terminals own their own chords (Monaco uses Cmd+K as a chord
+ * Editors and terminals own their own chords (Monaco uses Ctrl+K as a chord
  * prefix, terminals use it to clear); never steal the key from them.
  */
 export const COMMAND_PALETTE_IGNORED_TARGETS = SHORTCUT_IGNORED_TARGETS;
 
 /**
- * The palette binding from the shortcut table (default Cmd+K on macOS, Ctrl+K
- * elsewhere). Ctrl+K on macOS stays the native "kill to end of line" binding.
+ * The palette binding from the shortcut table (default Ctrl+K).
  */
-export function isCommandPaletteShortcut(event: ShortcutKeyEvent, isMac: boolean): boolean {
+export function isCommandPaletteShortcut(event: ShortcutKeyEvent): boolean {
   if (event.defaultPrevented) return false;
-  return matchesShortcutCommand(event, "commandPalette", isMac);
+  return matchesShortcutCommand(event, "commandPalette");
 }
 
 /** Surfaces that cover the chat (the desktop settings overlay) opt out of the shortcut. */

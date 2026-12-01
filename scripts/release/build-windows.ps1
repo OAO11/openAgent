@@ -4,6 +4,10 @@ param(
     [string]$SigningPasswordPath
 )
 $ErrorActionPreference = 'Stop'
+if ([Environment]::OSVersion.Platform -ne 'Win32NT' -or [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64') { throw 'Release builds require Windows x64' }
+foreach ($target in @($env:CARGO_BUILD_TARGET, $env:TAURI_ENV_TARGET_TRIPLE)) {
+    if ($target -and $target -ne 'x86_64-pc-windows-msvc') { throw "Unsupported Windows release target: $target" }
+}
 $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $tempKeys = 'TEMP','TMP','TMPDIR','GOTMPDIR'
 $previous = @{}
@@ -33,11 +37,12 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Locked K-brain preparation failed' }
         & node scripts/release/smoke-kbrain.mjs
         if ($LASTEXITCODE -ne 0) { throw 'K-brain version or protocol smoke check failed' }
-        & npx.cmd --yes pnpm@10.32.1 --filter liveagent tauri build --bundles nsis --config src-tauri/tauri.windows.release.conf.json --config src-tauri/tauri.version.generated.conf.json
+        & npx.cmd --yes pnpm@10.32.1 --filter liveagent tauri build --target x86_64-pc-windows-msvc --bundles nsis --config src-tauri/tauri.windows.release.conf.json --config src-tauri/tauri.version.generated.conf.json
         if ($LASTEXITCODE -ne 0) { throw 'Windows Setup build failed' }
-        $installer = Join-Path $repo "target/release/bundle/nsis/openAgent_$($version.appVersion)_x64-setup.exe"
+        $installer = Join-Path $repo "target/x86_64-pc-windows-msvc/release/bundle/nsis/openAgent_$($version.appVersion)_x64-setup.exe"
         if (!(Test-Path -LiteralPath ($installer+'.sig'))) { throw 'Signed updater installer is missing' }
         $output = Join-Path $repo "dist/releases/$Tag"
+        if ((Test-Path -LiteralPath $output) -and (Get-ChildItem -LiteralPath $output -Force)) { throw 'Refusing nonempty release output directory' }
         New-Item -ItemType Directory -Force $output | Out-Null
         $name = "openAgent-$Tag-Windows-x64-Setup.exe"
         Copy-Item -LiteralPath $installer -Destination (Join-Path $output $name)

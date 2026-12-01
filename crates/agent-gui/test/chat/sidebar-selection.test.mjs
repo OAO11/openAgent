@@ -13,7 +13,7 @@ const { deleteSidebarConversations } = loader.loadModule("@liveagent/ui/lib/side
 const orderedIds = ["one", "two", "three", "four", "five"];
 const selectableIds = new Set(["one", "two", "four", "five"]);
 
-test("toggle selection supports non-contiguous Ctrl/Command clicks", () => {
+test("toggle selection supports non-contiguous Ctrl clicks", () => {
   const first = updateSidebarSelection({
     orderedIds,
     selectableIds,
@@ -52,7 +52,7 @@ test("Shift replaces selection with the anchored range and skips unavailable row
   assert.equal(result.anchorId, "one");
 });
 
-test("Ctrl/Command+Shift adds a reverse range to the existing selection", () => {
+test("Ctrl+Shift adds a reverse range to the existing selection", () => {
   const result = updateSidebarSelection({
     orderedIds,
     selectableIds,

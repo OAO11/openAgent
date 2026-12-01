@@ -268,12 +268,6 @@ fn has_extension(path: &Path, extensions: &[&str]) -> bool {
     extensions.iter().any(|candidate| *candidate == ext)
 }
 
-#[cfg(target_os = "macos")]
-fn is_active_directory(path: &Path) -> bool {
-    has_extension(path, EXECUTABLE_EXTENSIONS)
-}
-
-#[cfg(not(target_os = "macos"))]
 fn is_active_directory(_path: &Path) -> bool {
     false
 }
@@ -301,14 +295,6 @@ fn is_probably_text(path: &Path) -> bool {
     !sample.contains(&0) && std::str::from_utf8(&sample).is_ok()
 }
 
-#[cfg(unix)]
-fn has_executable_permission(path: &Path, metadata: &fs::Metadata) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = path;
-    metadata.permissions().mode() & 0o111 != 0
-}
-
-#[cfg(not(unix))]
 fn has_executable_permission(_path: &Path, _metadata: &fs::Metadata) -> bool {
     false
 }
@@ -1161,57 +1147,6 @@ mod tests {
         assert_eq!(fallback.response.kind, "directory");
         assert_eq!(fallback.system_mode, Some("reveal"));
 
-        fs::remove_dir_all(root).expect("remove temp workspace");
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn macos_active_directory_packages_are_rejected_instead_of_launched() {
-        let root = temp_workspace();
-        for path in ["Dangerous.app", "Dangerous.workflow", "Dangerous.pkg"] {
-            fs::create_dir(root.join(path)).expect("create active directory package");
-            let error = build_chat_file_link_plan(
-                "conversation-test",
-                &root.to_string_lossy(),
-                path,
-                "relative",
-                None,
-                None,
-                None,
-                false,
-            )
-            .expect_err("active directory package must fail closed");
-            assert_eq!(error.code, ChatFileLinkErrorCode::UnsupportedTarget);
-        }
-        fs::remove_dir_all(root).expect("remove temp workspace");
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn macos_other_directory_packages_are_revealed_instead_of_launched() {
-        let root = temp_workspace();
-        for path in [
-            "Dangerous.prefPane",
-            "Dangerous.saver",
-            "Dangerous.bundle",
-            "Dangerous.plugin",
-        ] {
-            fs::create_dir(root.join(path)).expect("create directory package");
-            let planned = build_chat_file_link_plan(
-                "conversation-test",
-                &root.to_string_lossy(),
-                path,
-                "relative",
-                None,
-                None,
-                None,
-                true,
-            )
-            .expect("directory package must use safe reveal");
-            assert_eq!(planned.response.action, "opened");
-            assert_eq!(planned.response.kind, "directory");
-            assert_eq!(planned.system_mode, Some("reveal"));
-        }
         fs::remove_dir_all(root).expect("remove temp workspace");
     }
 

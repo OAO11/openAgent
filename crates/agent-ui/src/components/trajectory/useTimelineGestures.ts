@@ -97,7 +97,7 @@ export function useTimelineGestures(params: {
   };
 
   const onWheel = (event: ReactWheelEvent<HTMLButtonElement>) => {
-    if (!event.ctrlKey && !event.metaKey) return;
+    if (!event.ctrlKey) return;
     event.preventDefault();
     params.onRangeChange(
       zoomTimelineViewport({

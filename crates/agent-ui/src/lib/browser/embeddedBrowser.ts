@@ -352,8 +352,8 @@ export function shouldForwardBrowserKey(event: {
   altKey: boolean;
 }): boolean {
   if (event.key === "Process" || event.key === "Dead" || event.key === "Unidentified") return false;
-  const primary = event.metaKey || event.ctrlKey;
-  if (!primary) return true;
+  if (event.metaKey) return false; // Leave Windows-key bindings to the host.
+  if (!event.ctrlKey) return true;
   const key = event.key.toLowerCase();
   if (key === "v") return false;
   return ["a", "c", "x", "z", "y", "arrowleft", "arrowright", "arrowup", "arrowdown"].includes(key);

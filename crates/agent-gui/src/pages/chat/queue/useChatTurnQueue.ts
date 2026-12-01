@@ -78,6 +78,7 @@ type UseChatTurnQueueParams = {
   ) => void;
   setConversationSendingState: (conversationId: string, value: boolean) => void;
   requestConversationStop: (conversationId: string) => boolean;
+  cancelCompaction?: (conversationId: string) => boolean;
   getConversationStopRequestVersion: (conversationId: string) => number;
   isConversationStopRequested: (conversationId: string) => boolean;
   consumeConversationStop: (conversationId: string, expectedVersion?: number) => boolean;
@@ -273,6 +274,7 @@ export function useChatTurnQueue(params: UseChatTurnQueueParams) {
   function stopConversation(conversationId: string) {
     const targetConversationId = conversationId.trim();
     if (!targetConversationId) return false;
+    if (params.cancelCompaction?.(targetConversationId) && !isConversationRunning(targetConversationId)) return true;
     const force = requestConversationStop(targetConversationId);
     const stopRequestVersion = getConversationStopRequestVersion(targetConversationId);
     const nextStopVersion = (queuedChatStopVersionsRef.current.get(targetConversationId) ?? 0) + 1;
@@ -302,17 +304,7 @@ export function useChatTurnQueue(params: UseChatTurnQueueParams) {
   function stopSending() {
     const conversationId = resolveStopConversationId();
     if (!conversationId) return;
-    const nextQueuedTurn = queuedChatTurnsRef.current.find(
-      (item) => item.conversationId === conversationId,
-    );
-    if (nextQueuedTurn) {
-      // Composer Stop is stop-and-continue when this conversation already
-      // has queued work; runQueuedTurnNow records the resume intent before
-      // aborting the current run.
-      runQueuedTurnNow(nextQueuedTurn.id);
-      return;
-    }
-    stopConversation(conversationId);
+    if (!stopConversation(conversationId) && !isConversationRunning(conversationId)) consumeConversationStop(conversationId);
   }
 
   function clearCurrentComposerDraftForQueuedTurn(conversationId: string) {
@@ -658,6 +650,8 @@ export function useChatTurnQueue(params: UseChatTurnQueueParams) {
       );
       return;
     }
+    // An explicit Run Now supersedes an earlier Stop on this idle session.
+    consumeConversationStop(queuedTurn.conversationId, getConversationStopRequestVersion(queuedTurn.conversationId));
     requestQueuedChatTurnProcessing(queuedTurn.conversationId);
   }
 

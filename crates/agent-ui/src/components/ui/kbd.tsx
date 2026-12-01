@@ -1,18 +1,17 @@
 import { cva, type VariantProps } from "class-variance-authority";
 import * as React from "react";
 
-import { isMacLikePlatform } from "../../lib/shared/platform";
 import { cn } from "../../lib/shared/utils";
 import { formatShortcutLabel, shortcutDisplayTokens } from "../../lib/shortcuts/shortcutKeys";
 
 /**
  * Keyboard hints. `Kbd` is one key cap; `KbdShortcut` renders a chord such as
- * "Mod+Shift+KeyO" as ⇧ ⌘ O on macOS and Ctrl Shift O elsewhere.
+ * "Mod+Shift+KeyO" as Ctrl Shift O.
  *
  * Labels come from the shared formatter in lib/shortcuts/shortcutKeys
  * (`shortcutDisplayTokens` / `formatShortcutLabel`), which also documents the
- * chord syntax: modifiers Mod (⌘ on macOS, Ctrl elsewhere), Ctrl, Shift, Alt
- * and Super/Meta/Cmd; the key is a KeyboardEvent.code ("KeyK", "Comma",
+ * chord syntax: modifiers Mod (Ctrl), Ctrl, Shift, Alt
+ * and Super/Win; the key is a KeyboardEvent.code ("KeyK", "Comma",
  * "ArrowUp", "Enter") or a plain label ("K", "/"). Never build a label by hand.
  */
 
@@ -54,12 +53,10 @@ Kbd.displayName = "Kbd";
 export type KbdShortcutProps = Omit<React.ComponentPropsWithoutRef<"kbd">, "children"> &
   VariantProps<typeof kbdVariants> & {
     shortcut: string;
-    /** Defaults to the current platform. */
-    isMac?: boolean;
     /** Class for each key cap. */
     keyClassName?: string;
     /**
-     * One cap holding the compact label ("⇧⌘O" / "Ctrl+Shift+O") instead of one
+     * One cap holding the compact label ("Ctrl+Shift+O") instead of one
      * cap per key: the menu-style hint for context menus, dropdowns and buttons.
      */
     compact?: boolean;
@@ -68,7 +65,6 @@ export type KbdShortcutProps = Omit<React.ComponentPropsWithoutRef<"kbd">, "chil
 /** A whole chord, one cap per key; screen readers read the compact text form instead. */
 export function KbdShortcut({
   shortcut,
-  isMac,
   variant,
   size,
   className,
@@ -76,13 +72,12 @@ export function KbdShortcut({
   compact = false,
   ...props
 }: KbdShortcutProps) {
-  const mac = isMac ?? isMacLikePlatform();
-  const tokens = shortcutDisplayTokens(shortcut, mac);
+  const tokens = shortcutDisplayTokens(shortcut);
   if (tokens.length === 0) return null;
   if (compact) {
     return (
       <Kbd variant={variant} size={size} className={cn(className, keyClassName)} {...props}>
-        {formatShortcutLabel(shortcut, mac)}
+        {formatShortcutLabel(shortcut)}
       </Kbd>
     );
   }
@@ -92,7 +87,7 @@ export function KbdShortcut({
       className={cn("inline-flex shrink-0 items-center gap-0.5 font-sans", className)}
       {...props}
     >
-      <span className="sr-only">{formatShortcutLabel(shortcut, mac)}</span>
+      <span className="sr-only">{formatShortcutLabel(shortcut)}</span>
       {tokens.map((token, index) => (
         <Kbd
           // biome-ignore lint/suspicious/noArrayIndexKey: tokens are positional and may repeat

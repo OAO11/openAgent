@@ -85,20 +85,3 @@ foreach ($key in 'TEMP','TMP','TMPDIR','GOTMPDIR') { if ([Environment]::GetEnvir
   assert.deepEqual(lines, keys.map(key => `${key}=${tmp}`));
   assert.ok(tmp.startsWith(join(dir, "tmp", "w-")) && existsSync(tmp));
 });
-
-test("Linux AppImage extraction uses project tmp and preserves the input on failure", { skip: process.platform !== "linux" }, (t) => {
-  const dir = fixture(t);
-  const script = join(dir, "scripts/release/postprocess-linux-appimage.sh");
-  copyFileSync(join(root, "scripts/release/postprocess-linux-appimage.sh"), script);
-  const input = join(dir, "test.AppImage");
-  const original = '#!/bin/sh\nprintf "%s\\n" "$TEMP" "$TMP" "$TMPDIR" "$GOTMPDIR" "$PWD" > "$REPORT"\nexit 12\n';
-  writeFileSync(input, original, { mode: 0o700 });
-  const report = join(dir, "report");
-  const result = run("bash", [script, input], dir, { REPORT: report });
-  assert.equal(result.status, 12, result.stderr);
-  const [scratch, ...rest] = readFileSync(report, "utf8").trim().split("\n");
-  assert.ok(scratch.startsWith(join(dir, "tmp", "appimage.")));
-  assert.deepEqual(rest, [scratch, scratch, scratch, join(scratch, "extract")]);
-  assert.equal(existsSync(scratch), false);
-  assert.equal(readFileSync(input, "utf8"), original);
-});
