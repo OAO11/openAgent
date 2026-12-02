@@ -126,7 +126,7 @@ export function applyCuaPolicy(
 export function buildCuaServerConfig(probe: CuaProbe): McpServerConfig {
   return {
     id: CUA_DRIVER_SERVER_ID,
-    description: "trycua/cua — Windows CUA 驱动",
+    description: "trycua/cua — Windows CUA driver",
     docsUrl: CUA_UPSTREAM_REPO_URL,
     enabled: true,
     transport: "stdio",

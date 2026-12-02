@@ -506,13 +506,6 @@
       ]
     },
     {
-      "file": "crates/agent-gui/src/lib/kbrain/turn.ts",
-      "reason": "Untranslated error or status text in a .ts module that reaches the interface; predates .ts scanning. Move to i18n.",
-      "literals": [
-        "该会话上一轮仍在运行，已等待 3 分钟仍未结束。请点击停止按钮结束当前任务后重新发送，或稍后再试。"
-      ]
-    },
-    {
       "file": "crates/agent-gui/src/lib/tools/mcpTools.ts",
       "reason": "Untranslated error or status text in a .ts module that reaches the interface; predates .ts scanning. Move to i18n.",
       "literals": [
@@ -734,13 +727,6 @@
       "reason": "Untranslated error or status text in a .ts module that reaches the interface; predates .ts scanning. Move to i18n.",
       "literals": [
         "加载 skills 失败"
-      ]
-    },
-    {
-      "file": "crates/agent-ui/src/pages/settings/cuaDriverForm.ts",
-      "reason": "Untranslated error or status text in a .ts module that reaches the interface; predates .ts scanning. Move to i18n.",
-      "literals": [
-        "trycua/cua — CUA 驱动（跨平台）"
       ]
     },
     {

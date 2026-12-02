@@ -32,6 +32,14 @@ function mount() {
     close: async () => { await act(async () => root.unmount()); host.remove(); } };
 }
 const button = (key) => [...document.querySelectorAll("button")].find(el => el.textContent === t(key));
+// Cache lookup uses Web Crypto, which may settle after React's first act().
+async function waitForTranslation(predicate) {
+  const deadline = Date.now() + 5_000;
+  while (!predicate() && Date.now() < deadline) {
+    await act(async () => new Promise(resolve => setImmediate(resolve)));
+  }
+  assert.ok(predicate(), "translation state did not settle");
+}
 let translation;
 function TranslationView() {
   translation = useResourceTranslation({ example: "Explain the resource." });
@@ -53,6 +61,7 @@ test("translation excludes disabled providers and disables translation without a
     await render([provider("a", false), provider("b")]);
     assert.deepEqual([...document.querySelectorAll("select option")].map(el => el.value), [JSON.stringify(["b", "shared"])]);
     assert.equal(document.querySelector("select").value, JSON.stringify(["b", "shared"]));
+    await waitForTranslation(() => translation.ready);
     assert.equal(button("resourceTranslation.Start").disabled, false);
   } finally { await view.close(); }
 });
@@ -67,7 +76,9 @@ test("disabling a translation provider cancels its request and replaces the stal
     { settings: fixture(providers), resourceHost: { translate } }, React.createElement(TranslationView)));
   try {
     await render([provider("a"), provider("b")]);
-    await act(async () => { operation = translation.translate(); await new Promise(resolve => setTimeout(resolve, 20)); });
+    await waitForTranslation(() => translation.ready);
+    await act(async () => { operation = translation.translate(); });
+    await waitForTranslation(() => request !== undefined);
     assert.equal(request.input.model.provider, "a");
     await render([provider("a", false), provider("b")]);
     assert.equal(request.signal.aborted, true);

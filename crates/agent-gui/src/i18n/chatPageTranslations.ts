@@ -1,6 +1,7 @@
 /** Desktop chat page status messages. */
 export const CHAT_PAGE_TRANSLATIONS = {
   "zh-CN": {
+    "chat.previousTurnStillRunning": "该会话上一轮仍在运行。请停止正在运行的任务后重新发送。",
     "chat.editCommitted": "编辑已提交，但未能加载更新后的历史。请重新加载会话后再继续。",
     "chat.editUnknown": "无法确认编辑是否已提交。请先重新加载会话，核对历史后再继续。",
     "chat.editResendNotStarted": "编辑重发未启动。请重新加载会话并核对历史。",
@@ -14,6 +15,7 @@ export const CHAT_PAGE_TRANSLATIONS = {
       "K-brain 模式尚不支持文件检查点回退；文件修改由后端工具执行。",
   },
   "en-US": {
+    "chat.previousTurnStillRunning": "The previous turn is still running. Stop it before sending again.",
     "chat.editCommitted": "The edit was committed, but the updated history could not be loaded. Reload the conversation before continuing.",
     "chat.editUnknown": "It is unclear whether the edit was committed. Reload the conversation and check its history before continuing.",
     "chat.editResendNotStarted": "The edited message was not resent. Reload the conversation and check its history.",

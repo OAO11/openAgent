@@ -42,7 +42,7 @@ import {
   readTurnErrorDetail,
   type TurnErrorDetail,
 } from "@liveagent/ui/lib/chat/turnError";
-import type { Locale } from "../../i18n/config";
+import { type Locale, t } from "../../i18n/config";
 import type { ConversationViewState } from "../chat/conversation/conversationState";
 import { appendMessagesToConversation } from "../chat/conversation/conversationState";
 import { createAssistantProjection } from "./assistantProjection";
@@ -735,9 +735,7 @@ async function executeKBrainTurn(params: KBrainTurnParams): Promise<AssistantMes
       } catch (error) {
         if (!isSessionBusyError(error)) throw error;
         if (Date.now() >= deadline) {
-          throw new Error(
-            "该会话上一轮仍在运行。请停止正在运行的任务后重新发送。",
-          );
+          throw new Error(t("chat.previousTurnStillRunning", params.locale));
         }
         reportProgress({ stage: "waiting_session" });
         const delay =
