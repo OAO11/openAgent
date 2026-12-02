@@ -98,6 +98,10 @@
     {
       "file": "openagent-responses-stream-recovery.patch",
       "sha256": "9a328d2bb05d142074238ac47fb166fb08b8c51fddfd0c2a5a62e7fd0c43623a"
+    },
+    {
+      "file": "openagent-serial-subagents.patch",
+      "sha256": "01df2d6102e6c49905df93183bbb535def9d7e19bf57c429e16e0b517bac9f32"
     }
   ]
 }

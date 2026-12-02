@@ -8,7 +8,7 @@ export type SubagentView = {
   roleName?: string;
   id: string;
   description: string;
-  status: "running" | "done" | "error" | "cancelled";
+  status: "queued" | "running" | "done" | "error" | "cancelled";
   model?: string;
   /** Epoch ms it started, so a running card can count up. */
   startedAtMs?: number;
@@ -31,9 +31,11 @@ export type SubagentCardBinding = {
   open: () => void;
 };
 
-/** Maps a K-brain status onto the four the UI shows. */
+/** Maps a K-brain status onto the states the UI shows. */
 export function subagentViewStatus(status: string | undefined): SubagentView["status"] {
   switch (status) {
+    case "queued":
+      return "queued";
     case "done":
     case "completed":
       return "done";

@@ -18,6 +18,7 @@ import { Bot, List, PanelRightClose, Square, X } from "../IconSet";
 
 export type SubagentDirectoryView = {
   running: readonly SubagentView[];
+  queued?: readonly SubagentView[];
   ended: readonly SubagentView[];
   endedTotal: number;
   hasMoreEnded: boolean;
@@ -43,6 +44,7 @@ function statusDotClass(status: SubagentView["status"]) {
       return "animate-pulse bg-chat-running";
     case "error":
       return "bg-destructive";
+    case "queued":
     case "cancelled":
       return "bg-foreground/30";
     default:
@@ -203,7 +205,7 @@ function SubagentDirectoryList({
   onShowMore: () => void;
 }) {
   const { t } = useLocale();
-  if (directory.running.length === 0 && directory.endedTotal === 0) {
+  if (directory.running.length === 0 && !directory.queued?.length && directory.endedTotal === 0) {
     return (
       <p className="px-4 py-6 text-center text-sm text-foreground/50">
         {unsupported
@@ -225,6 +227,18 @@ function SubagentDirectoryList({
           </h3>
           <ul>
             {directory.running.map((view) => (
+              <DirectoryRow key={view.id} view={view} onOpen={onOpen} />
+            ))}
+          </ul>
+        </section>
+      ) : null}
+      {directory.queued?.length ? (
+        <section>
+          <h3 className="px-2.5 pb-1 text-xs font-medium text-foreground/50">
+            {t("chat.subagent.pane.queued").replace("{count}", String(directory.queued.length))}
+          </h3>
+          <ul>
+            {directory.queued.map((view) => (
               <DirectoryRow key={view.id} view={view} onOpen={onOpen} />
             ))}
           </ul>
@@ -292,14 +306,14 @@ function SubagentHeader({
             {meta.length > 0 ? <span className="tabular-nums">{meta.join(" · ")}</span> : null}
           </div>
         </div>
-        {running && view.external ? (
+        {(running || view.status === "queued") && view.external ? (
           <span
             data-subagent-external={view.id}
             className="shrink-0 pt-1 text-xs text-foreground/45"
           >
             {t("chat.subagent.pane.external")}
           </span>
-        ) : running ? (
+        ) : running || view.status === "queued" ? (
           <button
             type="button"
             onClick={stop}
@@ -514,12 +528,14 @@ export function SubagentPane(props: SubagentPaneProps) {
 /** "{count} running" near the composer; opens the subagent directory. */
 export function SubagentRunningChip({
   count,
+  queued = 0,
   total,
   listStatus,
   unsupported,
   onOpen,
 }: {
   count: number;
+  queued?: number;
   /** Supplying a total keeps the status entry visible even before any invocation. */
   total?: number;
   listStatus?: "idle" | "loading" | "ready" | "error";
@@ -527,28 +543,32 @@ export function SubagentRunningChip({
   onOpen: () => void;
 }) {
   const { t } = useLocale();
-  if (count <= 0 && total === undefined) return null;
+  if (count <= 0 && queued <= 0 && total === undefined) return null;
   const label =
-    total === undefined
-      ? t("chat.subagent.runningCount").replace("{count}", String(count))
-      : unsupported
-        ? t("chat.subagent.unavailable")
-        : listStatus === "error"
-          ? t("chat.subagent.statusUnknown")
-          : count > 0
-            ? t("chat.subagent.statusRunning").replace("{count}", String(count))
-            : listStatus === "idle" || listStatus === "loading"
-              ? t("chat.subagent.statusLoading")
-              : total > 0
-                ? t("chat.subagent.statusEnded").replace("{count}", String(total))
-                : t("chat.subagent.statusIdle");
+    queued > 0
+      ? t("chat.subagent.queueCounts")
+          .replace("{running}", String(count))
+          .replace("{queued}", String(queued))
+      : total === undefined
+        ? t("chat.subagent.runningCount").replace("{count}", String(count))
+        : unsupported
+          ? t("chat.subagent.unavailable")
+          : listStatus === "error"
+            ? t("chat.subagent.statusUnknown")
+            : count > 0
+              ? t("chat.subagent.statusRunning").replace("{count}", String(count))
+              : listStatus === "idle" || listStatus === "loading"
+                ? t("chat.subagent.statusLoading")
+                : total > 0
+                  ? t("chat.subagent.statusEnded").replace("{count}", String(total))
+                  : t("chat.subagent.statusIdle");
   return (
     <button
       type="button"
       onClick={onOpen}
       data-subagent-running-chip=""
       aria-label={
-        total === undefined
+        total === undefined && queued === 0
           ? t("chat.subagent.runningCountLabel").replace("{count}", String(count))
           : label
       }

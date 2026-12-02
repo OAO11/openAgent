@@ -30,6 +30,8 @@ export function subagentStatusLabel(
   t: (key: string) => string,
 ): string {
   switch (status) {
+    case "queued":
+      return t("chat.subagent.queued");
     case "running":
       return t("chat.tool.running");
     case "done":

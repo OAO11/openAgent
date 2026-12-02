@@ -1,6 +1,5 @@
 // Chinese messages of the settings namespace (see ./settings.ts).
 export const SETTINGS_ZH_CN = {
-
   "settings.hooksNavigation": "Hooks 分类",
   "settings.hooksMine": "我的 Hooks",
   "settings.hooksPresets": "内置预设 · 5",
@@ -451,9 +450,9 @@ export const SETTINGS_ZH_CN = {
   "settings.builtinTool.read_conversation.detail":
     "仅在当前消息通过 @ 菜单明确引用历史会话后注册。模型可分页读取该会话持久化的摘要与对话内容；工具结果会过滤历史工具输出，并将历史文本作为不可信上下文处理。只读操作，仅在对话场景注册。",
   "settings.builtinTool.agent.name": "子代理",
-  "settings.builtinTool.agent.desc": "派生子代理并行处理复杂任务",
+  "settings.builtinTool.agent.desc": "创建子代理，依次执行子任务",
   "settings.builtinTool.agent.detail":
-    "派生独立的子代理来并行探索、研究或执行子任务，适合拆解复杂工作。需要子代理运行时；仅在对话场景注册。",
+    "主会话可创建多个子代理。同一会话的子代理按顺序执行，排队期间不请求模型。需要子代理运行时；仅在对话场景注册。",
   "settings.builtinTool.send_message.name": "代理通信",
   "settings.builtinTool.send_message.desc": "与子代理之间收发消息",
   "settings.builtinTool.send_message.detail":

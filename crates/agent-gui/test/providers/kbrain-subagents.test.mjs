@@ -633,3 +633,16 @@ test("closing a loading pane aborts its HTTP read without stopping the subagent"
   assert.equal(client.calls.cancel.length,0);
   store.resetKBrainSubagentStore();
 });
+
+test("queued children have their own directory section and do not count as running", () => {
+  const waiting = subagent({ id: "waiting", status: "queued", started_at: undefined });
+  const active = subagent();
+  const directory = pane.subagentDirectory([active, waiting]);
+  assert.deepEqual(directory.queued.map(({ id }) => id), [waiting.id]);
+  assert.deepEqual(directory.running.map(({ id }) => id), [active.id]);
+  assert.equal(directory.endedTotal, 0);
+  assert.equal(contract.subagentViewStatus(waiting.status), "queued");
+  assert.equal(store.countRunningKBrainSubagents({ order: [active.id, waiting.id], entries: {
+    [active.id]: { subagent: active }, [waiting.id]: { subagent: waiting },
+  } }), 1);
+});

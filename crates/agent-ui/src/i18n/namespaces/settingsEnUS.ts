@@ -450,9 +450,9 @@ export const SETTINGS_EN_US = {
   "settings.builtinTool.read_conversation.detail":
     "Registered only after the current message explicitly references an earlier conversation through the @ menu. The model can page through persisted summaries and conversation text; historical tool output is filtered and all historical text is treated as untrusted context. Read-only; chat sessions only.",
   "settings.builtinTool.agent.name": "Subagent",
-  "settings.builtinTool.agent.desc": "Spawn subagents to work on complex tasks in parallel",
+  "settings.builtinTool.agent.desc": "Create subagents to run subtasks one at a time",
   "settings.builtinTool.agent.detail":
-    "Spawns independent subagents to explore, research or execute subtasks in parallel — great for decomposing complex work. Requires the subagent runtime; chat sessions only.",
+    "The parent can create multiple subagents. Each conversation runs one at a time, and queued subagents wait before contacting the model. Requires the subagent runtime; chat sessions only.",
   "settings.builtinTool.send_message.name": "Agent Messaging",
   "settings.builtinTool.send_message.desc": "Exchange messages with subagents",
   "settings.builtinTool.send_message.detail":

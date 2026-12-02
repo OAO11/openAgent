@@ -1,0 +1,831 @@
+diff --git a/internal/agent/background.go b/internal/agent/background.go
+index 9dd6a46..4f00450 100644
+--- a/internal/agent/background.go
++++ b/internal/agent/background.go
+@@ -20,6 +20,7 @@ import (
+ type TaskStatus string
+ 
+ const (
++	TaskQueued    TaskStatus = "queued"
+ 	TaskRunning   TaskStatus = "running"
+ 	TaskDone      TaskStatus = "done"
+ 	TaskError     TaskStatus = "error"
+@@ -42,6 +43,8 @@ type BackgroundTask struct {
+ 	Restored    bool
+ 	FollowingUp bool
+ 	finalizing  bool
++	queued      bool
++	ticket      *childTicket
+ 
+ 	Done chan struct{}
+ 
+@@ -62,9 +65,18 @@ type BackgroundTask struct {
+ 	SubModel string
+ }
+ 
++// An outstanding task remains cancellable while its turn is queued.
++func (t BackgroundTask) DisplayStatus() TaskStatus {
++	if t.queued && t.Status == TaskRunning {
++		return TaskQueued
++	}
++	return t.Status
++}
++
+ type taskRegistry struct {
+-	mu    sync.Mutex
+-	tasks map[string]*BackgroundTask
++	children childQueue
++	mu       sync.Mutex
++	tasks    map[string]*BackgroundTask
+ 
+ 	journals map[string]*taskJournal
+ 
+@@ -210,10 +222,11 @@ func (r *taskRegistry) CancelRunning() int {
+ 			cancels = append(cancels, t.cancel)
+ 		}
+ 	}
+-	r.mu.Unlock()
++	// Keep settlement from handing the slot to a sibling until all stops are sent.
+ 	for _, cancel := range cancels {
+ 		cancel()
+ 	}
++	r.mu.Unlock()
+ 	return len(cancels)
+ }
+ 
+@@ -262,6 +275,11 @@ func (r *taskRegistry) settle(id string, status TaskStatus, report string) {
+ 		r.mu.Unlock()
+ 		return
+ 	}
++	if t.ticket != nil {
++		defer t.ticket.release()
++		t.ticket = nil
++	}
++	t.queued = false
+ 	t.Status, t.Report, t.EndedAt = status, report, time.Now()
+ 	t.finalizing = true
+ 	// Keep the subagent and its transcript for followups, but detach the ended
+@@ -293,29 +311,36 @@ var taskIDCounter atomic.Int64
+ func (a *Agent) StartBackground(description, prompt string, o SubModel) *BackgroundTask {
+ 	t := a.RegisterBackground(description, prompt, o)
+ 	if a.WorktreeSubagents {
+-		a.Tasks().goWorker(func() {
+-			if _, err := a.prepareBackground(t, true); err != nil {
+-				a.Notify(fmt.Sprintf("[subagent %s] %s", t.ID, err))
+-			}
+-		})
++		a.prepareBackgroundAsync(t)
+ 	} else {
+ 		a.launchBackground(t)
+ 	}
+ 	return t
+ }
+ 
++func (a *Agent) prepareBackgroundAsync(t *BackgroundTask) {
++	a.Tasks().goWorker(func() {
++		if _, err := a.prepareBackground(t, true); err != nil && !errors.Is(err, context.Canceled) {
++			a.Notify(fmt.Sprintf("[subagent %s] %s", t.ID, err))
++		}
++	})
++}
++
+ func (a *Agent) prepareBackground(t *BackgroundTask, worktree bool) (string, error) {
+ 	path := ""
+ 	var err error
+ 	if worktree {
+-		path, err = provisionSubagentWorktreeAt(t.ctx, t.sub.WorkingDir, t.ID)
++		err = a.admitBackground(t, t.ctx)
++		if err == nil {
++			path, err = provisionSubagentWorktreeAt(t.ctx, t.sub.WorkingDir, t.ID)
++		}
+ 	}
+ 	if err == nil {
+ 		err = t.ctx.Err()
+ 	}
+ 	if err != nil {
+ 		status := TaskError
+-		if t.ctx.Err() != nil {
++		if errors.Is(err, context.Canceled) || t.ctx.Err() != nil {
+ 			status = TaskCancelled
+ 		}
+ 		if path != "" {
+@@ -372,6 +397,11 @@ func (a *Agent) RegisterBackgroundContext(parent context.Context, description, p
+ 
+ 		SubModel: sub.Model,
+ 	}
++	t.ticket = r.children.reserve()
++	t.queued = t.ticket.queued
++	if t.queued {
++		t.StartedAt = time.Time{}
++	}
+ 	r.tasks[id] = t
+ 	r.mu.Unlock()
+ 	if scope != "" {
+@@ -420,6 +450,31 @@ func (a *Agent) LaunchBackground(t *BackgroundTask, worktreePath string) {
+ 	a.launchBackground(t)
+ }
+ 
++// Publish promotion before the worker provisions its worktree or calls the model.
++func (a *Agent) admitBackground(t *BackgroundTask, ctx context.Context) error {
++	if err := t.ticket.wait(ctx); err != nil {
++		return err
++	}
++	if t.cancelled() {
++		return context.Canceled
++	}
++	a.bg.mu.Lock()
++	if !t.queued {
++		a.bg.mu.Unlock()
++		return nil
++	}
++	t.queued, t.StartedAt = false, time.Now()
++	snapshot := *t
++	a.bg.mu.Unlock()
++	if a.bg.OnChange != nil {
++		a.bg.OnChange(&snapshot)
++	}
++	if a.bg.OnRecord != nil {
++		a.bg.OnRecord(a.bg.recordSession(), &snapshot)
++	}
++	return nil
++}
++
+ func (a *Agent) launchBackground(t *BackgroundTask) {
+ 	id, description, prompt := t.ID, t.Description, t.Prompt
+ 	taskCtx := t.ctx
+@@ -431,12 +486,16 @@ func (a *Agent) launchBackground(t *BackgroundTask) {
+ 	a.Tasks().goWorker(func() {
+ 		defer cancel()
+ 
+-		report, err := t.sub.Turn(taskCtx, prompt, a.bg.emitter(id))
++		err := a.admitBackground(t, taskCtx)
++		var report string
++		if err == nil {
++			report, err = t.sub.Turn(taskCtx, prompt, a.bg.emitter(id))
++		}
+ 		status := TaskDone
+ 		text := report
+ 		switch {
+-		case taskCtx.Err() != nil:
+-			status, text = TaskCancelled, taskCtx.Err().Error()
++		case taskCtx.Err() != nil || errors.Is(err, context.Canceled):
++			status, text = TaskCancelled, context.Canceled.Error()
+ 		case err != nil:
+ 			status, text = TaskError, err.Error()
+ 		}
+diff --git a/internal/agent/child_queue.go b/internal/agent/child_queue.go
+new file mode 100644
+index 0000000..9af8929
+--- /dev/null
++++ b/internal/agent/child_queue.go
+@@ -0,0 +1,52 @@
++package agent
++
++import (
++	"container/list"
++	"context"
++	"sync"
++)
++
++// Each parent session admits one child turn at a time. Registration and stop
++// remain available while another child owns the execution slot.
++type childQueue struct {
++	mu      sync.Mutex
++	tickets list.List
++}
++
++type childTicket struct {
++	queue   *childQueue
++	element *list.Element
++	ready   chan struct{}
++	queued  bool // immutable: another ticket preceded this one at registration
++}
++
++func (q *childQueue) reserve() *childTicket {
++	q.mu.Lock()
++	defer q.mu.Unlock()
++	t := &childTicket{queue: q, ready: make(chan struct{}), queued: q.tickets.Len() != 0}
++	t.element = q.tickets.PushBack(t)
++	if !t.queued {
++		close(t.ready)
++	}
++	return t
++}
++
++func (t *childTicket) wait(ctx context.Context) error {
++	select {
++	case <-ctx.Done():
++		return ctx.Err()
++	case <-t.ready:
++		return ctx.Err() // cancellation wins a simultaneous handoff
++	}
++}
++
++func (t *childTicket) release() {
++	q := t.queue
++	q.mu.Lock()
++	defer q.mu.Unlock()
++	head := q.tickets.Front() == t.element
++	q.tickets.Remove(t.element)
++	if next := q.tickets.Front(); head && next != nil {
++		close(next.Value.(*childTicket).ready)
++	}
++}
+diff --git a/internal/agent/openagent_serial_children_test.go b/internal/agent/openagent_serial_children_test.go
+new file mode 100644
+index 0000000..9a81a63
+--- /dev/null
++++ b/internal/agent/openagent_serial_children_test.go
+@@ -0,0 +1,179 @@
++package agent
++
++import (
++	"context"
++	"encoding/json"
++	"fmt"
++	"net/http"
++	"net/http/httptest"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/Stack-Cairn/K-brain/internal/ai"
++)
++
++// Observe real HTTP requests, not just scheduler state. A blocked first request
++// lets us register any number of siblings and cancel one before promotion.
++func TestOpenAgentSerialChildren(t *testing.T) {
++	for _, size := range []int{3, 8} {
++		t.Run(fmt.Sprint(size), func(t *testing.T) {
++			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
++			defer cancel()
++			arrived := make(chan string, size)
++			advance := make(chan struct{})
++			var active, peak atomic.Int32
++			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++				var req ai.Request
++				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
++					t.Error(err)
++					return
++				}
++				n := active.Add(1)
++				for prev := peak.Load(); n > prev && !peak.CompareAndSwap(prev, n); prev = peak.Load() {
++				}
++				arrived <- req.Model
++				select {
++				case <-advance:
++				case <-r.Context().Done():
++				case <-ctx.Done():
++				}
++				active.Add(-1)
++				w.Header().Set("Content-Type", "text/event-stream")
++				fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
++			}))
++			defer srv.Close()
++			defer cancel()
++			a := New(ai.New(srv.URL, "k"), "parent", 100, "sys")
++			tasks := make([]*BackgroundTask, 0, size)
++			for i := 0; i < size; i++ {
++				model := fmt.Sprint(i)
++				task := a.StartBackground(model, "report", SubModel{Client: a.Client, Model: model})
++				tasks = append(tasks, task)
++				snap, _ := a.Tasks().Get(task.ID)
++				if i > 0 && snap.DisplayStatus() != TaskQueued {
++					t.Fatalf("child %d status %s", i, snap.DisplayStatus())
++				}
++			}
++			if !a.Tasks().Cancel(tasks[1].ID) {
++				t.Fatal("cancel rejected")
++			}
++			select {
++			case <-tasks[1].Done:
++			case <-ctx.Done():
++				t.Fatal(ctx.Err())
++			}
++			for i := 0; i < size; i++ {
++				if i == 1 {
++					continue
++				}
++				select {
++				case model := <-arrived:
++					if model != fmt.Sprint(i) {
++						t.Fatalf("got %s want %d", model, i)
++					}
++				case <-ctx.Done():
++					t.Fatal(ctx.Err())
++				}
++				select {
++				case advance <- struct{}{}:
++				case <-ctx.Done():
++					t.Fatal(ctx.Err())
++				}
++			}
++			for _, task := range tasks {
++				select {
++				case <-task.Done:
++				case <-ctx.Done():
++					t.Fatal(ctx.Err())
++				}
++			}
++			if peak.Load() != 1 {
++				t.Fatalf("peak HTTP concurrency %d", peak.Load())
++			}
++			if len(arrived) != 0 {
++				t.Fatal("cancelled child reached upstream")
++			}
++		})
++	}
++}
++
++type serialChildObserver struct {
++	started  chan func()
++	promoted chan struct{}
++}
++
++func (o *serialChildObserver) ChildStart(_ context.Context, info ChildInfo, stop func()) {
++	if info.Queued {
++		o.started <- stop
++	}
++}
++func (o *serialChildObserver) ChildRunning(ChildInfo)                         { close(o.promoted) }
++func (*serialChildObserver) ChildEnd(context.Context, ChildInfo, ChildResult) {}
++func (*serialChildObserver) ChildEvents(string) Events                        { return Events{} }
++
++func TestOpenAgentForegroundQueuesBehindBackground(t *testing.T) {
++	for _, stopWaiting := range []bool{false, true} {
++		t.Run(fmt.Sprint(stopWaiting), func(t *testing.T) {
++			srv, requests := modelRecorder(t, "report")
++			defer srv.Close()
++			a := New(ai.New(srv.URL, "k"), "session", 100, "sys")
++			first := a.RegisterBackground("first", "report", SubModel{})
++			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
++			defer cancel()
++			obs := &serialChildObserver{started: make(chan func(), 1), promoted: make(chan struct{})}
++			ctx = context.WithValue(ctx, requestObserverKey{}, obs)
++			done := make(chan error, 1)
++			go func() { _, err := taskTool(a).Run(ctx, json.RawMessage(`{"prompt":"foreground"}`)); done <- err }()
++			select {
++			case stop := <-obs.started:
++				if stopWaiting {
++					stop()
++				}
++			case <-ctx.Done():
++				t.Fatal("foreground never registered")
++			}
++			if len(requests()) != 0 {
++				t.Fatal("waiting child requested the model")
++			}
++			if stopWaiting {
++				select {
++				case err := <-done:
++					if err != ErrSubagentStopped {
++						t.Fatal(err)
++					}
++				case <-ctx.Done():
++					t.Fatal("queued stop timed out")
++				}
++			}
++			a.LaunchBackground(first, "")
++			select {
++			case <-first.Done:
++			case <-ctx.Done():
++				t.Fatal(ctx.Err())
++			}
++			if stopWaiting {
++				if len(requests()) != 1 {
++					t.Fatal(requests())
++				}
++				return
++			}
++			select {
++			case err := <-done:
++				if err != nil {
++					t.Fatal(err)
++				}
++			case <-ctx.Done():
++				t.Fatal(ctx.Err())
++			}
++			select {
++			case <-obs.promoted:
++			default:
++				t.Fatal("missing promotion")
++			}
++			if len(requests()) != 2 {
++				t.Fatal(requests())
++			}
++		})
++	}
++}
+diff --git a/internal/agent/subagent.go b/internal/agent/subagent.go
+index 659c55c..e04f66e 100644
+--- a/internal/agent/subagent.go
++++ b/internal/agent/subagent.go
+@@ -189,7 +189,7 @@ func taskTool(parent *Agent) tools.Tool {
+ 	}
+ 	return tools.Tool{
+ 		Def: ai.NewTool("subagent",
+-			"Launch a subagent to handle a self-contained task with its own fresh context. It inherits your available execution tools, including custom, MCP, and plugin tools, but not parent-session tools for questions, task orchestration, todos, or memory. It returns only its final report. Use it for context-heavy exploration or work that can be described completely up front. To investigate several things in parallel, emit MULTIPLE subagent calls in one message — they run concurrently and all reports come back together in one turn. background=true runs concurrently while you keep working and the report arrives automatically as a message when it finishes, starting a new turn if yours has already ended (do NOT poll or wait for it; subagent_steer can send mid-course corrections). "+routing,
++			"Launch a subagent to handle a self-contained task with its own fresh context. It inherits your available execution tools, including custom, MCP, and plugin tools, but not parent-session tools for questions, task orchestration, todos, or memory. It returns only its final report. Use it for context-heavy exploration or work that can be described completely up front. You may submit multiple subagents in one message. This session runs one child at a time in queue order. With background=true you can keep working and the report arrives automatically as a message when it finishes, starting a new turn if yours has already ended (do NOT poll or wait for it; subagent_steer can send mid-course corrections). "+routing,
+ 			`{"type":"object","properties":{`+role+`,"description":{"type":"string","description":"Short 3-8 word summary of the task"},"prompt":{"type":"string","description":"Complete instructions for the subagent; it cannot ask follow-up questions"},"background":{"type":"boolean","description":"Run concurrently and get notified on completion (default false = block until done)"},"model":{"type":"string","description":"Optional model to run the subagent on (a configured model name or catalog id); omit for the default"},"provider":{"type":"string","description":"Optional provider for the model override; omit for its default routing"},"effort":{"type":"string","description":"Optional reasoning effort for THIS subagent (e.g. \"low\", \"medium\", \"high\", \"xhigh\"); omit to inherit yours. Raise it for a deep-reasoning verification pass on a stronger model."},"worktree":{"type":"boolean","description":"Run the subagent in its own git worktree so its file edits stay isolated from yours and from other subagents (default: the session's worktreeSubagents setting). Use true for parallel EDITING subagents; leave false for read-only/exploration tasks (worktree is wasted) or when the subagent needs the parent's uncommitted changes."}},"required":`+required+`}`),
+ 		Run: func(ctx context.Context, args json.RawMessage) (string, error) {
+ 			var a struct {
+@@ -226,6 +226,10 @@ func taskTool(parent *Agent) tools.Tool {
+ 			if a.Background {
+ 
+ 				t := parent.RegisterBackgroundContext(ctx, desc, prompt, o)
++				if useWorktree && t.ticket.queued {
++					parent.prepareBackgroundAsync(t)
++					return fmt.Sprintf("Queued background subagent %s: %s. Its worktree will be prepared when its turn starts. Do not poll for it.", t.ID, desc), nil
++				}
+ 				wtPath, err := parent.prepareBackground(t, useWorktree)
+ 				if err != nil {
+ 					return "", err
+@@ -235,27 +239,8 @@ func taskTool(parent *Agent) tools.Tool {
+ 				}
+ 				return fmt.Sprintf("Started background subagent %s: %s. Keep working on something else; the report will arrive as a message when it finishes. Do not poll for it.", t.ID, desc), nil
+ 			}
+-			if useWorktree {
+-				wtID := fmt.Sprintf("foreground-%d", taskIDCounter.Add(1))
+-				wtPath, werr := provisionSubagentWorktreeAt(ctx, parent.WorkingDir, wtID)
+-				if werr != nil {
+-					return "", fmt.Errorf("create subagent worktree: %w", werr)
+-				}
+-				sub := parent.newSubContext(ctx, o)
+-				ctx = sub.setWorktree(ctx, wtPath)
+-				ctx = sandbox.WithPolicy(ctx, sub.SandboxPolicy)
+-				report, runErr := sub.observedChildTurn(ctx, desc, prompt)
+-				if runErr != nil {
+-					return report, fmt.Errorf("subagent in worktree %s: %w", wtPath, runErr)
+-				}
+-				return capReport(report) + "\n\nWorktree: " + wtPath, nil
+-			}
+ 			sub := parent.newSubContext(ctx, o)
+-			report, err := sub.observedChildTurn(ctx, desc, prompt)
+-			if err != nil {
+-				return report, err
+-			}
+-			return capReport(report), nil
++			return sub.observedChildTurn(ctx, &parent.Tasks().children, desc, prompt, useWorktree)
+ 		},
+ 	}
+ }
+@@ -378,6 +363,8 @@ func (a *Agent) FollowupTask(ctx context.Context, id, text string, ev Events) (s
+ 	t.followCancel = cancel
+ 	started := *t
+ 	r.mu.Unlock()
++	ticket := r.children.reserve()
++	defer ticket.release()
+ 	defer func() {
+ 		r.mu.Lock()
+ 		t.FollowingUp = false
+@@ -389,6 +376,9 @@ func (a *Agent) FollowupTask(ctx context.Context, id, text string, ev Events) (s
+ 			r.OnChange(&finished)
+ 		}
+ 	}()
++	if err := ticket.wait(ctx); err != nil {
++		return "", err
++	}
+ 	stream := r.emitter(id)
+ 	stream.OnSteer(text)
+ 	if r.OnChange != nil {
+diff --git a/internal/agent/subagent_control.go b/internal/agent/subagent_control.go
+index 41a974c..2b0ef8d 100644
+--- a/internal/agent/subagent_control.go
++++ b/internal/agent/subagent_control.go
+@@ -61,7 +61,7 @@ func taskControlTools(parent *Agent) []tools.Tool {
+ 						default:
+ 						}
+ 					}
+-					s := summary{ID: t.ID, Description: shortTaskDescription(t.Description), Status: t.Status, FollowingUp: t.FollowingUp, CanFollowup: ready && t.sub != nil && t.Status != TaskRunning && !t.FollowingUp}
++					s := summary{ID: t.ID, Description: shortTaskDescription(t.Description), Status: t.DisplayStatus(), FollowingUp: t.FollowingUp, CanFollowup: ready && t.sub != nil && t.Status != TaskRunning && !t.FollowingUp}
+ 					if report {
+ 						s.Report = capReport(t.Report)
+ 					}
+diff --git a/internal/agent/trajectory_child.go b/internal/agent/trajectory_child.go
+index 8e83de0..15e913d 100644
+--- a/internal/agent/trajectory_child.go
++++ b/internal/agent/trajectory_child.go
+@@ -6,6 +6,7 @@ import (
+ 	"fmt"
+ 
+ 	"github.com/Stack-Cairn/K-brain/internal/ai"
++	"github.com/Stack-Cairn/K-brain/internal/sandbox"
+ 	"github.com/Stack-Cairn/K-brain/internal/tools"
+ )
+ 
+@@ -15,6 +16,7 @@ var ErrSubagentStopped = errors.New("subagent stopped by the user")
+ 
+ // ChildInfo describes a foreground subagent to the request observer.
+ type ChildInfo struct {
++	Queued           bool
+ 	RoleID           string
+ 	RoleName         string
+ 	ID               string
+@@ -42,9 +44,11 @@ type childRequestObserver interface {
+ 	ChildEvents(string) Events
+ }
+ 
+-func (a *Agent) observedChildTurn(ctx context.Context, description, prompt string) (string, error) {
++func (a *Agent) observedChildTurn(ctx context.Context, queue *childQueue, description, prompt string, worktree bool) (string, error) {
+ 	id := fmt.Sprintf("foreground-%d", taskIDCounter.Add(1))
+-	info := ChildInfo{RoleID: a.RoleID, RoleName: a.RoleName, ID: id, Description: description, Prompt: prompt, Model: a.Model, Provider: a.Provider, ParentToolCallID: tools.ToolCallID(ctx),
++	ticket := queue.reserve()
++	defer ticket.release()
++	info := ChildInfo{Queued: ticket.queued, RoleID: a.RoleID, RoleName: a.RoleName, ID: id, Description: description, Prompt: prompt, Model: a.Model, Provider: a.Provider, ParentToolCallID: tools.ToolCallID(ctx),
+ 		Progress: func() ([]ai.Message, ai.Usage) { return a.MessagesSnapshot(), a.TotalUsage() }}
+ 	ctx = withRequestTask(ctx, id)
+ 	parent := ctx
+@@ -56,13 +60,41 @@ func (a *Agent) observedChildTurn(ctx context.Context, description, prompt strin
+ 		observer.ChildStart(ctx, info, func() { stop(ErrSubagentStopped) })
+ 		events = observer.ChildEvents(id)
+ 	}
+-	result, err := a.Turn(ctx, prompt, events)
++	err := ticket.wait(ctx)
++	var result string
++	if err == nil {
++		if running, ok := observer.(interface{ ChildRunning(ChildInfo) }); ok && info.Queued {
++			running.ChildRunning(info)
++		}
++		var tree string
++		if worktree {
++			tree, err = provisionSubagentWorktreeAt(ctx, a.WorkingDir, id)
++			if err != nil {
++				err = fmt.Errorf("create subagent worktree: %w", err)
++			} else {
++				ctx = sandbox.WithPolicy(a.setWorktree(ctx, tree), a.SandboxPolicy)
++			}
++		}
++		if err == nil {
++			result, err = a.Turn(ctx, prompt, events)
++			if err == nil {
++				result = capReport(result)
++			}
++			if tree != "" {
++				if err != nil {
++					err = fmt.Errorf("subagent in worktree %s: %w", tree, err)
++				} else {
++					result += "\n\nWorktree: " + tree
++				}
++			}
++		}
++	}
+ 	stopped := parent.Err() == nil && errors.Is(context.Cause(ctx), ErrSubagentStopped)
+ 	if stopped {
+ 		err = ErrSubagentStopped
+ 	}
+ 	if observer != nil {
+-		observer.ChildEnd(ctx, info, ChildResult{Err: err, Stopped: stopped, Usage: a.TotalUsage()})
++		observer.ChildEnd(ctx, info, ChildResult{Err: err, Stopped: stopped || errors.Is(err, context.Canceled), Usage: a.TotalUsage()})
+ 	}
+ 	return result, err
+ }
+diff --git a/internal/agent/workflowtool.go b/internal/agent/workflowtool.go
+index 3a76748..6a550dc 100644
+--- a/internal/agent/workflowtool.go
++++ b/internal/agent/workflowtool.go
+@@ -106,6 +106,11 @@ func (a *Agent) runWorkflowAgent(ctx context.Context, req workflow.AgentRequest)
+ 	if err != nil {
+ 		return nil, workflow.Usage{}, err
+ 	}
++	ticket := a.Tasks().children.reserve()
++	defer ticket.release()
++	if err := ticket.wait(ctx); err != nil {
++		return nil, workflow.Usage{}, err
++	}
+ 	sub := a.newSub(o)
+ 
+ 	if len(req.Options.Schema) > 0 {
+@@ -211,7 +216,7 @@ Script body hooks:
+ 
+ Scripts are plain JavaScript, NOT TypeScript. The body runs in an async context — use await directly. Standard JS built-ins are available EXCEPT Date.now()/Math.random()/argless new Date(), which throw (they break resume); pass timestamps via args and vary randomness by index. No filesystem or Node.js API access.
+ 
+-Concurrent agent() calls are capped at min(16, cpu cores - 2) per workflow — excess calls queue. Total agents per run are capped at 1000. A single parallel()/pipeline() call accepts at most 4096 items.
++Concurrent agent() calls queue for the session's single subagent execution slot. Total agents per run are capped at 1000. A single parallel()/pipeline() call accepts at most 4096 items.
+ 
+ ## Resume
+ The tool result includes a runId. To resume after a kill or a script edit, relaunch with { scriptPath, resumeFromRunId } — the longest unchanged prefix of agent() calls returns cached results instantly; the first edited/new call and everything after it run live. Same script + same args → 100% cache hit.
+diff --git a/internal/backend/openagent_serial_subagents_test.go b/internal/backend/openagent_serial_subagents_test.go
+new file mode 100644
+index 0000000..1aff087
+--- /dev/null
++++ b/internal/backend/openagent_serial_subagents_test.go
+@@ -0,0 +1,112 @@
++package backend
++
++import (
++	"context"
++	"encoding/json"
++	"net/http"
++	"net/http/httptest"
++	"testing"
++	"time"
++
++	"github.com/Stack-Cairn/K-brain/internal/agent"
++	"github.com/Stack-Cairn/K-brain/internal/ai"
++	"github.com/Stack-Cairn/K-brain/internal/protocol"
++	"github.com/Stack-Cairn/K-brain/internal/session"
++)
++
++func TestOpenAgentSerialSubagentsHTTP(t *testing.T) {
++	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
++	defer cancel()
++	releaseFirst, releaseLast := make(chan struct{}), make(chan struct{})
++	arrived := make(chan string, 8)
++	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		var req ai.Request
++		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
++			t.Error(err)
++			return
++		}
++		if isSubagentRequest(req) {
++			prompt := req.Messages[len(req.Messages)-1].TextContent()
++			arrived <- prompt
++			gate := releaseLast
++			if prompt == "first" {
++				gate = releaseFirst
++			}
++			select {
++			case <-gate:
++			case <-ctx.Done():
++				return
++			case <-r.Context().Done():
++				return
++			}
++			if prompt == "first" {
++				http.Error(w, "invalid request", http.StatusBadRequest)
++				return
++			}
++		}
++		writeSubagentWorkflowStream(w, "finished")
++	}))
++	t.Cleanup(upstream.Close)
++	store, err := session.Open(t.TempDir())
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { _ = store.Close() })
++	s, hs := newToolHistoryServer(t, store, t.TempDir(), ai.New(upstream.URL, "fixture"))
++	sess := createTestSession(t, hs.URL)
++	rt, err := s.loadRuntimeByID(sess.ID)
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer s.releaseRuntime(rt)
++	first := rt.agent.StartBackground("first", "first", agent.SubModel{})
++	middle := rt.agent.StartBackground("middle", "middle", agent.SubModel{})
++	last := rt.agent.StartBackground("last", "last", agent.SubModel{})
++	next := func(want string) {
++		t.Helper()
++		select {
++		case got := <-arrived:
++			if got != want {
++				t.Fatalf("upstream got %q, want %q", got, want)
++			}
++		case <-ctx.Done():
++			t.Fatal(ctx.Err())
++		}
++	}
++	wait := func(done <-chan struct{}) {
++		t.Helper()
++		select {
++		case <-done:
++		case <-ctx.Done():
++			t.Fatal(ctx.Err())
++		}
++	}
++	statuses := func() map[string]protocol.Subagent {
++		t.Helper()
++		m := map[string]protocol.Subagent{}
++		for _, sub := range getSubagents(t, hs.URL, sess.ID).Subagents {
++			m[sub.ID] = sub
++		}
++		return m
++	}
++	next("first")
++	entries := statuses()
++	if len(entries) != 3 || entries[first.ID].Status != "running" || entries[middle.ID].Status != "queued" || entries[last.ID].Status != "queued" || entries[last.ID].StartedAt != nil {
++		t.Fatalf("initial list: %+v", entries)
++	}
++	if code := postSubagentCancel(t, hs.URL, sess.ID, middle.ID); code != http.StatusAccepted {
++		t.Fatalf("cancel: %d", code)
++	}
++	wait(middle.Done)
++	close(releaseFirst)
++	next("last")
++	entries = statuses()
++	if entries[first.ID].Status != "error" || entries[middle.ID].Status != "cancelled" || entries[last.ID].Status != "running" || entries[last.ID].StartedAt == nil {
++		t.Fatalf("after promotion: %+v", entries)
++	}
++	close(releaseLast)
++	wait(last.Done)
++	if state := statuses()[last.ID].Status; state != "done" {
++		t.Fatal(state)
++	}
++}
+diff --git a/internal/backend/server.go b/internal/backend/server.go
+index 7ad683f..2005a8b 100644
+--- a/internal/backend/server.go
++++ b/internal/backend/server.go
+@@ -1331,7 +1331,7 @@ func (s *Server) reconcileStaleTasks(id string) error {
+ 		return err
+ 	}
+ 	for _, task := range tasks {
+-		if task.Status != string(agent.TaskRunning) || s.store.TaskRunningElsewhere(task) {
++		if (task.Status != string(agent.TaskRunning) && task.Status != string(agent.TaskQueued)) || s.store.TaskRunningElsewhere(task) {
+ 			// A subagent another process (kn) still runs is not stale.
+ 			continue
+ 		}
+@@ -1370,7 +1370,7 @@ func (s *Server) wireTasks(rt *runtimeSession, ag *agent.Agent) {
+ 			defer s.background.Go(func() { s.kickWakes(rt) })
+ 		}
+ 		model, provider, _ := strings.Cut(task.SubModel, " @ ")
+-		stored := session.Task{RoleID: task.RoleID, RoleName: task.RoleName, Model: model, Provider: provider, ID: task.ID, Description: task.Description, Prompt: task.Prompt, Status: string(task.Status), Report: task.Report, StartedAt: task.StartedAt, EndedAt: task.EndedAt, ParentToolCallID: task.ParentToolCallID}
++		stored := session.Task{RoleID: task.RoleID, RoleName: task.RoleName, Model: model, Provider: provider, ID: task.ID, Description: task.Description, Prompt: task.Prompt, Status: string(task.DisplayStatus()), Report: task.Report, StartedAt: task.StartedAt, EndedAt: task.EndedAt, ParentToolCallID: task.ParentToolCallID}
+ 		if err := s.store.SaveTask(id, stored); err != nil {
+ 			_, _ = rt.publish(protocol.EventToolStatus, protocol.ToolStatus{Tool: "subagent", Status: "error", Message: "save task: " + err.Error()}, "")
+ 			return
+@@ -1391,7 +1391,9 @@ func (rt *runtimeSession) taskEvent(t *agent.BackgroundTask) {
+ 	typ := protocol.EventSubagentUpdate
+ 	switch t.Status {
+ 	case agent.TaskRunning:
+-		typ = protocol.EventSubagentStarted
++		if !rt.subagentLive(t.ID) {
++			typ = protocol.EventSubagentStarted
++		}
+ 	case agent.TaskDone:
+ 		typ = protocol.EventSubagentCompleted
+ 	case agent.TaskError, agent.TaskCancelled:
+@@ -1423,6 +1425,7 @@ func subagentView(t agent.BackgroundTask) protocol.Subagent {
+ 	view := storedSubagentView(session.Task{RoleID: t.RoleID, RoleName: t.RoleName, ID: t.ID, Description: t.Description, Status: string(t.Status), Report: t.Report, StartedAt: t.StartedAt, EndedAt: t.EndedAt, ParentToolCallID: t.ParentToolCallID})
+ 	model, provider, _ := strings.Cut(t.SubModel, " @ ")
+ 	view.Model = protocol.ModelRef{Provider: provider, Model: model}
++	view.Status = string(t.DisplayStatus())
+ 	return view
+ }
+ func storedSubagentView(t session.Task) protocol.Subagent {
+diff --git a/internal/backend/subagents.go b/internal/backend/subagents.go
+index bc05cfd..a05b11b 100644
+--- a/internal/backend/subagents.go
++++ b/internal/backend/subagents.go
+@@ -590,7 +590,7 @@ func (s *Server) sessionSubagents(id string) ([]protocol.Event, []protocol.Subag
+ 	}
+ 	rt := s.loadedRuntime(id)
+ 	for i := range list {
+-		if list[i].Status != string(agent.TaskRunning) || (rt != nil && rt.subagentLive(list[i].ID)) {
++		if (list[i].Status != string(agent.TaskRunning) && list[i].Status != string(agent.TaskQueued)) || (rt != nil && rt.subagentLive(list[i].ID)) {
+ 			continue
+ 		}
+ 		if elsewhere[list[i].ID] {
+diff --git a/internal/backend/trajectory_recording.go b/internal/backend/trajectory_recording.go
+index 3cda55e..0c35be7 100644
+--- a/internal/backend/trajectory_recording.go
++++ b/internal/backend/trajectory_recording.go
+@@ -240,7 +240,21 @@ func (s *Server) readTrajectorySection(conversationID, id string) (trajectorySec
+ func (o *trajectoryObserver) ChildStart(ctx context.Context, info agent.ChildInfo, stop func()) {
+ 	o.rt.subagent(info.ID, o.runID)
+ 	o.rt.setSubagentRunning(info.ID, true, stop)
+-	_, _ = o.publish(protocol.EventSubagentStarted, protocol.SubagentEvent{Subagent: protocol.Subagent{RoleID: info.RoleID, RoleName: info.RoleName, ID: info.ID, Description: info.Description, Status: string(agent.TaskRunning), Model: protocol.ModelRef{Provider: info.Provider, Model: info.Model}, ParentToolCallID: info.ParentToolCallID, StartedAt: ptrTime(time.Now().UTC())}}, "")
++	view := protocol.Subagent{RoleID: info.RoleID, RoleName: info.RoleName, ID: info.ID, Description: info.Description, Status: string(agent.TaskRunning), Model: protocol.ModelRef{Provider: info.Provider, Model: info.Model}, ParentToolCallID: info.ParentToolCallID, StartedAt: ptrTime(o.rt.subagentStartedAt(info.ID))}
++	if info.Queued {
++		o.rt.subagentMu.Lock()
++		o.rt.subagents[info.ID].startedAt = time.Time{}
++		o.rt.subagentMu.Unlock()
++		view.StartedAt, view.Status = nil, string(agent.TaskQueued)
++	}
++	_, _ = o.publish(protocol.EventSubagentStarted, protocol.SubagentEvent{Subagent: view}, "")
++}
++func (o *trajectoryObserver) ChildRunning(info agent.ChildInfo) {
++	started := time.Now().UTC()
++	o.rt.subagentMu.Lock()
++	o.rt.subagents[info.ID].startedAt = started
++	o.rt.subagentMu.Unlock()
++	_, _ = o.publish(protocol.EventSubagentUpdate, protocol.SubagentEvent{Subagent: protocol.Subagent{ID: info.ID, RoleID: info.RoleID, RoleName: info.RoleName, Description: info.Description, Model: protocol.ModelRef{Provider: info.Provider, Model: info.Model}, ParentToolCallID: info.ParentToolCallID, Status: string(agent.TaskRunning), StartedAt: &started}}, "")
+ }
+ func (o *trajectoryObserver) ChildEnd(ctx context.Context, info agent.ChildInfo, result agent.ChildResult) {
+ 	o.rt.flushSubagent(info.ID)
+diff --git a/internal/session/task_lease.go b/internal/session/task_lease.go
+index 8d12dbe..2997059 100644
+--- a/internal/session/task_lease.go
++++ b/internal/session/task_lease.go
+@@ -109,7 +109,7 @@ func (s *Store) TaskLeaseLive(token string) bool {
+ 
+ // TaskRunningElsewhere 报告一条保存的子代理记录是否正在另一个仍在运行的进程里运行。
+ func (s *Store) TaskRunningElsewhere(t Task) bool {
+-	if t.Status != "running" || t.Lease == "" {
++	if (t.Status != "running" && t.Status != "queued") || t.Lease == "" {
+ 		return false
+ 	}
+ 	s.mu.Lock()
+diff --git a/internal/tui/tui.go b/internal/tui/tui.go
+index 13b0aa6..68b8f7e 100644
+--- a/internal/tui/tui.go
++++ b/internal/tui/tui.go
+@@ -678,7 +678,7 @@ func (m *model) resume(id string) error {
+ 				continue
+ 			}
+ 			status := agent.TaskStatus(st.Status)
+-			if status == agent.TaskRunning {
++			if status == agent.TaskRunning || status == agent.TaskQueued {
+ 				status, st.Report = agent.TaskError, "interrupted — k-brain exited before this subagent finished"
+ 				if m.store.TaskRunningElsewhere(st) {
+ 					st.Report = "still running in another process when this session was opened"

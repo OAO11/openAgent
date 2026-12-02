@@ -67,7 +67,9 @@ function time(value: string | undefined) {
  */
 export function subagentDirectory(subagents: readonly KBrainSubagent[], pages = 1) {
   const running = subagents
-    .filter((subagent) => !isTerminalSubagentStatus(subagent.status))
+    .filter(
+      (subagent) => subagent.status !== "queued" && !isTerminalSubagentStatus(subagent.status),
+    )
     .sort((a, b) => time(b.started_at) - time(a.started_at));
   const ended = subagents
     .filter((subagent) => isTerminalSubagentStatus(subagent.status))
@@ -79,6 +81,7 @@ export function subagentDirectory(subagents: readonly KBrainSubagent[], pages = 
   const visible = Math.max(1, pages) * SUBAGENT_DIRECTORY_PAGE_SIZE;
   return {
     running,
+    queued: subagents.filter((subagent) => subagent.status === "queued"),
     ended: ended.slice(0, visible),
     endedTotal: ended.length,
     hasMoreEnded: ended.length > visible,

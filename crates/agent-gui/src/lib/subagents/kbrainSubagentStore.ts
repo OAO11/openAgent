@@ -667,7 +667,12 @@ export function countRunningKBrainSubagents(state: ConversationSubagents | undef
   let running = 0;
   for (const id of state.order) {
     const entry = state.entries[id];
-    if (entry && !isTerminalSubagentStatus(entry.subagent.status)) running += 1;
+    if (
+      entry &&
+      entry.subagent.status !== "queued" &&
+      !isTerminalSubagentStatus(entry.subagent.status)
+    )
+      running += 1;
   }
   return running;
 }

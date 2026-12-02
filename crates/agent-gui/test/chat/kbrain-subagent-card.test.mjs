@@ -125,7 +125,7 @@ test("the pane lists running subagents first and stops the one in front", async 
     return env.React.createElement(SubagentPane, {
       tabs: [runningView],
       activeId: null,
-      directory: { running: [runningView], ended: [ended], endedTotal: 1, hasMoreEnded: false },
+      directory: { running: [runningView], queued: [{ id: "waiting", status: "queued", description: "Review" }], ended: [ended], endedTotal: 1, hasMoreEnded: false },
       onShowDirectory: () => calls.push("directory"),
       onSelectTab: (id) => calls.push(`select:${id}`),
       onCloseTab: (id) => calls.push(`close:${id}`),
@@ -140,7 +140,8 @@ test("the pane lists running subagents first and stops the one in front", async 
     const rows = [...host.querySelectorAll("[data-subagent-row]")].map((row) =>
       row.getAttribute("data-subagent-row"),
     );
-    assert.deepEqual(rows, ["task-1", "task-0"]);
+    assert.deepEqual(rows, ["task-1", "waiting", "task-0"]);
+    assert.ok(host.querySelector('[data-subagent-row="waiting"]').textContent.includes("chat.subagent.queued"));
     await env.act(async () => host.querySelector('[data-subagent-row="task-0"]').click());
     assert.deepEqual(calls, ["select:task-0"]);
   } finally {

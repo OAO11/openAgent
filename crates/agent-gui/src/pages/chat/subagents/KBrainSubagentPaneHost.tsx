@@ -68,6 +68,7 @@ export function KBrainSubagentPaneHost({
       return entry ? [kbrainSubagentView(entry)] : [];
     };
     return {
+      queued: listed.queued.flatMap((subagent) => view(subagent.id)),
       running: listed.running.flatMap((subagent) => view(subagent.id)),
       ended: listed.ended.flatMap((subagent) => view(subagent.id)),
       endedTotal: listed.endedTotal,
@@ -129,6 +130,7 @@ export function KBrainSubagentRunningChip({ conversationId }: { conversationId: 
   const state = useConversationSubagents(conversationId);
   return (
     <SubagentRunningChip
+      queued={state?.order.filter((id) => state.entries[id]?.subagent.status === "queued").length}
       count={countRunningKBrainSubagents(state)}
       total={state?.order.length ?? 0}
       listStatus={state?.listStatus ?? "idle"}
