@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import { newBuildTemp } from "./build-temp.mjs";
 import { join } from "node:path";
 import test from "node:test";
 
@@ -28,7 +28,7 @@ test("parseArguments accepts repeatable excludes and a prefix", () => {
 });
 
 test("discoverTestFiles recursively finds, filters, deduplicates, and sorts tests", async (context) => {
-  const root = await mkdtemp(join(tmpdir(), "liveagent-node-tests-"));
+  const root = newBuildTemp("liveagent-node-tests-");
   context.after(() => rm(root, { force: true, recursive: true }));
   await mkdir(join(root, "test", "backend"), { recursive: true });
   await mkdir(join(root, "test", "nested"), { recursive: true });
@@ -47,7 +47,7 @@ test("discoverTestFiles recursively finds, filters, deduplicates, and sorts test
 });
 
 test("discoverTestFiles applies basename prefixes", async (context) => {
-  const root = await mkdtemp(join(tmpdir(), "liveagent-node-tests-prefix-"));
+  const root = newBuildTemp("liveagent-node-tests-prefix-");
   context.after(() => rm(root, { force: true, recursive: true }));
   await mkdir(join(root, "test"), { recursive: true });
   await writeFile(join(root, "test", "release-one.test.mjs"), "");

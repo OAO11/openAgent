@@ -68,7 +68,7 @@ test("source-build tests isolate application state while preserving compiler cac
   for (const env of tests) {
     assert.equal(env.LIVEAGENT_HOME, "");
     assert.equal(env.K_BRAIN_HOME, "");
-    assert.equal(env.GOCACHE, "compiler-cache");
+    assert.equal(env.GOCACHE, join(buildTempRoot, "go", "build"));
     assert.notEqual(env.HOME, process.env.HOME);
     assert.equal(env.HOME, env.USERPROFILE);
     assert.equal(env.OPENAGENT_DATA_DIR, env.HOME);

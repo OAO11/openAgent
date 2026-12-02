@@ -2,15 +2,15 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { rm, writeFile } from "node:fs/promises";
+import { newBuildTemp } from "../../../../scripts/build-temp.mjs";
 import path from "node:path";
 import { getKBrainBinary } from "../helpers/kbrain-binary.mjs";
 import { createTsModuleLoader } from "../helpers/load-ts-module.mjs";
 
 test("fresh real backend defaults to automatic across browser reads and backend restarts without overwriting custom zones", { timeout: 180_000 }, async (t) => {
   const binary = await getKBrainBinary();
-  const directory = await mkdtemp(path.join(tmpdir(), "planning-default-zone-"));
+  const directory = newBuildTemp("planning-default-zone-");
   const config = path.join(directory, "config.json");
   let stop;
   t.after(async () => {

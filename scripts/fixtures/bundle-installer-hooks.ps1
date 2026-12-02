@@ -6,7 +6,11 @@ $cli = Join-Path $gui 'node_modules/@tauri-apps/cli'
 $version = (Get-Content "$cli/package.json" -Raw | ConvertFrom-Json).version
 if ($version -ne '2.11.4') { throw "Review the NSIS template contract for Tauri CLI $version" }
 $project = Join-Path $Scratch 'bundle-fixture'
-New-Item -ItemType Directory -Force "$project/src", "$project/target/release" | Out-Null
+$previousTarget = $env:CARGO_TARGET_DIR
+if (!$previousTarget) { throw 'Run through the Windows installer-hooks test with a project build environment' }
+# Never mix stock-template output with production bundles or another fixture run.
+$target = Join-Path $previousTarget $ParentName
+New-Item -ItemType Directory -Force "$project/src", "$target/release" | Out-Null
 @"
 [package]
 name = "$ParentName"

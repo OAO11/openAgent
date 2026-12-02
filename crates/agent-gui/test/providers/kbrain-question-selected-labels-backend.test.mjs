@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
+import { newBuildTemp } from "../../../../scripts/build-temp.mjs";
 import path from "node:path";
 import test from "node:test";
 import { getKBrainBinary } from "../helpers/kbrain-binary.mjs";
@@ -26,7 +26,7 @@ const questionArgs = {
 };
 
 test("multi-select answers round-trip through K-brain history", { timeout: 120_000 }, async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), "question-labels-"));
+  const root = newBuildTemp("question-labels-");
   const home = path.join(root, "home");
   const workdir = path.join(root, "workspace");
   await mkdir(home);

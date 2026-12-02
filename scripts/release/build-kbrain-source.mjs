@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { buildTempEnvironment, newBuildTemp } from "../build-temp.mjs";
+import { buildTempEnvironment, ensureBuildDir, newBuildTemp } from "../build-temp.mjs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
@@ -36,8 +36,7 @@ export async function buildSource(options = {}) {
     if (options.test) {
       const home = join(temporary, "test-home");
       await mkdir(home, { recursive: true });
-      const caches = JSON.parse(run("go", ["env", "-json", "GOPATH", "GOCACHE", "GOMODCACHE"], { cwd: source, env, encoding: "utf8" }));
-      const testEnv = backendStabilityEnvironment(env, caches, temporary, home);
+      const testEnv = backendStabilityEnvironment(env, temporary, home);
       run("go", ["test", "./internal/permissions", "-run", "^TestSystemPathAliases$"], { cwd: source, env: testEnv, stdio: "inherit" });
       run("go", ["test", "./internal/protocol"], { cwd: source, env: testEnv, stdio: "inherit" });
       run("go", ["test", "./internal/ai", "./internal/config", "./internal/routing", "./internal/agent", "./internal/backend", "./internal/resources", "./internal/prompts", "./internal/skills", "-run", "OpenAgent"], { cwd: source, env: testEnv, stdio: "inherit" });

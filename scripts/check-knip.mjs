@@ -104,9 +104,10 @@ export function countFindings(findings) {
 }
 
 function runKnip() {
-  const binary = path.join(repoRoot, "node_modules/.bin/knip");
+  const binary = path.join(repoRoot, "node_modules/knip/bin/knip.js");
   if (!existsSync(binary)) throw new Error("knip is not installed; run pnpm install");
-  const result = spawnSync(binary, ["--reporter", "json", "--no-progress"], {
+  const result = spawnSync(process.execPath, [binary, "--reporter", "json", "--no-progress"], {
+    env: buildTempEnvironment(process.env, ensureBuildTemp()),
     cwd: repoRoot,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,

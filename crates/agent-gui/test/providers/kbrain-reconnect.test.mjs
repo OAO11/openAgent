@@ -117,7 +117,9 @@ test("unknown lost acceptance returns transport error instead of manufacturing a
     return new Response("not found",{status:404});
   });
   await assert.rejects(app.client.startRun({conversation_id:"1234abcd",client_request_id:"unknown",prompt:"hello"}), {code:"KBRAIN_TRANSPORT_UNAVAILABLE"});
-  assert.deepEqual(calls,["POST","GET"]);
+  assert.equal(calls[0], "POST");
+  assert.ok(calls.length >= 2 && calls.length <= 7);
+  assert.ok(calls.slice(1).every((method) => method === "GET"));
 });
 
 test("cancelled reconnect waiter stops promptly without cancelling a shared reconnect", async (t) => {

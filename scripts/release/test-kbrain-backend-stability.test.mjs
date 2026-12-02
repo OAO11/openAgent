@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { join } from "node:path";
+import { buildTempRoot } from "../build-temp.mjs";
 import test from "node:test";
 import { backendStabilityCommands, backendStabilityEnvironment, runBackendStability, skippedMemoryStressTests } from "./test-kbrain-backend-stability.mjs";
 
@@ -26,13 +28,13 @@ test("runner clears inherited application state and bounds git discovery", () =>
   parent.LIVEAGENT_BACKEND_TOKEN = "host-token";
   parent.OPENAGENT_IMAGE_RENDERER_EXE = "installed-renderer";
   parent.APPDATA = parent.LOCALAPPDATA = parent.XDG_CONFIG_HOME = "real-profile";
-  const env = backendStabilityEnvironment(parent, { GOCACHE: "compiler-cache" }, "isolated-state", "isolated-home");
+  const env = backendStabilityEnvironment({ ...parent, GOCACHE: 'old-cache' }, "isolated-state", "isolated-home");
   for (const key of keys) assert.equal(env[key], "isolated-home");
   assert.equal(env.K_BRAIN_HOME, "");
   assert.equal(env.LIVEAGENT_HOME, "");
   for (const key of ["TEMP", "TMP", "TMPDIR", "GOTMPDIR"]) assert.equal(env[key], "isolated-state");
   assert.equal(env.GIT_CEILING_DIRECTORIES, "isolated-state");
-  assert.equal(env.GOCACHE, "compiler-cache");
+  assert.equal(env.GOCACHE, join(buildTempRoot, "go", "build"));
   assert.equal(env.OPENAGENT_BUILTIN_PROMPTS, undefined);
   assert.equal(env.LIVEAGENT_BACKEND_TOKEN, undefined);
   assert.equal(env.OPENAGENT_IMAGE_RENDERER_EXE, "");

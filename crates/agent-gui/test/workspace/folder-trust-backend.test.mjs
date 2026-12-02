@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { newBuildTemp } from "../../../../scripts/build-temp.mjs";
 import path from "node:path";
 import test from "node:test";
 import { getKBrainBinary } from "../helpers/kbrain-binary.mjs";
@@ -14,7 +14,7 @@ import { createTsModuleLoader } from "../helpers/load-ts-module.mjs";
 
 async function startBackend(t) {
   const binary = await getKBrainBinary();
-  const root = await mkdtemp(path.join(tmpdir(), "kbrain-trust-"));
+  const root = newBuildTemp("kbrain-trust-");
   const home = path.join(root, "home");
   const workdir = path.join(root, "workspace");
   await mkdir(home, { recursive: true });

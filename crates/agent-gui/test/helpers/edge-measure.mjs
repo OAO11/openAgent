@@ -2,8 +2,8 @@
 // 需要 Edge 与 crates/agent-gui/dist 的构建 CSS；缺任一项时
 // edgeMeasureSkip 给出跳过原因。320 = MIN_CONVERSATION_PANE_WIDTH（分屏最窄 Pane）。
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { newBuildTemp } from "../../../../scripts/build-temp.mjs";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -57,7 +57,7 @@ function killBrowsersUsing(profileDir) {
  */
 export async function measureInEdge(pages, expression, onClosed) {
   const results = new Map();
-  const dir = mkdtempSync(join(tmpdir(), "edge-measure-"));
+  const dir = newBuildTemp("edge-measure-");
   const profile = join(dir, "profile");
   const edge = spawn(
     EDGE,

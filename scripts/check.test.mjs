@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, rmSync } from "node:fs";
+import { newBuildTemp } from "./build-temp.mjs";
 import { join } from "node:path";
 import { test } from "node:test";
 
 test("check profiles start without Go cache environment variables", (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "check-start-"));
+  const dir = newBuildTemp("check-start-");
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const env = { ...process.env };
   for (const key of Object.keys(env)) {

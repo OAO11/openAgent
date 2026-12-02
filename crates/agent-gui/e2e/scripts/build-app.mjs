@@ -1,7 +1,7 @@
 // Local-only Windows debug build; no installers or stub sidecars.
 import { spawnSync } from "node:child_process";
 import { writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { appBinary, catalogUrl, createIsolatedHome, guiDir, newRun, pnpmCommand, runPath } from "../support/env.mjs";
 
 if (process.platform !== "win32" || process.arch !== "x64") throw new Error("build:app needs Windows x64");
@@ -24,7 +24,7 @@ if (!process.env.E2E_SKIP_FRONTEND_BUILD) {
 }
 const config = join(runPath(), "tauri.e2e.json");
 await writeFile(config, JSON.stringify({
-  identifier: "com.oao11.openagent.e2e", build: { beforeBuildCommand: "", frontendDist }, bundle: { externalBin: [] },
+  identifier: "com.oao11.openagent.e2e", build: { beforeBuildCommand: "", frontendDist: relative(join(guiDir, "src-tauri"), frontendDist).replaceAll("\\", "/") }, bundle: { externalBin: [] },
 }), { flag: "wx" });
 run("exec", "tauri", "build", "--debug", "--no-bundle", "--config", config);
 process.env.E2E_APP_BINARY = join(env.CARGO_TARGET_DIR, "debug/openAgent.exe");

@@ -11,7 +11,7 @@ foreach ($target in @($env:CARGO_BUILD_TARGET, $env:TAURI_ENV_TARGET_TRIPLE)) {
 $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 $tempKeys = 'TEMP','TMP','TMPDIR','GOTMPDIR'
 $previous = @{}
-foreach ($key in ($tempKeys + @('TAURI_SIGNING_PRIVATE_KEY','TAURI_SIGNING_PRIVATE_KEY_PASSWORD','LIVEAGENT_APP_VERSION','LIVEAGENT_KBRAIN_RELEASE','OPENAGENT_RELEASE_TAG','GITHUB_REPOSITORY','NODE_USE_ENV_PROXY'))) {
+foreach ($key in $tempKeys + @('TAURI_SIGNING_PRIVATE_KEY','TAURI_SIGNING_PRIVATE_KEY_PASSWORD','LIVEAGENT_APP_VERSION','LIVEAGENT_KBRAIN_RELEASE','OPENAGENT_RELEASE_TAG','GITHUB_REPOSITORY','NODE_USE_ENV_PROXY')) {
     $previous[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
 }
 try {
@@ -39,9 +39,10 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'K-brain version or protocol smoke check failed' }
         & npx.cmd --yes pnpm@10.32.1 --filter liveagent tauri build --target x86_64-pc-windows-msvc --bundles nsis --config src-tauri/tauri.windows.release.conf.json --config src-tauri/tauri.version.generated.conf.json
         if ($LASTEXITCODE -ne 0) { throw 'Windows Setup build failed' }
-        $installer = Join-Path $repo "target/x86_64-pc-windows-msvc/release/bundle/nsis/openAgent_$($version.appVersion)_x64-setup.exe"
+        $buildTempRoot = Split-Path -Parent $scratch
+        $installer = Join-Path $buildTempRoot "target/x86_64-pc-windows-msvc/release/bundle/nsis/openAgent_$($version.appVersion)_x64-setup.exe"
         if (!(Test-Path -LiteralPath ($installer+'.sig'))) { throw 'Signed updater installer is missing' }
-        $output = Join-Path $repo "dist/releases/$Tag"
+        $output = if ($env:OPENAGENT_BUILD_WORKSPACE) { Join-Path $buildTempRoot "result/releases/$Tag" } else { Join-Path $repo "dist/releases/$Tag" }
         if ((Test-Path -LiteralPath $output) -and (Get-ChildItem -LiteralPath $output -Force)) { throw 'Refusing nonempty release output directory' }
         New-Item -ItemType Directory -Force $output | Out-Null
         $name = "openAgent-$Tag-Windows-x64-Setup.exe"

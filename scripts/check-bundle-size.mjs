@@ -26,8 +26,11 @@ import { gzipSync } from "node:zlib";
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const BUDGET_FILE = path.join(repoRoot, "scripts/budgets/bundle-size.json");
 
+import { buildTempRoot } from "./build-temp.mjs";
+import { outputFile } from "./check-output.mjs";
+
 export const APP_DISTS = {
-  gui: "crates/agent-gui/dist",
+  gui: path.join(buildTempRoot, "result", "gui"),
 };
 
 // [key, label, gated]. Informational metrics are reported but never fail.
@@ -234,7 +237,7 @@ export function main(argv = process.argv.slice(2)) {
   const tolerance = Number(budgetFile.tolerance ?? 0.03);
   const results = [];
   for (const app of options.apps) {
-    const dist = options.dist || path.join(repoRoot, APP_DISTS[app]);
+    const dist = options.dist || APP_DISTS[app];
     const { metrics, startupFiles } = measureDist(dist);
     results.push({
       app,

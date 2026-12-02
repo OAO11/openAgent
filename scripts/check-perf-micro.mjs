@@ -21,6 +21,8 @@
 // `--update` rewrites scripts/budgets/perf-micro-baseline.json from this run
 // (see README.md).
 
+import { buildTempEnvironment, ensureBuildTemp } from "./build-temp.mjs";
+import { outputFile } from "./check-output.mjs";
 import { spawnSync } from "node:child_process";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";

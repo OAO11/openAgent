@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { newBuildTemp } from "../../../../scripts/build-temp.mjs";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -12,7 +12,7 @@ const setup = `openAgent-${tag}-Windows-x64-Setup.exe`;
 const msi = `openAgent-${tag}-Windows-x64.msi`;
 
 function fixture(t) {
-  const dir = mkdtempSync(join(tmpdir(), "updater-"));
+  const dir = newBuildTemp("updater-");
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const out = join(dir, "latest.json");
   const notes = join(dir, "notes.md");

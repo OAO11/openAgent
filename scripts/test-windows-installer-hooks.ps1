@@ -4,8 +4,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
-$scratch = Join-Path ([IO.Path]::GetTempPath()) ('openagent-hook-test-' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory $scratch | Out-Null
+& "$PSScriptRoot/release/new-windows-build-temp.ps1" -ResultGroup installer-hooks -WithEnvironment {
+param($scratch)
 $name = 'openagent-hook-' + [guid]::NewGuid().ToString('N')
 $exe = Join-Path $scratch "$name.exe"
 & $Rustc (Join-Path $PSScriptRoot 'fixtures\installer-lock.rs') -o $exe

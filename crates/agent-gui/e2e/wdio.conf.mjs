@@ -81,6 +81,8 @@ export const config = {
     await assertPortFree(ports.tauriDriver);
     try {
       if (desktop) {
+        // reloadSession must reopen this spec's WebView profile so local UI settings survive.
+        caps["tauri:options"].webviewOptions = { userDataFolder: specHome.env.WEBVIEW2_USER_DATA_FOLDER };
         await assertPortFree(ports.native);
         driver = await startProcess(...desktopDriver(), options("tauri-driver"));
       } else {

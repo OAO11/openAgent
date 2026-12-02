@@ -2,23 +2,19 @@
 
 import { spawn } from "node:child_process";
 import { createWriteStream, mkdirSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { buildTempRoot, ensureBuildTemp, buildTempEnvironment } from "./build-temp.mjs";
+import { outputDirectory, outputFile } from "./check-output.mjs";
 import { dirname, join, relative, resolve } from "node:path";
 
 const repoRoot = resolve(import.meta.dirname, "..");
 const profile = process.argv[2] ?? "fast";
 const keepGoing = process.env.LIVEAGENT_CHECK_KEEP_GOING === "1";
-const userKey = process.env.USERNAME ?? "user";
-const logRoot = resolve(
-  process.env.LIVEAGENT_CHECK_LOG_DIR ?? join(tmpdir(), `liveagent-check-${userKey}`),
-);
 const runId = `${new Date().toISOString().replace(/[-:]/g, "").replace(/\..+/, "")}-${profile}-${process.pid}`;
-const runDir = join(logRoot, runId);
-const logPath = join(runDir, "check.log");
-const reportPath = resolve(process.env.LIVEAGENT_CHECK_REPORT_PATH ?? join(runDir, "report.json"));
-const cargoCheckTargetDir = join(repoRoot, "target", "check");
-
-const commandEnvironment = { ...process.env };
+const runDir = outputDirectory(join(process.env.LIVEAGENT_CHECK_LOG_DIR || "checks", runId));
+const logPath = outputFile(join(runDir, "check.log"));
+const reportPath = outputFile(process.env.LIVEAGENT_CHECK_REPORT_PATH || join(runDir, "report.json"));
+const commandEnvironment = buildTempEnvironment(process.env, ensureBuildTemp());
+const cargoCheckTargetDir = join(buildTempRoot, "target", "check");
 
 function usage() {
   console.log(`Usage: node scripts/check.mjs <fast|all|strict>

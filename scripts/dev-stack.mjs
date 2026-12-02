@@ -17,7 +17,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createConnection } from "node:net";
-import { homedir } from "node:os";
+import { buildTempEnvironment, ensureBuildTemp } from "./build-temp.mjs";
+import { outputDirectory, outputFile } from "./check-output.mjs";
 import { join, resolve } from "node:path";
 import { defaultDevStateDir, missingDevDependency } from "./dev-stack-paths.mjs";
 import { desktopBackendReady } from "./dev-stack-readiness.mjs";
@@ -25,9 +26,9 @@ import { desktopBackendReady } from "./dev-stack-readiness.mjs";
 const scriptPath = resolve(import.meta.filename);
 const repoRoot = realpathSync(resolve(import.meta.dirname, ".."));
 const userKey = process.env.USERNAME ?? "user";
-const stateDir = resolve(
-  process.env.LIVEAGENT_DEV_STATE_DIR ?? defaultDevStateDir(repoRoot, userKey),
-);
+const stateDir = process.env.LIVEAGENT_DEV_STATE_DIR
+  ? outputDirectory(process.env.LIVEAGENT_DEV_STATE_DIR)
+  : defaultDevStateDir(repoRoot, userKey);
 const ports = {
   desktop: Number(process.env.LIVEAGENT_DEV_DESKTOP_PORT ?? 1420),
 };

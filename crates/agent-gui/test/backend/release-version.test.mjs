@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, rmSync } from "node:fs";
+import { newBuildTemp } from "../../../../scripts/build-temp.mjs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -44,7 +44,7 @@ test("release version script resolves tag metadata without mutating package.json
 });
 
 test("release version script writes GitHub env, outputs, and Tauri config", () => {
-  const dir = mkdtempSync(path.join(tmpdir(), "liveagent-version-"));
+  const dir = newBuildTemp("liveagent-version-");
   try {
     const envPath = path.join(dir, "github-env");
     const outputPath = path.join(dir, "github-output");

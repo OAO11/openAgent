@@ -53,6 +53,7 @@ test("a nested checkout can use its containing workspace's tmp", (t) => {
   for (const invalid of ["..", join(checkout, "elsewhere")]) assert.notEqual(check(invalid).status, 0);
   if (process.platform === "win32") {
     const ps = join(checkout, "scripts/release/new-windows-build-temp.ps1");
+    copyFileSync(join(root, "scripts/release/windows-build-environment.mjs"), join(checkout, "scripts/release/windows-build-environment.mjs"));
     copyFileSync(join(root, "scripts/release/new-windows-build-temp.ps1"), ps);
     const result = run("pwsh", ["-NoProfile", "-NonInteractive", "-File", ps], checkout, { OPENAGENT_BUILD_WORKSPACE: dir });
     assert.equal(result.status, 0, result.stderr);
@@ -63,7 +64,8 @@ test("a nested checkout can use its containing workspace's tmp", (t) => {
 
 test("Windows release sets tmp before version checking and restores the caller on failure", { skip: process.platform !== "win32" }, (t) => {
   const dir = fixture(t);
-  for (const file of ["build-windows.ps1", "new-windows-build-temp.ps1"]) copyFileSync(join(root, "scripts/release", file), join(dir, "scripts/release", file));
+  copyFileSync(join(root, "scripts/build-temp.mjs"), join(dir, "scripts/build-temp.mjs"));
+  for (const file of ["build-windows.ps1", "new-windows-build-temp.ps1", "windows-build-environment.mjs"]) copyFileSync(join(root, "scripts/release", file), join(dir, "scripts/release", file));
   const command = `
 $ErrorActionPreference = 'Stop'
 $old = $env:TEMP
@@ -82,6 +84,8 @@ foreach ($key in 'TEMP','TMP','TMPDIR','GOTMPDIR') { if ([Environment]::GetEnvir
   assert.equal(result.status, 0, result.stderr);
   const lines = readFileSync(githubEnv, "utf8").trim().split(/\r?\n/);
   const tmp = lines[0].slice("TEMP=".length);
-  assert.deepEqual(lines, keys.map(key => `${key}=${tmp}`));
+  const values = Object.fromEntries(lines.map(line => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
+  for (const key of keys) assert.equal(values[key], tmp);
+  assert.equal(values.GOCACHE, join(dir, "tmp", "go", "build"));
   assert.ok(tmp.startsWith(join(dir, "tmp", "w-")) && existsSync(tmp));
 });

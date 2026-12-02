@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
+import { newBuildTemp } from "../../../../scripts/build-temp.mjs";
 import path from "node:path";
 import test from "node:test";
 import { getKBrainBinary } from "../helpers/kbrain-binary.mjs";
@@ -40,7 +40,7 @@ async function waitFor(check, label, timeout = 20_000) {
 
 async function startBackend(t) {
   const binary = await getKBrainBinary();
-  const root = await mkdtemp(path.join(tmpdir(), "kbrain-composer-"));
+  const root = newBuildTemp("kbrain-composer-");
   const home = path.join(root, "home");
   const workdir = path.join(root, "workspace");
   await mkdir(path.join(home, "prompts"), { recursive: true });

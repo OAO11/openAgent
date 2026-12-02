@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { writeFile } from "node:fs/promises";
+import { newBuildTemp } from "../../../../scripts/build-temp.mjs";
 import path from "node:path";
 import test from "node:test";
 import { getKBrainBinary } from "../helpers/kbrain-binary.mjs";
@@ -12,7 +12,7 @@ const tick=()=>new Promise(resolve=>setTimeout(resolve,10));
 async function until(predicate){for(let i=0;i<500;i++){if(predicate())return;await tick();}throw new Error("sync condition timed out");}
 
 test("desktop coordinator converges against real K-brain HTTP mutations, deletion and reconnect",{timeout:45_000},async(t)=>{
- const root=await mkdtemp(path.join(tmpdir(),"la-session-sync-http-"));
+ const root=newBuildTemp("la-session-sync-http-");
  const config=path.join(root,"config.json");
  await writeFile(config,JSON.stringify({defaultModel:"fixture-model",providers:{fixture:{api:"openai-completions",apiKey:"fixture-key",baseUrl:"http://127.0.0.1:1/v1",models:[{id:"fixture-model",contextWindow:32768,maxTokens:256}]}}}));
  const child=spawn(await getKBrainBinary(),["backend","-listen","127.0.0.1:0","-token","sync-fixture","-config",config,"-data-dir",root],{env:{...process.env,LIVEAGENT_HOME:root,K_BRAIN_HOME:""},stdio:["ignore","pipe","pipe"]});

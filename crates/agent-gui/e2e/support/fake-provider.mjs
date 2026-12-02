@@ -87,6 +87,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 export async function startFakeProvider({ port = 0, chunkDelayMs = 40, markerFile, catalogPath } = {}) {
   const requests = [];
   let sequence = 0;
+  const interrupted = new Set();
   const server = createServer(async (request, response) => {
     const url = new URL(request.url ?? "/", "http://fake.invalid");
     let raw = "";
@@ -129,6 +130,8 @@ export async function startFakeProvider({ port = 0, chunkDelayMs = 40, markerFil
       id,
       stream: body.stream === true,
       prompt,
+      includesDraftAttachment: raw.includes("QA-unsent-recovery.txt") || raw.includes("qa-private-attachment-content"),
+      followsInterruption: messages.some((m) => m.role === "assistant" && textOf(m.content).includes("Partial reply before interruption.")),
       tools: toolNames.length,
       toolResult: toolResult ? textOf(toolResult.content).slice(0, 400) : undefined,
     });
@@ -157,6 +160,13 @@ export async function startFakeProvider({ port = 0, chunkDelayMs = 40, markerFil
       "cache-control": "no-cache",
       connection: "keep-alive",
     });
+    // Fail exactly once per marked prompt after observable output. The next action belongs to the user.
+    if (prompt.startsWith("[e2e:interrupt]") && !interrupted.has(prompt)) {
+      interrupted.add(prompt);
+      response.write(chunk(id, { role: "assistant", content: "Partial reply before interruption." }));
+      response.end(`data: ${JSON.stringify({ error: { code: "upstream_error", message: "Upstream service temporarily unavailable" } })}\n\n`);
+      return;
+    }
     const wantsTool = prompt.includes(TOOL_MARKER) && toolNames.includes("Bash");
     if (wantsTool && !toolResult) {
       // Node is already a suite prerequisite. This literal command works with

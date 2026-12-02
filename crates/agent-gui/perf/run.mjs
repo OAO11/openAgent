@@ -15,7 +15,8 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import os from "node:os";
+import { buildTempEnvironment, buildTempRoot, ensureBuildDir, ensureBuildTemp, newBuildTemp } from "../../../scripts/build-temp.mjs";
+import { outputDirectory, outputFile } from "../../../scripts/check-output.mjs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";

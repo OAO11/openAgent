@@ -1,8 +1,8 @@
 param([string]$MakeNsis = 'makensis.exe')
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
-$scratch = Join-Path ([IO.Path]::GetTempPath()) ('openagent-shortcut-test-' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory $scratch | Out-Null
+& "$PSScriptRoot/release/new-windows-build-temp.ps1" -ResultGroup shortcut-icons -WithEnvironment {
+param($scratch)
 Copy-Item (Join-Path $repo 'crates/agent-gui/src-tauri/windows/shortcut-icons.nsh') $scratch
 $source = @'
 Unicode true

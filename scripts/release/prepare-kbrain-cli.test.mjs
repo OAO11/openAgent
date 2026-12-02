@@ -18,6 +18,7 @@ test("prepare CLI builds a cold patched artifact when the builder imports prepar
     await mkdir(scripts, { recursive: true });
     await mkdir(patches, { recursive: true });
     await writeFile(join(scripts, "prepare-kbrain.mjs"), await readFile(join(root, "scripts/release/prepare-kbrain.mjs")));
+    await writeFile(join(scripts, "..", "build-temp.mjs"), await readFile(join(root, "scripts/build-temp.mjs")));
     const patch = "cold-build fixture\n";
     await writeFile(join(patches, "openagent-fixture.patch"), patch);
     const lock = {
@@ -53,13 +54,13 @@ export async function buildSource(options) {
 }
 `);
     const env = { ...process.env, CI: "true" };
-    for (const key of ["LIVEAGENT_KBRAIN_BINARY", "LIVEAGENT_KBRAIN_COMPUTER_BINARY", "LIVEAGENT_KBRAIN_ARTIFACT_DIR"]) delete env[key];
+    for (const key of ["OPENAGENT_BUILD_WORKSPACE", "LIVEAGENT_KBRAIN_BINARY", "LIVEAGENT_KBRAIN_COMPUTER_BINARY", "LIVEAGENT_KBRAIN_ARTIFACT_DIR"]) delete env[key];
     const runPrepare = (arch, ...extra) => spawnSync(process.execPath, [join(scripts, "prepare-kbrain.mjs"), "--target", arch, "--release", ...extra], { cwd: directory, env, encoding: "utf8", timeout: 10_000 });
     const run = runPrepare(target);
     assert.equal(run.error, undefined);
     assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
     assert.match(run.stdout, /source-artifact/);
-    const output = join(directory, "crates/agent-gui/src-tauri/binaries");
+    const output = join(directory, "tmp/kbrain/binaries");
     assert.equal(await readFile(join(output, `k-brain-${target}.exe`), "utf8"), "backend cold artifact");
     assert.equal(await readFile(join(output, `k-brain-computer-${target}.exe`), "utf8"), "computer cold artifact");
     const receipt = JSON.parse(await readFile(join(output, `k-brain-${target}.exe.json`), "utf8"));
@@ -67,7 +68,7 @@ export async function buildSource(options) {
     assert.equal(receipt.origin, "source-artifact");
 
     const nextTarget = "aarch64-pc-windows-msvc";
-    const cache = join(directory, ".liveagent/kbrain-artifact");
+    const cache = join(directory, "tmp/kbrain/artifact");
     const recordPath = join(cache, "kbrain-artifact.json");
     const original = await readFile(recordPath, "utf8");
     for (const extra of [[], ["--artifact-dir", cache]]) {

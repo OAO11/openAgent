@@ -35,12 +35,13 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+import { buildTempRoot, buildTempEnvironment, ensureBuildTemp } from "./build-temp.mjs";
+import { outputFile } from "./check-output.mjs";
 
 // Per-app defaults: where the build lands, what "booted" means, and which
 // same-origin paths are a backend API (answered instead of the SPA fallback).
 export const APPS = {
-  gui: { dist: "crates/agent-gui/dist", readySelector: "", apiPrefixes: [] },
+  gui: { dist: path.join(buildTempRoot, "result", "gui"), readySelector: "", apiPrefixes: [] },
 };
 
 export function parseArguments(argv) {
@@ -83,7 +84,7 @@ export function parseArguments(argv) {
   }
   const app = APPS[options.app];
   if (!app) throw new Error(`unsupported app: ${options.app} (expected gui)`);
-  if (!options.dist) options.dist = path.join(repoRoot, app.dist);
+  if (!options.dist) options.dist = app.dist;
   options.readySelector = app.readySelector;
   options.apiPrefixes = app.apiPrefixes;
   return options;
@@ -95,7 +96,9 @@ async function loadPlaywright() {
   for (const candidate of candidates) {
     try {
       const resolved = candidate.startsWith("/") ? candidate : require.resolve(candidate);
-      return await import(pathToFileURL(resolved).href);
+      const module = await import(pathToFileURL(resolved).href);
+      if (module.chromium) return module;
+      if (module.default?.chromium) return module.default;
     } catch {
       // try the next candidate
     }
@@ -176,8 +179,16 @@ async function answerBackend(route, url, kbrainUrl) {
     await route.fulfill({ response, headers: { ...response.headers(), ...CORS_HEADERS } });
     return;
   }
-  if (url.pathname === "/v1/health") {
-    await route.fulfill({ status: 200, headers: CORS_HEADERS, json: FAKE_HEALTH });
+  // The initial settings screen reads these documents before rendering the workbench.
+  // Empty collections represent a fresh profile with no provider credentials or tools.
+  const startupDocuments = {
+    "/v1/health": FAKE_HEALTH,
+    "/v1/settings": { providers: [], defaultProvider: "", defaultModel: "" },
+    "/v1/prompts": { templates: [], projectPrompts: {} },
+    "/v1/mcp": { servers: [] },
+  };
+  if (route.request().method() === "GET" && Object.hasOwn(startupDocuments, url.pathname)) {
+    await route.fulfill({ status: 200, headers: CORS_HEADERS, json: startupDocuments[url.pathname] });
     return;
   }
   await route.fulfill({ status: 404, headers: CORS_HEADERS, json: { error: "not found" } });
@@ -302,7 +313,7 @@ async function runOnce(playwright, browserName, options, origin, chunks) {
     ]);
   } catch {
     mainUi = false;
-    problems.push("main UI did not render (startup screen never handed over)");
+    problems.push(`main UI did not render: ${(await page.locator("#root").innerText()).slice(0, 350)}`);
   }
   const uiReadyMs = Date.now() - started;
   const timing = await page.evaluate(() => {

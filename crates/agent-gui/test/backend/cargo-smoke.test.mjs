@@ -1,3 +1,4 @@
+import { buildTempEnvironment, ensureBuildDir } from "../../../../scripts/build-temp.mjs";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import path from "node:path";
@@ -17,7 +18,10 @@ function runCargoTest() {
       {
         cwd: guiRoot,
         env: {
-          ...process.env,
+          ...buildTempEnvironment(process.env),
+          TAURI_CONFIG: JSON.stringify({ bundle: { externalBin: ["k-brain", "k-brain-computer"].map(
+            (name) => path.join(ensureBuildDir("kbrain", "binaries"), name),
+          ) } }),
           CARGO_TERM_COLOR: "never",
         },
         stdio: ["ignore", "pipe", "pipe"],
@@ -34,6 +38,7 @@ function runCargoTest() {
     child.stderr.on("data", (chunk) => {
       stderr += chunk;
     });
+    child.on("error", (error) => resolve({ code: -1, stdout, stderr: String(error) }));
     child.on("close", (code) => {
       resolve({ code, stdout, stderr });
     });

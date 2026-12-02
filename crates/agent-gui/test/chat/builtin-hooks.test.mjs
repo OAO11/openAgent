@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, readdirSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, mkdirSync, writeFileSync, readdirSync, rmSync } from "node:fs";
+import { newBuildTemp } from "../../../../scripts/build-temp.mjs";
 import { join } from "node:path";
 import { spawnSync, execFileSync } from "node:child_process";
 import test from "node:test";
@@ -23,7 +23,7 @@ test("presets are opt-in, have stable identity, preserve full scripts and distin
 });
 const windows = process.platform === "win32";
 function fixture(t) {
-  const root = mkdtempSync(join(tmpdir(), "openagent-hook-test-"));
+  const root = newBuildTemp("openagent-hook-test-");
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const workdir = join(root, "project's space 中文");
   mkdirSync(workdir);

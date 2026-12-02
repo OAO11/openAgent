@@ -2,8 +2,8 @@
 // design token baseline, knip baseline and loader compiler, micro-benchmark gate). The checks themselves run in CI; these
 // cover the comparison logic with fixtures so it can change safely.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { newBuildTemp } from "./build-temp.mjs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -31,9 +31,7 @@ import { aggregate, change, renderReport } from "./report-perf-scenarios.mjs";
 const scriptsDir = path.dirname(fileURLToPath(import.meta.url));
 
 function tempDir(t) {
-  // Keep fixtures next to the scripts' own temp space when TMPDIR is set
-  // (CI and agent sandboxes point it at a scratch directory).
-  const dir = mkdtempSync(path.join(process.env.TMPDIR || tmpdir(), "code-rules-"));
+  const dir = newBuildTemp("code-rules-");
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }

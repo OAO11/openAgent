@@ -3,8 +3,11 @@ import react from "@vitejs/plugin-react";
 import Icons from "unplugin-icons/vite";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { ensureBuildDir } from "../../scripts/build-temp.mjs";
 import { lazyDiffHighlightGrammars } from "../agent-ui/build/lazyDiffGrammars";
 
+const guiDir = fileURLToPath(new URL(".", import.meta.url));
 const packageJson = JSON.parse(
   readFileSync(new URL("./package.json", import.meta.url), "utf8"),
 ) as { version?: string };
@@ -19,14 +22,15 @@ if (!Number.isInteger(desktopDevPort) || desktopDevPort < 1 || desktopDevPort > 
 
 // https://vite.dev/config/
 export default defineConfig(async () => ({
+  cacheDir: ensureBuildDir("vite", "gui"),
   plugins: [react(), Icons({ compiler: "jsx", jsx: "react" }), lazyDiffHighlightGrammars()],
   resolve: {
     dedupe: ["react", "react-dom"],
     alias: {
-      "@liveagent/app": path.resolve(__dirname, "./src"),
-      "@liveagent/adapters": path.resolve(__dirname, "./src/agent-ui-adapters"),
-      "@liveagent/ui": path.resolve(__dirname, "../agent-ui/src"),
-      "node:fs": path.resolve(__dirname, "../agent-ui/src/shims/nodeFs.ts"),
+      "@liveagent/app": path.resolve(guiDir, "./src"),
+      "@liveagent/adapters": path.resolve(guiDir, "./src/agent-ui-adapters"),
+      "@liveagent/ui": path.resolve(guiDir, "../agent-ui/src"),
+      "node:fs": path.resolve(guiDir, "../agent-ui/src/shims/nodeFs.ts"),
     },
   },
   define: {
@@ -42,6 +46,9 @@ export default defineConfig(async () => ({
     exclude: ["@tanstack/react-virtual"],
   },
   build: {
+    // The default output is a dedicated generated directory outside Vite's root.
+    outDir: ensureBuildDir("result", "gui"),
+    emptyOutDir: true,
     // Monaco language workers are emitted as indivisible lazy assets (largest
     // is the TypeScript worker at ~6.6 MB). Bump the warning limit so those
     // known-large chunks don't drown out real regressions in the console.

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
-import { tmpdir } from "node:os";
+import { newBuildTemp } from "../../../../scripts/build-temp.mjs";
 import path from "node:path";
 import { getKBrainBinary } from "./kbrain-binary.mjs";
 
@@ -25,7 +25,7 @@ function toolCall(response, name, args, id) {
 // deliberately covers foreground child runs only; background scheduling and non-trajectory
 // backend capabilities remain outside this focused test.
 export async function startTrajectoryFixture(t, { includeChild = false } = {}) {
-  const directory = await mkdtemp(path.join(tmpdir(), "trajectory-backend-"));
+  const directory = newBuildTemp("trajectory-backend-");
   let stopBackend;
   let upstream;
   const failures = [];

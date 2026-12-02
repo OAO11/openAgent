@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import react from "@vitejs/plugin-react";
 import Icons from "unplugin-icons/vite";
+import { ensureBuildDir } from "../../../scripts/build-temp.mjs";
 import { defineConfig } from "vite";
 
 const appRoot = path.resolve(__dirname, "..");
@@ -34,7 +35,7 @@ export default defineConfig({
     __LIVEAGENT_APP_VERSION__: JSON.stringify(packageJson.version ?? "0.0.0"),
   },
   build: {
-    outDir: path.join(__dirname, plain ? "dist-plain" : "dist"),
+    outDir: ensureBuildDir("perf", plain ? "dist-plain" : "dist"),
     emptyOutDir: true,
     chunkSizeWarningLimit: 20_000,
     // PERF_NO_MINIFY=1 keeps function names readable in CPU profiles.

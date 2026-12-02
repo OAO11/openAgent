@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { buildTempEnvironment, ensureBuildTemp } from "./build-temp.mjs";
 import { spawn } from "node:child_process";
 import { readdir } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
@@ -113,6 +114,7 @@ export function splitTestFilesIntoBatches(
 async function runTestBatch(files) {
   return await new Promise((resolveExitCode) => {
     const child = spawn(process.execPath, ["--test", ...files], {
+      env: buildTempEnvironment(process.env, ensureBuildTemp()),
       shell: false,
       stdio: "inherit",
     });

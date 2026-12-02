@@ -14,7 +14,7 @@ async function readJson(path) {
 export async function verifyTauriConfiguration(configDir = defaultConfigDir) {
   const base = await readJson(join(configDir, "tauri.conf.json"));
   const externalBin = base.bundle?.externalBin ?? [];
-  if (!externalBin.includes("binaries/k-brain") || !externalBin.includes("binaries/k-brain-computer")) {
+  if (!externalBin.includes("../../../tmp/kbrain/binaries/k-brain") || !externalBin.includes("../../../tmp/kbrain/binaries/k-brain-computer")) {
     throw new Error("Tauri externalBin must include both k-brain and k-brain-computer");
   }
   if (!base.build?.beforeDevCommand?.includes("prepare:kbrain") || !base.build?.beforeBuildCommand?.includes("prepare:kbrain")) {

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { writeFile } from "node:fs/promises";
+import { newBuildTemp } from "../../../../scripts/build-temp.mjs";
 import path from "node:path";
 import test from "node:test";
 import { getKBrainBinary } from "../helpers/kbrain-binary.mjs";
@@ -73,7 +73,7 @@ const records = () => failures.readHistoryMigrationFailures(mapping.kBrainStorag
 
 test("a grown conversation is updated in place, or stays a plain conflict on an older backend", { timeout: 60_000 }, async (t) => {
   memoryStorage(t);
-  const root = await mkdtemp(path.join(tmpdir(), "la-prefix-e2e-"));
+  const root = newBuildTemp("la-prefix-e2e-");
   const backend = await startBackend(t, await getKBrainBinary(), root);
   const first = await outcomes(conversation("pi-e2e-grow", ["hello", "hi there"]), conversation("pi-e2e-fork", ["start", "ok"]));
   assert.deepEqual(first.outcomes, ["imported", "imported"]);
@@ -108,7 +108,7 @@ test("a grown conversation is updated in place, or stays a plain conflict on an 
 
 test("a conflict recorded on an older backend is retried once after the upgrade", { timeout: 60_000, skip: !process.env.LIVEAGENT_KBRAIN_PREVIOUS_BINARY && "set LIVEAGENT_KBRAIN_PREVIOUS_BINARY to an older build" }, async (t) => {
   memoryStorage(t);
-  const root = await mkdtemp(path.join(tmpdir(), "la-prefix-upgrade-e2e-"));
+  const root = newBuildTemp("la-prefix-upgrade-e2e-");
   const previous = await startBackend(t, process.env.LIVEAGENT_KBRAIN_PREVIOUS_BINARY, root);
   assert.equal(previous.prefixUpdate, false, "the previous build must predate prefix updates");
   await outcomes(conversation("pi-e2e-upgrade", ["hello", "hi there"]));

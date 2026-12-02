@@ -34,9 +34,7 @@ fn main() {
         });
     println!("cargo:rustc-env=LIVEAGENT_APP_VERSION={app_version}");
 
-    let is_windows_msvc = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
-        && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
-    if is_windows_msvc {
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         let manifest_path = std::path::Path::new(
             &std::env::var("OUT_DIR").expect("OUT_DIR for Windows app manifest"),
         )

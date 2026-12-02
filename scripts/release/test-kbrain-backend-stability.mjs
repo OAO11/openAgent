@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Run against a local checkout with the locked patch stack already applied.
 // No clone, network fetch, installation, deletion, or user profile is performed.
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { buildTempEnvironment, newBuildTemp } from "../build-temp.mjs";
@@ -23,11 +23,11 @@ export function backendStabilityCommands({ full = false, build = false, artifact
   return commands;
 }
 
-export function backendStabilityEnvironment(parent, caches, state, home) {
+export function backendStabilityEnvironment(parent, state, home) {
   const clean = Object.fromEntries(Object.entries(parent).filter(([key]) =>
     !/^(LIVEAGENT_|OPENAGENT_|K_BRAIN_)/i.test(key)));
   return {
-    ...buildTempEnvironment(clean, state), ...caches, GOMAXPROCS: "2", HOME: home, USERPROFILE: home,
+    ...buildTempEnvironment(clean, state), GOMAXPROCS: "2", HOME: home, USERPROFILE: home,
     APPDATA: path.join(home, "AppData", "Roaming"),
     LOCALAPPDATA: path.join(home, "AppData", "Local"),
     XDG_CONFIG_HOME: path.join(home, ".config"), XDG_DATA_HOME: path.join(home, ".local", "share"),
@@ -53,12 +53,7 @@ export function runBackendStability(args = process.argv.slice(2)) {
   const artifact = path.join(state, "artifact");
   mkdirSync(home, { recursive: true });
   mkdirSync(artifact, { recursive: true });
-  // Preserve compiler/module caches before moving the test process's home away
-  // from the real desktop profile. Application state goes to the private temp root.
-  const caches = JSON.parse(execFileSync("go", ["env", "-json", "GOPATH", "GOCACHE", "GOMODCACHE"], {
-    cwd: source, env: buildTempEnvironment(process.env, state), encoding: "utf8",
-  }));
-  const env = backendStabilityEnvironment(process.env, caches, state, home);
+  const env = backendStabilityEnvironment(process.env, state, home);
   for (const command of backendStabilityCommands({ full: args.includes("--full"), build: args.includes("--build"), artifact })) {
     console.log(`GOMAXPROCS=2 go ${command.join(" ")}`);
     const result = spawnSync("go", command, { cwd: source, env, stdio: "inherit" });

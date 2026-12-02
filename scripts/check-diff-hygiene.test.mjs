@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync, writeFileSync } from "node:fs";
+import { newBuildTemp } from "./build-temp.mjs";
 import { join, resolve } from "node:path";
 import test from "node:test";
 
@@ -14,7 +14,7 @@ function run(args, cwd) {
 }
 
 function initRepository() {
-  const root = mkdtempSync(join(tmpdir(), "diff-hygiene-"));
+  const root = newBuildTemp("diff-hygiene-");
   run(["init", "-q", "-b", "main"], root);
   run(["config", "user.email", "check@example.com"], root);
   run(["config", "user.name", "Check"], root);

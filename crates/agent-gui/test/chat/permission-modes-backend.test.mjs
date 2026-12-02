@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
+import { newBuildTemp } from "../../../../scripts/build-temp.mjs";
 import path from "node:path";
 import test from "node:test";
 import { getKBrainBinary } from "../helpers/kbrain-binary.mjs";
@@ -12,7 +12,7 @@ import { createTsModuleLoader } from "../helpers/load-ts-module.mjs";
 const low = { risk: "low", sandbox: "low", sensitive_data: "low", model_behavior: "low", injection: "low", reason: "Fixture workspace operation" };
 
 test("LiveAgent modes authorize actual K-brain tools and return approval events", { timeout: 120_000 }, async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), "permission-modes-"));
+  const root = newBuildTemp("permission-modes-");
   const profile = path.join(root, "profile");
   const home = path.join(profile, ".openagent");
   const workdir = path.join(root, "workspace");

@@ -1,13 +1,13 @@
 import { createHash } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { ensureBuildDir } from "./build-temp.mjs";
 import { join } from "node:path";
 
 export function defaultDevStateDir(repoRoot, userKey) {
   // Resolve junctions so aliases of one checkout share a state directory.
   const checkout = realpathSync(repoRoot);
   const key = createHash("sha256").update(checkout).digest("hex").slice(0, 12);
-  return join(tmpdir(), `liveagent-dev-stack-${userKey}-${key}`);
+  return ensureBuildDir(`liveagent-dev-stack-${userKey}-${key}`);
 }
 
 export function missingDevDependency(repoRoot, service) {

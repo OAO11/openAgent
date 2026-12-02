@@ -4,10 +4,12 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
+import { buildTempRoot, ensureBuildDir } from "../build-temp.mjs";
+
 export const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 export const defaultLock = join(root, "scripts/release/kbrain.lock.json");
-export const defaultOutput = join(root, "crates/agent-gui/src-tauri/binaries");
-export const defaultArtifact = join(root, ".liveagent/kbrain-artifact");
+export const defaultOutput = join(buildTempRoot, "kbrain", "binaries");
+export const defaultArtifact = join(buildTempRoot, "kbrain", "artifact");
 const digest = (data) => createHash("sha256").update(data).digest("hex");
 
 export async function readLock(path = defaultLock) {

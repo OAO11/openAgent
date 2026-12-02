@@ -1,6 +1,6 @@
 import { prepare } from "../../../../scripts/release/prepare-kbrain.mjs";
-import { access, mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { access, rm } from "node:fs/promises";
+import { newBuildTemp } from "../../../../scripts/build-temp.mjs";
 import { isAbsolute, join } from "node:path";
 import { after } from "node:test";
 
@@ -12,7 +12,7 @@ after(async () => {
 });
 
 async function prepareBinary() {
-  directory = await mkdtemp(join(tmpdir(), "kbrain-release-test-"));
+  directory = newBuildTemp("kbrain-release-test-");
   return prepare({ release: true, output: directory });
 }
 

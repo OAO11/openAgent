@@ -1,3 +1,4 @@
+import "@liveagent/ui/i18n/namespaces/turnErrors";
 import { ChatEmptyState } from "@liveagent/ui/components/chat/ChatEmptyState";
 import { ChatFileLinkContextMenuHost } from "@liveagent/ui/components/chat/ChatFileLinkContextMenu";
 import { TranscriptCommentProvider } from "@liveagent/ui/components/chat/TranscriptCommentContext";

@@ -21,7 +21,7 @@ async function executable(path, data) {
 
 test("Tauri base and release configs retain both external binaries and preparation hooks", async () => {
   const result = await verifyTauriConfiguration();
-  assert.deepEqual(result.externalBin, ["binaries/k-brain", "binaries/k-brain-computer"]);
+  assert.deepEqual(result.externalBin, ["../../../tmp/kbrain/binaries/k-brain", "../../../tmp/kbrain/binaries/k-brain-computer"]);
   assert.match(result.beforeDevCommand, /prepare:kbrain/);
   assert.match(result.beforeBuildCommand, /prepare:kbrain/);
 });
