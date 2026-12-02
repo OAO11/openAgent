@@ -289,17 +289,15 @@ test("both hosts gate apps by the cua-driver identity ruling via the shared hook
 });
 
 
-test("the Rust command excludes the host on every platform and is registered", () => {
+test("the Windows installed-app command excludes shortcuts targeting the host", () => {
   const service = source(tauriRoot, "services/cua_driver/installed_apps.rs");
-  // macOS 按宿主 bundle id 剔除；Windows 没有 bundle id，按当前进程的
-  // exe 路径剔除——两条路都必须在，缺一条宿主就会出现在自己的候选里。
-  assert.match(service, /eq_ignore_ascii_case\(exclude_bundle_id\)/);
+  assert.match(service, /if host_exe\.as_deref\(\) == Some\(identity\.as_str\(\)\) \{\s*continue;/);
   assert.match(service, /std::env::current_exe\(\)/);
   assert.match(service, /list_windows_apps/);
   // Windows 身份由 path 承担：bundle_id 留空，经前端映射为 undefined。
   assert.match(service, /bundle_id: String::new\(\)/);
   const command = source(tauriRoot, "commands/integration/cua_driver.rs");
-  assert.match(command, /app\.config\(\)\.identifier\.clone\(\)/);
+  assert.match(command, /spawn_blocking\(cua_driver::installed_apps::list_installed_apps\)/);
   const lib = source(tauriRoot, "lib.rs");
   assert.match(lib, /commands::cua_driver::cua_driver_list_installed_apps,/);
 });

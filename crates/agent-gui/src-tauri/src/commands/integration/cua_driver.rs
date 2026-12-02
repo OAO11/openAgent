@@ -71,7 +71,7 @@ pub fn cua_driver_frontmost_pid() -> Result<u32, String> {
 ///
 /// 宿主自己（按 tauri identifier）恒被剔除——`cuaSelfGuard` 会拒绝一切
 /// 以宿主为目标的操作，把它留在候选里只会让用户选中一个必然失败的项。
-/// 只读；扫目录 + 逐个读 plist 有 IO 量，走 spawn_blocking。
+/// 在阻塞线程中枚举 Windows 开始菜单快捷方式。
 #[tauri::command(rename_all = "camelCase")]
 pub async fn cua_driver_list_installed_apps() -> Result<Vec<InstalledApp>, String> {
     tauri::async_runtime::spawn_blocking(cua_driver::installed_apps::list_installed_apps)

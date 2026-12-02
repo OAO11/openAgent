@@ -58,10 +58,11 @@ test("several waiting approvals still show the count without a countdown", async
   }
 });
 
-test("an approval with a deadline still counts down", async () => {
+test("an approval with a deadline still counts down", async (t) => {
+  t.mock.method(Date, "now", () => 1_800_000_000_000);
   const { host, cleanup } = await renderBar([{ toolCallId: "c1", toolName: "Bash", summary: "ls", deadlineAt: Date.now() + 90_000 }]);
   try {
-    assert.match(host.querySelector('[role="timer"]').textContent, /^1:(29|30)$/);
+    assert.equal(host.querySelector('[role="timer"]').textContent, "1:30");
   } finally {
     await cleanup();
   }
