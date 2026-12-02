@@ -30,7 +30,7 @@ function render(element) {
   act(() => root.render(element));
   const read = () => host.textContent ?? "";
   const attr = (selector, name) => host.querySelector(selector)?.getAttribute(name) ?? null;
-  return { read, attr, unmount: () => act(() => root.unmount()) };
+  return { host, read, attr, unmount: () => act(() => root.unmount()) };
 }
 
 const KINDS = [
@@ -82,4 +82,27 @@ test("a turn cut off by a backend restart says so instead of Stopped", () => {
     assert.equal(view.attr("[data-generation-stopped]", "data-generation-stopped"), "shutdown");
     view.unmount();
   }
+});
+
+
+test("failed-turn actions keep continuation and regeneration separate, including while busy", () => {
+  for (const busy of [false, true]) {
+    const calls = [];
+    const view = render(React.createElement(TurnErrorNotice, {
+      error: "upstream_error", retryDisabled: busy,
+      onContinue: () => calls.push("continue"), onRetry: () => calls.push("regenerate"),
+    }));
+    for (const action of ["continue", "retry"]) {
+      const button = view.host.querySelector(`[data-turn-error-${action}]`);
+      assert.ok(button);
+      assert.equal(button.disabled, busy);
+      act(() => button.click());
+    }
+    assert.deepEqual(calls, busy ? [] : ["continue", "regenerate"]);
+    view.unmount();
+  }
+  const history = render(React.createElement(TurnErrorNotice, { error: "unexpected EOF", onRetry() {} }));
+  assert.equal(history.host.querySelector("[data-turn-error-continue]"), null);
+  assert.ok(history.host.querySelector("[data-turn-error-retry]"));
+  history.unmount();
 });

@@ -94,6 +94,10 @@
     {
       "file": "openagent-session-lifetime.patch",
       "sha256": "4182f92de3d4ee8c887395d9e62213c137ee89e99426917f730ec694298384e2"
+    },
+    {
+      "file": "openagent-responses-stream-recovery.patch",
+      "sha256": "9a328d2bb05d142074238ac47fb166fb08b8c51fddfd0c2a5a62e7fd0c43623a"
     }
   ]
 }

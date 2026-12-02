@@ -2450,6 +2450,10 @@ function ChatPageContent(props: ChatPageProps) {
   // conversation; it is the only pane wired to page-level composer bridging,
   // uploads, native drop and usage telemetry.
   const currentPaneRunning = isConversationRunning(currentConversationId);
+  const continueFailedTurn = useCallback((id: string, prompt: string) => {
+    if (!id || id !== currentConversationIdRef.current || isConversationRunning(id) || sidebarStore.peek(id)?.externalRun) return;
+    void sendActionRef.current({ conversationIdOverride: id, textOverride: prompt, uploadedFilesOverride: [], preserveComposerOnStart: true });
+  }, [isConversationRunning, sidebarStore]);
   const primaryPaneBinding = useMemo<ConversationPaneBinding>(
     () => ({
       controller: conversationSurfaceController,
@@ -2504,6 +2508,7 @@ function ChatPageContent(props: ChatPageProps) {
         contentWidth: settings.customSettings.chatTranscript.width,
         onContentWidthChange: handleChatTranscriptWidthChange,
         onOpenFileLink: handleOpenChatFileLink,
+        onContinueFailedTurn: isComposerInputDisabled ? undefined : continueFailedTurn,
         onResendFromEdit: handleResendFromEdit,
         onBranchConversation:
           isConversationHydrating || isConversationHydrationFailed
@@ -2583,6 +2588,7 @@ function ChatPageContent(props: ChatPageProps) {
       currentModelContextWindow,
       currentModelLabel,
       currentPaneRunning,
+      continueFailedTurn,
       displayedConversationWorkdir,
       editQueuedTurn,
       enabledComposerSkills,

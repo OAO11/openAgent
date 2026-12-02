@@ -37,6 +37,7 @@ export type ChatTranscriptProps = {
   contentWidth: number;
   onContentWidthChange: (width: number) => void;
   onOpenFileLink?: (link: ChatFileLink) => void;
+  onContinueFailedTurn?: (conversationId: string, prompt: string) => void;
   onResendFromEdit: (
     messageRef: HistoryMessageRef,
     text: string,

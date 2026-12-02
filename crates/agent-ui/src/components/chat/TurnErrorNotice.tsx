@@ -37,6 +37,7 @@ export const TurnErrorSettingsProvider = TurnErrorSettingsContext.Provider;
 export const TurnErrorNotice = memo(function TurnErrorNotice({
   error,
   errorDetail,
+  onContinue,
   onRetry,
   retryDisabled = false,
   className,
@@ -45,6 +46,7 @@ export const TurnErrorNotice = memo(function TurnErrorNotice({
   error: string;
   /** The backend's structured classification; preferred over reading the text. */
   errorDetail?: TurnErrorDetail | null;
+  onContinue?: () => void;
   /** Resend the failed turn's prompt; the Retry button is hidden without it. */
   onRetry?: () => void;
   retryDisabled?: boolean;
@@ -82,8 +84,13 @@ export const TurnErrorNotice = memo(function TurnErrorNotice({
           {showDetail ? <p className="break-words text-foreground/80">{info.detail}</p> : null}
         </div>
       </div>
-      {onRetry || (info.kind === "auth" && openProviderSettings) ? (
+      {onContinue || onRetry || (info.kind === "auth" && openProviderSettings) ? (
         <div className="flex flex-wrap items-center gap-2 pl-6">
+          {onContinue ? (
+            <Button size="sm" disabled={retryDisabled} onClick={onContinue} data-turn-error-continue="">
+              {t("chat.turnError.continue")}
+            </Button>
+          ) : null}
           {onRetry ? (
             <Button
               size="sm"

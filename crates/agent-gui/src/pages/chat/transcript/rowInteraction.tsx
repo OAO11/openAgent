@@ -6,6 +6,11 @@ import { createReplyHoverStore } from "./replyHoverStore";
 // rows keep referentially stable props across run start/settle and their memo
 // never breaks — only the mounted action bars re-render on a flip.
 
+export const FailedTurnContinuation = createContext<{
+  userKey: string;
+  send: () => void;
+} | null>(null);
+
 export type RowInteractionState = {
   isSending: boolean;
   branchPendingMessageId: string | null;

@@ -34,7 +34,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { isTauriHost } from "../../../lib/host";
-import { RowInteractionProvider, useRowInteractionStore } from "./rowInteraction";
+import { FailedTurnContinuation, RowInteractionProvider, useRowInteractionStore } from "./rowInteraction";
 import { TranscriptList, type TranscriptNavHandle } from "./TranscriptList";
 import { HistorySwitchLoadingOverlay } from "./TranscriptLoadingStates";
 import type { ChatTranscriptProps } from "./transcriptTypes";
@@ -72,6 +72,7 @@ export const ChatTranscript = memo(function ChatTranscript(props: ChatTranscript
     contentWidth,
     onContentWidthChange,
     onOpenFileLink,
+    onContinueFailedTurn,
     onResendFromEdit,
     onBranchConversation,
     branchPendingMessageId,
@@ -217,6 +218,18 @@ export const ChatTranscript = memo(function ChatTranscript(props: ChatTranscript
 
   // Run-scoped state reaches row action bars through this store instead of
   // row props, so settled rows stay memo-stable across run start/settle.
+  const continuation = useMemo(() => {
+    if (!onContinueFailedTurn || isSending || isCompactionRunning || isHistorySwitching) return null;
+    for (let i = historyItems.length - 1; i >= 0; i--) {
+      const item = historyItems[i];
+      if (item.kind === "summary" || item.isFromCompactedSegment) return null;
+      if (item.kind === "user") {
+        if (item.backgroundNotice) return null;
+        return { userKey: item.key, send: () => onContinueFailedTurn(conversationId, t("chat.turnError.continuePrompt")) };
+      }
+    }
+    return null;
+  }, [onContinueFailedTurn, isSending, isCompactionRunning, isHistorySwitching, historyItems, conversationId, t]);
   const rowInteractionStore = useRowInteractionStore({
     isSending,
     branchPendingMessageId: branchPendingMessageId ?? null,
@@ -325,42 +338,44 @@ export const ChatTranscript = memo(function ChatTranscript(props: ChatTranscript
 
           <div className={cn("select-text", isTranscriptSettling && "invisible")}>
             <TurnErrorSettingsProvider value={openProviderSettings}>
-              <RowInteractionProvider value={rowInteractionStore}>
-                {/* Keyed remount per conversation: per-conversation state
-                  (row model, entrance registry, virtualizer measurements)
-                  initializes fresh, and row keys can never collide across
-                  conversations in the virtualizer's itemSizeCache. */}
-                <TranscriptList
-                  key={conversationId}
-                  conversationId={conversationId}
-                  historyItems={historyItems}
-                  hasMoreHistory={hasMoreHistory}
-                  onLoadEarlierHistory={onLoadEarlierHistory}
-                  isHistorySwitching={isHistorySwitching}
-                  liveTranscriptStore={liveTranscriptStore}
-                  scrollViewport={scrollViewport}
-                  layoutWidth={contentWidth}
-                  isViewportFollowing={scrollFollowHandle.isFollowing}
-                  viewportFollowing={following}
-                  onRestoreFollowing={scrollFollowHandle.restoreFollowing}
-                  isSending={isSending}
-                  isCompactionRunning={isCompactionRunning}
-                  showUsage={showUsage}
-                  usageContextWindow={usageContextWindow}
-                  workspaceRoot={workspaceRoot}
-                  onOpenFileLink={onOpenFileLink}
-                  gitClient={gitClient}
-                  navRef={transcriptNavRef}
-                  saveReadingPositionRef={saveReadingPositionRef}
-                  onAnchorUserRowChange={activeFloorStore.set}
-                  onResendFromEdit={onResendFromEdit}
-                  onBranchConversation={onBranchConversation}
-                  onFirstLayoutSettled={
-                    shouldDeferTranscriptReveal ? handleFirstLayoutSettled : undefined
-                  }
-                  findSource={findSource}
-                />
-              </RowInteractionProvider>
+              <FailedTurnContinuation.Provider value={continuation}>
+                <RowInteractionProvider value={rowInteractionStore}>
+                  {/* Keyed remount per conversation: per-conversation state
+                    (row model, entrance registry, virtualizer measurements)
+                    initializes fresh, and row keys can never collide across
+                    conversations in the virtualizer's itemSizeCache. */}
+                  <TranscriptList
+                    key={conversationId}
+                    conversationId={conversationId}
+                    historyItems={historyItems}
+                    hasMoreHistory={hasMoreHistory}
+                    onLoadEarlierHistory={onLoadEarlierHistory}
+                    isHistorySwitching={isHistorySwitching}
+                    liveTranscriptStore={liveTranscriptStore}
+                    scrollViewport={scrollViewport}
+                    layoutWidth={contentWidth}
+                    isViewportFollowing={scrollFollowHandle.isFollowing}
+                    viewportFollowing={following}
+                    onRestoreFollowing={scrollFollowHandle.restoreFollowing}
+                    isSending={isSending}
+                    isCompactionRunning={isCompactionRunning}
+                    showUsage={showUsage}
+                    usageContextWindow={usageContextWindow}
+                    workspaceRoot={workspaceRoot}
+                    onOpenFileLink={onOpenFileLink}
+                    gitClient={gitClient}
+                    navRef={transcriptNavRef}
+                    saveReadingPositionRef={saveReadingPositionRef}
+                    onAnchorUserRowChange={activeFloorStore.set}
+                    onResendFromEdit={onResendFromEdit}
+                    onBranchConversation={onBranchConversation}
+                    onFirstLayoutSettled={
+                      shouldDeferTranscriptReveal ? handleFirstLayoutSettled : undefined
+                    }
+                    findSource={findSource}
+                  />
+                </RowInteractionProvider>
+              </FailedTurnContinuation.Provider>
             </TurnErrorSettingsProvider>
           </div>
 

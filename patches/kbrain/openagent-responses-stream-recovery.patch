@@ -1,0 +1,324 @@
+diff --git a/internal/agent/openagent_responses_recovery_test.go b/internal/agent/openagent_responses_recovery_test.go
+new file mode 100644
+index 0000000..e6c8a1e
+--- /dev/null
++++ b/internal/agent/openagent_responses_recovery_test.go
+@@ -0,0 +1,62 @@
++package agent
++
++import (
++	"bytes"
++	"context"
++	"encoding/json"
++	"fmt"
++	"io"
++	"net/http"
++	"net/http/httptest"
++	"sync/atomic"
++	"testing"
++
++	"github.com/Stack-Cairn/K-brain/internal/ai"
++	"github.com/Stack-Cairn/K-brain/internal/tools"
++)
++
++func TestOpenAgentResponsesRecoveryKeepsToolResult(t *testing.T) {
++	var requests, executions atomic.Int32
++	var afterTool []byte
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		body, err := io.ReadAll(r.Body)
++		if err != nil {
++			t.Error(err)
++			return
++		}
++		w.Header().Set("Content-Type", "text/event-stream")
++		var event string
++		switch requests.Add(1) {
++		case 1:
++			event = `{"type":"response.completed","response":{"status":"completed","output":[{"type":"function_call","id":"i","call_id":"c1","name":"echo","arguments":"{}"}]}}`
++		case 2:
++			if !bytes.Contains(body, []byte("saved tool result")) {
++				t.Error("missing tool output")
++			}
++			afterTool = body
++			event = `{"type":"error","code":"upstream_error","message":"Upstream service temporarily unavailable"}`
++		case 3:
++			if !bytes.Equal(body, afterTool) {
++				t.Error("recovery changed request history")
++			}
++			event = `{"type":"response.completed","response":{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"finished"}]}]}}`
++		default:
++			t.Error("unexpected extra request")
++			w.WriteHeader(400)
++			return
++		}
++		fmt.Fprintf(w, "data: %s\n\n", event)
++	}))
++	defer server.Close()
++	client := ai.NewResponses(server.URL, "fixture")
++	client.MaxRetries = 2
++	a := New(client, "test-model", 1024, "test")
++	a.Tools = []tools.Tool{{Def: ai.NewTool("echo", "test", `{"type":"object"}`), Run: func(context.Context, json.RawMessage) (string, error) {
++		executions.Add(1)
++		return "saved tool result", nil
++	}}}
++	reply, err := a.Turn(t.Context(), "start", Events{})
++	if err != nil || reply != "finished" || requests.Load() != 3 || executions.Load() != 1 {
++		t.Fatalf("reply=%q err=%v requests=%d executions=%d", reply, err, requests.Load(), executions.Load())
++	}
++}
+diff --git a/internal/ai/failure.go b/internal/ai/failure.go
+index 9d11bf6..453ff45 100644
+--- a/internal/ai/failure.go
++++ b/internal/ai/failure.go
+@@ -137,7 +137,7 @@ func streamFailureKind(code, message string) string {
+ 		return FailureInvalidAPIKey
+ 	case strings.Contains(code, "not_found"):
+ 		return FailureNotFound
+-	case strings.Contains(code, "overloaded") || strings.Contains(code, "server") || strings.Contains(code, "busy") || strings.Contains(code, "internal") || strings.Contains(code, "unavailable"):
++	case transientResponsesCode(code) || strings.Contains(code, "overloaded") || strings.Contains(code, "server") || strings.Contains(code, "busy") || strings.Contains(code, "internal") || strings.Contains(code, "unavailable"):
+ 		return FailureServerError
+ 	case strings.Contains(code, "invalid_request"):
+ 		return FailureBadRequest
+diff --git a/internal/ai/openagent_responses_recovery_test.go b/internal/ai/openagent_responses_recovery_test.go
+new file mode 100644
+index 0000000..741899a
+--- /dev/null
++++ b/internal/ai/openagent_responses_recovery_test.go
+@@ -0,0 +1,88 @@
++package ai
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"io"
++	"net/http"
++	"net/http/httptest"
++	"sync/atomic"
++	"testing"
++)
++
++func TestOpenAgentResponsesStreamRecovery(t *testing.T) {
++	noSleep(t)
++	const created = `{"type":"response.created"}`
++	const busy = `{"type":"error","code":"upstream_error","message":"Upstream service temporarily unavailable"}`
++	const failed = `{"type":"response.failed","response":{"error":{"code":"server_error","message":"server failure"}}}`
++	for _, tc := range []struct {
++		name           string
++		events         []string
++		attempts, want int
++	}{
++		{"upstream", []string{busy}, 2, 2}, {"failed event", []string{failed}, 2, 2},
++		{"EOF", []string{created}, 2, 2}, {"retry off", []string{busy}, 1, 1},
++		{"authentication", []string{`{"type":"error","code":"invalid_api_key"}`}, 2, 1},
++		{"cancelled", []string{`{"type":"response.cancelled","response":{"error":{"code":"upstream_error"}}}`}, 2, 1},
++		{"partial reply", []string{`{"type":"response.output_text.delta","delta":"hello"}`, busy}, 2, 1},
++		{"partial reasoning", []string{`{"type":"response.reasoning_text.delta","delta":"thinking"}`}, 2, 1},
++		{"partial tool", []string{`{"type":"response.output_item.added","item":{"type":"function_call","id":"x","call_id":"c","name":"write"}}`}, 2, 1},
++		{"hosted search", []string{`{"type":"response.web_search_call.in_progress","item_id":"s"}`, busy}, 2, 1},
++		{"usage observed", []string{`{"type":"response.in_progress","usage":{"input_tokens":10}}`, busy}, 2, 1},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			var calls atomic.Int32
++			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++				if calls.Add(1) > 1 {
++					contentResponse(w, "responses", true)
++					return
++				}
++				w.Header().Set("Content-Type", "text/event-stream")
++				for _, e := range tc.events {
++					fmt.Fprintf(w, "data: %s\n\n", e)
++				}
++			}))
++			defer srv.Close()
++			text, _, err := retryRequest(t.Context(), retryClient(t, "responses", srv.URL, tc.attempts), true)
++			if calls.Load() != int32(tc.want) || (tc.want == 2 && (err != nil || text != "ok")) || (tc.want == 1 && err == nil) {
++				t.Fatalf("requests=%d text=%q err=%v", calls.Load(), text, err)
++			}
++		})
++	}
++}
++
++func TestOpenAgentResponsesStreamAttemptBudget(t *testing.T) {
++	noSleep(t)
++	var calls atomic.Int32
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if calls.Add(1)%2 == 1 {
++			w.WriteHeader(503)
++			return
++		}
++		fmt.Fprint(w, "data: {\"type\":\"response.created\"}\n\n")
++	}))
++	defer srv.Close()
++	_, _, err := retryRequest(t.Context(), retryClient(t, "responses", srv.URL, 3), true)
++	if err == nil || calls.Load() != 3 {
++		t.Fatalf("requests=%d err=%v", calls.Load(), err)
++	}
++}
++
++func TestOpenAgentResponsesCancelBackoff(t *testing.T) {
++	var calls atomic.Int32
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		calls.Add(1)
++		io.WriteString(w, "data: {\"type\":\"response.created\"}\n\n")
++	}))
++	defer srv.Close()
++	client := NewResponses(srv.URL, "fixture")
++	client.MaxRetries = 3
++	ctx, cancel := context.WithCancel(t.Context())
++	defer cancel()
++	client.OnRetry = func(RetryEvent) { cancel() }
++	_, _, err := retryRequest(ctx, client, true)
++	if !errors.Is(err, context.Canceled) || calls.Load() != 1 {
++		t.Fatalf("requests=%d err=%v", calls.Load(), err)
++	}
++}
+diff --git a/internal/ai/responses.go b/internal/ai/responses.go
+index 67870f6..ee01f4d 100644
+--- a/internal/ai/responses.go
++++ b/internal/ai/responses.go
+@@ -81,7 +81,11 @@ func (c *Responses) request(ctx context.Context, req Request, stream bool) (*htt
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	return c.postJSON(ctx, "/responses", body, stream, headers)
++	if stream {
++		// One budget covers both opening the connection and reading its SSE body.
++		return c.postJSONOnce(ctx, "/responses", body, true, headers)
++	}
++	return c.postJSON(ctx, "/responses", body, false, headers)
+ }
+ 
+ func responsesPayload(req Request, stream bool) (map[string]any, error) {
+diff --git a/internal/ai/responses_stream.go b/internal/ai/responses_stream.go
+index d976390..2bb3761 100644
+--- a/internal/ai/responses_stream.go
++++ b/internal/ai/responses_stream.go
+@@ -3,6 +3,9 @@ package ai
+ import (
+ 	"context"
+ 	"encoding/json"
++	"errors"
++	"io"
++	"net/url"
+ 	"strconv"
+ 	"strings"
+ )
+@@ -112,21 +115,64 @@ func (c *responsesCalls) set(item responsesItem) (*ToolCall, error) {
+ }
+ 
+ func (c *Responses) Stream(ctx context.Context, req Request, onText, onThink func(string), onToolCall func(id, name, args string)) (Message, Usage, error) {
+-	return retryStalled(ctx, c.policy(), streamCallbacks{onText, onThink, onToolCall}, func(cb streamCallbacks) (Message, Usage, error) {
+-		return c.streamAttempt(ctx, req, cb.text, cb.think, cb.tool)
+-	})
++	var msg Message
++	var usage Usage
++	err := c.policy().run(ctx, func() error {
++		var err error
++		msg, usage, err = c.streamAttempt(ctx, req, onText, onThink, onToolCall)
++		return err
++	}, nil)
++	return msg, usage, err
+ }
+ 
+-// streamAttempt is one Responses streaming request; Stream retries it when it
+-// stalls before any output.
+-func (c *Responses) streamAttempt(ctx context.Context, req Request, onText, onThink func(string), onToolCall func(id, name, args string)) (Message, Usage, error) {
++// A committed stream cannot be replayed on the same provider or a fallback.
++// Keep the original error available for history, diagnostics and classification.
++type CommittedStreamError struct{ error }
++
++func (e CommittedStreamError) Unwrap() error { return e.error }
++
++func transientResponsesCode(code string) bool {
++	switch code {
++	case "upstream_error", "server_error", "service_unavailable", "overloaded_error":
++		return true
++	}
++	return false
++}
++
++func (c *Responses) streamAttempt(ctx context.Context, req Request, onText, onThink func(string), onToolCall func(id, name, args string)) (_ Message, _ Usage, resultErr error) {
+ 	sctx, idleGuard := newIdleStream(ctx, idleOr(c.StreamIdle), "Responses")
+ 	defer idleGuard.close()
+ 	resp, err := c.request(sctx, req, true)
+ 	if err != nil {
+-		return Message{}, Usage{}, idleGuard.stalled(err)
++		err = idleGuard.stalled(err)
++		_, httpFailure := errors.AsType[*HTTPError](err)
++		_, transportFailure := errors.AsType[*url.Error](err)
++		_, stall := StreamStall(err)
++		if httpFailure || transportFailure || stall {
++			return Message{}, Usage{}, err
++		}
++		return Message{}, Usage{}, nonRetryable{err}
+ 	}
+ 	defer resp.Body.Close()
++	committed := false
++	// Only an interrupted, still-empty response or an explicit transient server
++	// error can restart this request. A previous completed tool round lives in req.
++	defer func() {
++		if resultErr == nil {
++			return
++		}
++		if committed {
++			resultErr = nonRetryable{CommittedStreamError{resultErr}}
++			return
++		}
++		if se, ok := errors.AsType[*ProviderStreamError](resultErr); ok && transientResponsesCode(se.Code) {
++			resultErr = se
++			return
++		}
++		if _, stall := StreamStall(resultErr); !stall && !errors.Is(resultErr, io.ErrUnexpectedEOF) {
++			resultErr = nonRetryable{resultErr}
++		}
++	}()
+ 	msg := Message{Role: "assistant"}
+ 	var thought thoughtText
+ 	think := thought.wrap(onThink)
+@@ -175,17 +221,30 @@ func (c *Responses) streamAttempt(ctx context.Context, req Request, onText, onTh
+ 			SummaryIndex *int `json:"summary_index"`
+ 			ContentIndex *int `json:"content_index"`
+ 		}
+-		search.accept(event.Data, event.Type)
++
+ 		if err := decodeStreamEvent(event.Data, &ev); err != nil {
+ 			return Message{}, usage, err
+ 		}
+ 		if ev.Type == "" {
+ 			ev.Type = event.Type
+ 		}
++		// Only lifecycle acknowledgments may precede a safe retry. Any output,
++		// tool activity (including hosted tools), usage or cancellation closes it.
++		switch ev.Type {
++		case "response.created", "response.queued", "response.in_progress", "error", "response.failed":
++		default:
++			committed = true
++		}
++		if len(ev.Response.Output) > 0 || ev.Response.Status == "cancelled" {
++			committed = true
++		}
++		search.accept(event.Data, event.Type)
+ 		if len(ev.Response.Usage) > 0 && string(ev.Response.Usage) != "null" {
++			committed = true
+ 			usage = responsesUsage(nil, ev.Response.Usage)
+ 		}
+ 		if len(ev.Usage) > 0 && string(ev.Usage) != "null" {
++			committed = true
+ 			usage = responsesUsage(nil, ev.Usage)
+ 		}
+ 		if len(ev.Error) > 0 && string(ev.Error) != "null" {
+diff --git a/internal/routing/failover.go b/internal/routing/failover.go
+index f367750..bd71940 100644
+--- a/internal/routing/failover.go
++++ b/internal/routing/failover.go
+@@ -447,6 +447,9 @@ func failoverEligible(err error) bool {
+ 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+ 		return false
+ 	}
++	if _, committed := errors.AsType[ai.CommittedStreamError](err); committed {
++		return false
++	}
+ 	if errors.Is(err, io.ErrUnexpectedEOF) {
+ 		return true
+ 	}

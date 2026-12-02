@@ -16,12 +16,12 @@ import type { ChatFileLink } from "@liveagent/ui/lib/chat/chatFileLinks";
 import type { ConversationMentionReference } from "@liveagent/ui/lib/chat/mentionReferences";
 import type { PendingUploadedFile } from "@liveagent/ui/lib/chat/uploadedFiles";
 import { cn } from "@liveagent/ui/lib/shared/utils";
-import { memo, useMemo } from "react";
+import { memo, useContext, useMemo } from "react";
 import type { HistoryMessageRef } from "../../../lib/chat/conversation/conversationState";
 import type { RetryAttemptRecord } from "../../../lib/chat/conversation/liveTranscriptStore";
 import { AssistantBubbleUnit } from "../components/AssistantBubble";
 import { AssistantRowFooter } from "./RowActions";
-import { useReplyHovered, useRowInteraction } from "./rowInteraction";
+import { FailedTurnContinuation, useReplyHovered, useRowInteraction } from "./rowInteraction";
 import type { AssistantFooterRenderUnit, AssistantUnitRow } from "./rowModel";
 
 export type AssistantRenderUnitProps = {
@@ -56,6 +56,7 @@ const AssistantFooterUnit = memo(function AssistantFooterUnit(props: {
     props;
   const actionsVisible = useReplyHovered(props.replyKey);
   const { isSending } = useRowInteraction();
+  const continuation = useContext(FailedTurnContinuation);
   const turnError = turnErrorOf(unit.rounds);
   const retryTarget = unit.retryTarget;
   const retryRef = retryTarget?.messageRef;
@@ -92,6 +93,7 @@ const AssistantFooterUnit = memo(function AssistantFooterUnit(props: {
           error={turnError}
           errorDetail={turnErrorDetailOf(unit.rounds)}
           retryDisabled={isSending}
+          onContinue={continuation && continuation.userKey === retryTarget?.key ? continuation.send : undefined}
           onRetry={
             retryTarget && retryRef
               ? () =>
