@@ -424,7 +424,7 @@ function useProviderModalController({
   const modelFetchGeneration = useRef(0);
 
   const doFetch = useCallback(
-    async (url: string, key: string) => {
+    async (url: string, key: string, synchronize = false) => {
       const generation = ++modelFetchGeneration.current;
       setFetchingModels(true);
       setFetchError(null);
@@ -441,7 +441,10 @@ function useProviderModalController({
           customHeaders: effectiveCustomHeaders,
         });
         if (generation !== modelFetchGeneration.current) return;
-        const mergedModels = mergeFetchedModels(list, modelsRef.current);
+        // Only an explicit refresh removes missing models; opening the editor is non-destructive.
+        const mergedModels = mergeFetchedModels(list, modelsRef.current, {
+          preserveMissing: !synchronize,
+        });
         commitModelsWithNewRowsRef.current(mergedModels);
       } catch (err) {
         if (generation === modelFetchGeneration.current) {
@@ -609,15 +612,24 @@ function useProviderModalController({
   function commitModelsWithNewRows(nextModels: ProviderModelConfig[]) {
     // Refresh the selected model when its draft is untouched. Keep unsaved edits.
     const previousModels = modelsRef.current;
+    const nextIds = new Set(nextModels.map((model) => model.id));
+    setActiveModels((current) => {
+      const next = new Set([...current].filter((id) => nextIds.has(id)));
+      return next.size === current.size ? current : next;
+    });
     setEditingModel((draft) => {
       if (!draft) return draft;
       const previous = previousModels.find((model) => model.id === draft.model.id);
       const next = nextModels.find((model) => model.id === draft.model.id);
+      if (!next) return null;
       if (
-        !previous || !next || draft.model !== previous ||
+        !previous ||
+        draft.model !== previous ||
         draft.contextWindow !== String(previous.contextWindow) ||
         draft.maxOutputToken !== String(previous.maxOutputToken)
-      ) return draft;
+      ) {
+        return draft;
+      }
       return {
         model: next,
         contextWindow: String(next.contextWindow),
@@ -630,7 +642,6 @@ function useProviderModalController({
       return;
     }
 
-    const nextIds = new Set(nextModels.map((model) => model.id));
     const newIdSet = new Set(newModelIds);
     setModels(nextModels);
     setModelDisplayOrder((current) => [
@@ -650,7 +661,8 @@ function useProviderModalController({
       return;
     }
     prevFetchKey.current = "";
-    void doFetch(trimUrl, trimKey);
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    void doFetch(trimUrl, trimKey, true);
   }
 
   function toggleModel(model: string) {

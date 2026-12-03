@@ -33,7 +33,10 @@ export function applyProviderModelDraft(
   return models.map((model) => (model.id === draft.id ? nextModel : model));
 }
 
-export function applyModel1MContext(model: ProviderModelConfig, enabled: boolean): ProviderModelConfig {
+export function applyModel1MContext(
+  model: ProviderModelConfig,
+  enabled: boolean,
+): ProviderModelConfig {
   return {
     ...model,
     supports1M: enabled,
@@ -360,6 +363,7 @@ export function normalizeFetchedModels(
 export function mergeFetchedModels(
   fetched: ProviderModelConfig[],
   existing: ProviderModelConfig[],
+  options: { preserveMissing?: boolean } = {},
 ): ProviderModelConfig[] {
   const merged: ProviderModelConfig[] = [];
   const existingById = new Map(existing.map((model) => [model.id, model]));
@@ -399,10 +403,12 @@ export function mergeFetchedModels(
     );
   }
 
-  for (const model of existing) {
-    if (seen.has(model.id)) continue;
-    seen.add(model.id);
-    merged.push(model);
+  if (options.preserveMissing !== false) {
+    for (const model of existing) {
+      if (seen.has(model.id)) continue;
+      seen.add(model.id);
+      merged.push(model);
+    }
   }
 
   return merged;
