@@ -1,0 +1,164 @@
+diff --git a/internal/ai/compat.go b/internal/ai/compat.go
+index 63450d1..87f87ad 100644
+--- a/internal/ai/compat.go
++++ b/internal/ai/compat.go
+@@ -18,24 +18,37 @@ func openAIReasoningModel(model string) bool {
+ 	return strings.HasPrefix(m, "gpt-5") || strings.HasPrefix(m, "o1") || strings.HasPrefix(m, "o3") || strings.HasPrefix(m, "o4")
+ }
+ 
++// Match a complete model family, including dated/variant suffixes. Prefix-only
++// checks would mistake gpt-5.10 for gpt-5.1 and custom o-* names for o-series.
++func effortModelFamily(model, family string) bool {
++	return model == family || strings.HasPrefix(model, family+"-") || strings.HasPrefix(model, family+"@")
++}
++
+ func openAIEffort(model, effort string) string {
+-	m := strings.ToLower(model)
++	m := strings.ToLower(strings.TrimSpace(model))
++	// Relays may namespace the model; keep the original ID in the request body.
++	m = m[strings.LastIndex(m, "/")+1:]
++	oSeries := effortModelFamily(m, "o1") || effortModelFamily(m, "o3") || effortModelFamily(m, "o4")
++	highOnly := oSeries || effortModelFamily(m, "gpt-5") || effortModelFamily(m, "gpt-5.1")
++	xhighOnly := highOnly || effortModelFamily(m, "gpt-5.2") || effortModelFamily(m, "gpt-5.3") || effortModelFamily(m, "gpt-5.4") || effortModelFamily(m, "gpt-5.5")
+ 	if reasoningDisabled(effort) {
+-		if strings.HasPrefix(m, "o1") || strings.HasPrefix(m, "o3") || strings.HasPrefix(m, "o4") || strings.Contains(m, "codex") {
++		if oSeries || strings.Contains(m, "codex") {
+ 			return "low"
+ 		}
+-		if m == "gpt-5" || strings.HasPrefix(m, "gpt-5-") {
++		if effortModelFamily(m, "gpt-5") {
+ 			return "minimal"
+ 		}
+ 		return "none"
+ 	}
+-	if effort == "max" {
++	// Only older, known families need the compatibility cap. Newer models and
++	// other vendors served through this protocol can distinguish max from xhigh.
++	if effort == "max" && xhighOnly {
+ 		effort = "xhigh"
+ 	}
+-	if effort == "xhigh" && (strings.HasPrefix(m, "o") || m == "gpt-5" || strings.HasPrefix(m, "gpt-5-") || strings.HasPrefix(m, "gpt-5.1")) {
++	if effort == "xhigh" && highOnly {
+ 		return "high"
+ 	}
+-	if effort == "minimal" && (strings.HasPrefix(m, "o") || strings.HasPrefix(m, "gpt-5.")) {
++	if effort == "minimal" && (oSeries || strings.HasPrefix(m, "gpt-5.")) {
+ 		return "low"
+ 	}
+ 	return effort
+diff --git a/internal/ai/openagent_reasoning_effort_test.go b/internal/ai/openagent_reasoning_effort_test.go
+new file mode 100644
+index 0000000..e362aea
+--- /dev/null
++++ b/internal/ai/openagent_reasoning_effort_test.go
+@@ -0,0 +1,110 @@
++package ai
++
++import (
++	"encoding/json"
++	"fmt"
++	"net/http"
++	"net/http/httptest"
++	"testing"
++)
++
++// Exercise the HTTP boundary: the effort kept on an agent or recorded in the
++// trajectory is not sufficient evidence of what the upstream actually receives.
++func TestOpenAgentReasoningEffortHTTP(t *testing.T) {
++	cases := []struct{ model, effort, want string }{
++		{"gpt-6-astra", "low", "low"},
++		{"gpt-6-astra", "medium", "medium"},
++		{"gpt-6-astra", "high", "high"},
++		{"gpt-6-astra", "xhigh", "xhigh"},
++		{"gpt-6-astra", "max", "max"},
++		{"gpt-6-sol", "max", "max"},
++		{"gpt-6.1-sol", "max", "max"},
++		{"gpt-6.2-astra", "max", "max"},
++		{"gpt-6.2-sol", "max", "max"},
++		{"relay/gpt-6-astra", "max", "max"},
++		{"GPT-6-ASTRA", "max", "max"},
++		{"gpt-5.6", "max", "max"},
++		{"gpt-5.6-sol", "max", "max"},
++		{"gpt-5.6-20261001", "max", "max"},
++		{"custom-reasoner", "max", "max"},
++		{"o-custom-reasoner", "xhigh", "xhigh"},
++		{"gpt-5.10", "xhigh", "xhigh"},
++		{"gpt-5.10", "max", "max"},
++		{"gpt-5", "max", "high"},
++		{"gpt-5-mini", "max", "high"},
++		{"gpt-5.1", "max", "high"},
++		{"gpt-5.2", "max", "xhigh"},
++		{"gpt-5.3-codex", "max", "xhigh"},
++		{"gpt-5.4", "max", "xhigh"},
++		{"gpt-5.5", "max", "xhigh"},
++		{"gpt-5.5-20260601", "max", "xhigh"},
++		{"relay/gpt-5.3-codex", "max", "xhigh"},
++		{"o1", "max", "high"},
++		{"o3", "max", "high"},
++		{"o4-mini", "max", "high"},
++		{"relay/o3", "max", "high"},
++	}
++	for _, api := range []string{APIChatCompletions, APIResponses} {
++		for _, tc := range cases {
++			t.Run(api+"/"+tc.model+"/"+tc.effort, func(t *testing.T) {
++				assertOpenAgentUpstreamEffort(t, api, tc.model, tc.effort, tc.want)
++			})
++		}
++	}
++	// Responses is a shared protocol; non-OpenAI model efforts must not inherit
++	// compatibility limits that only applied to older OpenAI models.
++	for _, model := range []string{"deepseek-v4-flash", "deepseek-v4-pro", "claude-opus-4-7"} {
++		t.Run(APIResponses+"/"+model+"/max", func(t *testing.T) {
++			assertOpenAgentUpstreamEffort(t, APIResponses, model, "max", "max")
++		})
++	}
++}
++
++func assertOpenAgentUpstreamEffort(t *testing.T, api, model, effort, want string) {
++	t.Helper()
++	received := make(chan map[string]any, 1)
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		var payload map[string]any
++		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
++			t.Error(err)
++			http.Error(w, "invalid payload", http.StatusBadRequest)
++			return
++		}
++		received <- payload
++		w.Header().Set("Content-Type", "text/event-stream")
++		if api == APIResponses {
++			fmt.Fprint(w, streamFrames(`{"type":"response.completed","response":{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}}`))
++		} else {
++			fmt.Fprint(w, streamFrames(`{"choices":[{"delta":{"role":"assistant","content":"ok"}}]}`, `{"choices":[{"finish_reason":"stop"}]}`, `[DONE]`))
++		}
++	}))
++	defer server.Close()
++	var client Client = New(server.URL, "test-key")
++	if api == APIResponses {
++		client = NewResponses(server.URL, "test-key")
++	}
++	_, _, err := client.Stream(t.Context(), Request{Model: model, ReasoningEffort: effort, Messages: []Message{{Role: "user", Content: "test effort"}}}, nil, nil, nil)
++	if err != nil {
++		t.Fatal(err)
++	}
++	var payload map[string]any
++	select {
++	case payload = <-received:
++	default:
++		t.Fatal("upstream request missing")
++	}
++	if payload["model"] != model {
++		t.Fatalf("model changed: %v", payload["model"])
++	}
++	actual := payload["reasoning_effort"]
++	if api == APIResponses {
++		reasoning, ok := payload["reasoning"].(map[string]any)
++		if !ok {
++			t.Fatalf("missing reasoning: %v", payload)
++		}
++		actual = reasoning["effort"]
++	}
++	if actual != want {
++		t.Fatalf("upstream effort = %v, want %s (selected %s)", actual, want, effort)
++	}
++}

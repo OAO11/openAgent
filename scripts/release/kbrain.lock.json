@@ -110,6 +110,10 @@
     {
       "file": "openagent-role-reasoning-inheritance.patch",
       "sha256": "525bce0a31ca6afdcdc70c3f025783b0a9894608b7e5fbc0b102c6f7dddfd5f3"
+    },
+    {
+      "file": "openagent-reasoning-effort-compatibility.patch",
+      "sha256": "6ae11b3d70412a648c081b76f5799913c909f18b8e3cc5e4c666ad8cdb9977e3"
     }
   ]
 }

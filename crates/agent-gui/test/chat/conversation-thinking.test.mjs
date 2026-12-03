@@ -28,6 +28,25 @@ test("conversation thinking round-trips through selectedModelJson and drops inva
   );
 });
 
+test("max and xhigh stay distinct from a GPT-6 conversation selection to the backend runtime", () => {
+  for (const requestFormat of ["openai-completions", "openai-responses"]) {
+    const currentProvider = settings.normalizeCustomProvider({
+      id: "p", name: "P", type: "codex", requestFormat,
+      models: ["gpt-6-astra"], activeModels: ["gpt-6-astra"],
+    });
+    for (const reasoning of ["low", "medium", "high", "xhigh", "max"]) {
+      const selection = { customProviderId: "p", model: "gpt-6-astra", thinkingEnabled: true, reasoning };
+      const restored = settings.parseSelectedModelJson(settings.serializeSelectedModelJson(selection));
+      assert.deepEqual(restored, selection);
+      const controls = settings.applyConversationThinking(
+        settings.normalizeChatRuntimeControls({ reasoning: "high" }), restored,
+      );
+      const runtime = createProviderRuntimeConfig(currentProvider, restored.model, controls);
+      assert.equal(runtime.reasoning, reasoning, `${requestFormat}: ${reasoning}`);
+    }
+  }
+});
+
 test("same-model conversations use their own thinking without changing stored defaults", () => {
   const defaults = settings.normalizeChatRuntimeControls({ reasoning: "medium" });
   const stored = JSON.stringify(defaults);
