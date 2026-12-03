@@ -81,11 +81,17 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           LIBCLANG_PATH: C:\Program Files\LLVM\bin
         run: ./scripts/release/build-windows.ps1 -Tag $env:RELEASE_TAG
+      - id: signed_artifacts
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          $directory = (Resolve-Path -LiteralPath "../tmp/result/releases/$env:RELEASE_TAG").Path
+          "directory=$directory" >> $env:GITHUB_OUTPUT
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7
         with:
           name: openAgent-Windows-x64
-          path: ../tmp/result/releases/${{ inputs.tag }}/*
+          path: ${{ steps.signed_artifacts.outputs.directory }}/*
           if-no-files-found: error
       - name: Publish release
         shell: pwsh

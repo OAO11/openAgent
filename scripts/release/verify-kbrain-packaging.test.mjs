@@ -37,6 +37,15 @@ test("Windows release uses the shared signed NSIS build and existing tag", async
   assert.equal(config.bundle.createUpdaterArtifacts, true);
 });
 
+test("signed artifact uploads use a resolved Windows directory without parent traversal", async () => {
+  for (const file of ["desktop-release.yml", "kbrain-upstream.yml"]) {
+    const workflow = await readFile(join(root, ".github/workflows", file), "utf8");
+    const path = /name: openAgent-Windows-x64\s+path: ([^\r\n]+)/.exec(workflow)?.[1];
+    assert.equal(path, "${{ steps.signed_artifacts.outputs.directory }}/*", file);
+    assert.match(workflow, /Resolve-Path -LiteralPath "\.\.\/tmp\/result\/releases\/\$env:RELEASE_TAG"/);
+  }
+});
+
 test("release delegates K-brain to locked preparation and verifies the signed artifact", async () => {
   const workflow = await readFile(join(root, ".github/workflows/desktop-release.yml"), "utf8");
   const build = await readFile(join(root, "scripts/release/build-windows.ps1"), "utf8");
