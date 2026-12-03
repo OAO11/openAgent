@@ -131,7 +131,7 @@ export type TranscriptListProps = {
     text: string,
     attachments: PendingUploadedFile[],
     referencedConversations: ConversationMentionReference[],
-  ) => void;
+  ) => boolean | Promise<boolean>;
   onBranchConversation?: (messageRef: HistoryMessageRef) => void;
   // Fires once per mount, when the first layout has settled (scroll offset
   // and total size stable across frames after the initial scroll-to-end).

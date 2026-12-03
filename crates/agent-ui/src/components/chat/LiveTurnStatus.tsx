@@ -153,6 +153,7 @@ const BLOCKED_PHASES = new Set<RunPhase>([
   "reconnecting",
   "retrying",
   "connecting",
+  "waiting_subagents",
   "waiting_session",
   "compacting",
 ]);

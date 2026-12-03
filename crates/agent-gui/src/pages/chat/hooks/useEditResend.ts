@@ -23,7 +23,7 @@ export function useEditResend(params: UseEditResendParams) {
     onError,
     sendActionRef,
   } = params;
-  const editResendInFlightRef = useRef(false);
+  const editResendInFlightRef = useRef<symbol | null>(null);
 
   const handleResendFromEdit = useCallback(
     async (
@@ -38,31 +38,45 @@ export function useEditResend(params: UseEditResendParams) {
         isConversationHydrating ||
         isConversationHydrationFailed
       ) {
-        return;
+        return false;
       }
       const normalized = text.trim();
-      if (!normalized && uploadedFiles.length === 0) return;
+      if (!normalized && uploadedFiles.length === 0) return false;
 
       const conversationId = currentConversationIdRef.current.trim();
-      if (!conversationId) return;
-      editResendInFlightRef.current = true;
-      try {
-        // Edit-resend rewrites the current conversation in place: the send
-        // preflight replaces history from messageRef before the run starts.
-        // A false result says the run didn't start, not whether the edit committed.
-        // The send preflight already reports its specific failure to the conversation.
-        await sendActionRef.current({
-          textOverride: normalized,
-          composerDraftOverride: createTextComposerDraft(normalized, referencedConversations),
-          uploadedFilesOverride: uploadedFiles,
-          conversationIdOverride: conversationId,
-          editResendBaseMessageRef: messageRef,
-        });
-      } catch (error) {
-        onError(error);
-      } finally {
-        editResendInFlightRef.current = false;
-      }
+      if (!conversationId) return false;
+      const submission = Symbol("edit-resend");
+      editResendInFlightRef.current = submission;
+      return new Promise<boolean>((resolve) => {
+        let settled = false;
+        const finish = (started: boolean) => {
+          if (settled) return;
+          settled = true;
+          if (editResendInFlightRef.current === submission) {
+            editResendInFlightRef.current = null;
+          }
+          resolve(started);
+        };
+        // The edit lock owns preflight only. The normal run state owns the
+        // generation, including Stop; an old send promise must not block edits.
+        void Promise.resolve()
+          .then(() =>
+            sendActionRef.current({
+              textOverride: normalized,
+              composerDraftOverride: createTextComposerDraft(normalized, referencedConversations),
+              uploadedFilesOverride: uploadedFiles,
+              conversationIdOverride: conversationId,
+              editResendBaseMessageRef: messageRef,
+              beforeRuntimeStart: async () => {
+                finish(true);
+              },
+            }),
+          )
+          .then(finish, (error) => {
+            onError(error);
+            finish(false);
+          });
+      });
     },
     [
       currentConversationIdRef,

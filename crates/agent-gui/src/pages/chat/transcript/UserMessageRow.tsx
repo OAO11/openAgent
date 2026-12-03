@@ -23,7 +23,7 @@ export type UserMessageRowProps = {
     text: string,
     attachments: PendingUploadedFile[],
     referencedConversations: ConversationMentionReference[],
-  ) => void;
+  ) => boolean | Promise<boolean>;
 };
 
 export const UserMessageRow = memo(function UserMessageRow(props: UserMessageRowProps) {
@@ -55,14 +55,14 @@ export const UserMessageRow = memo(function UserMessageRow(props: UserMessageRow
         preserveViewportScrollOnFocus
         onLoadUploadedImagePreview={loadComposerUploadedImagePreview}
         onCancel={onCancelEdit}
-        onSubmit={(newText, nextAttachments) => {
-          onCancelEdit();
-          onResendFromEdit(
+        onSubmit={async (newText, nextAttachments) => {
+          const accepted = await onResendFromEdit(
             effectiveMessageRef,
             newText,
             nextAttachments,
             item.referencedConversations,
           );
+          if (accepted !== false) onCancelEdit();
         }}
       />
     );

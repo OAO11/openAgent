@@ -39,7 +39,7 @@ export type AssistantRenderUnitProps = {
     text: string,
     attachments: PendingUploadedFile[],
     referencedConversations: ConversationMentionReference[],
-  ) => void;
+  ) => boolean | Promise<boolean>;
   onBranchConversation?: (messageRef: HistoryMessageRef) => void;
 };
 
@@ -93,7 +93,11 @@ const AssistantFooterUnit = memo(function AssistantFooterUnit(props: {
           error={turnError}
           errorDetail={turnErrorDetailOf(unit.rounds)}
           retryDisabled={isSending}
-          onContinue={continuation && continuation.userKey === retryTarget?.key ? continuation.send : undefined}
+          onContinue={
+            continuation && continuation.userKey === retryTarget?.key
+              ? continuation.send
+              : undefined
+          }
           onRetry={
             retryTarget && retryRef
               ? () =>

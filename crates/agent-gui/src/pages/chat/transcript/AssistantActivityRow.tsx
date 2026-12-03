@@ -36,7 +36,7 @@ export const AssistantActivityRow = memo(function AssistantActivityRow(props: {
     text: string,
     attachments: PendingUploadedFile[],
     referencedConversations: ConversationMentionReference[],
-  ) => void;
+  ) => boolean | Promise<boolean>;
   onBranchConversation?: (messageRef: HistoryMessageRef) => void;
 }) {
   const {

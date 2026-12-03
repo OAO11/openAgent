@@ -23,7 +23,7 @@ export type EditableUserMessageBubbleProps = {
   imagePreviewMode?: "absolutePath" | "imageKind";
   attachmentRemoveLabel?: string;
   onCancel: () => void;
-  onSubmit: (text: string, attachments: PendingUploadedFile[]) => void;
+  onSubmit: (text: string, attachments: PendingUploadedFile[]) => void | Promise<void>;
 };
 
 export const EditableUserMessageBubble = memo(function EditableUserMessageBubble(
@@ -46,6 +46,9 @@ export const EditableUserMessageBubble = memo(function EditableUserMessageBubble
   const { t } = useLocale();
   const [draftText, setDraftText] = useState(initialText);
   const [draftAttachments, setDraftAttachments] = useState(attachments);
+  const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   useAutosizeTextarea(
     textareaRef,
@@ -127,16 +130,22 @@ export const EditableUserMessageBubble = memo(function EditableUserMessageBubble
           "font-chat text-sm leading-relaxed text-chat-user-foreground outline-none",
           textareaClassName,
         )}
+        disabled={submitting}
         value={draftText}
         onChange={(event) => setDraftText(event.target.value)}
         rows={textareaSizing === "content" ? 1 : Math.max(2, draftText.split("\n").length)}
         aria-label={t("chat.editMessage")}
         onKeyDown={(event) => {
-          if (event.key === "Escape") {
+          if (event.key === "Escape" && !submitting) {
             onCancel();
           }
         }}
       />
+      {submitError && (
+        <div role="alert" className="text-sm text-destructive">
+          {submitError}
+        </div>
+      )}
       <div className="mt-2 flex justify-end gap-2">
         <button
           type="button"
@@ -144,6 +153,7 @@ export const EditableUserMessageBubble = memo(function EditableUserMessageBubble
             "rounded-lg border border-border bg-background px-3 py-1.5 text-xs text-foreground",
             "transition-colors hover:bg-muted",
           )}
+          disabled={submitting}
           onClick={onCancel}
         >
           {t("chat.cancel")}
@@ -154,12 +164,20 @@ export const EditableUserMessageBubble = memo(function EditableUserMessageBubble
             "rounded-lg bg-primary px-3 py-1.5 text-xs text-primary-foreground transition-colors",
             "hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50",
           )}
-          disabled={!canSubmit}
-          onClick={() => {
-            if (!canSubmit) {
-              return;
+          disabled={!canSubmit || submitting}
+          onClick={async () => {
+            if (!canSubmit || submittingRef.current) return;
+            submittingRef.current = true;
+            setSubmitting(true);
+            setSubmitError(null);
+            try {
+              await onSubmit(draftText.trim(), draftAttachments);
+            } catch (error) {
+              setSubmitError(error instanceof Error ? error.message : String(error));
+            } finally {
+              submittingRef.current = false;
+              setSubmitting(false);
             }
-            onSubmit(draftText.trim(), draftAttachments);
           }}
         >
           {t("chat.send")}

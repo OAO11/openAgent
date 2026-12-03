@@ -1,0 +1,290 @@
+diff --git a/internal/agent/agent.go b/internal/agent/agent.go
+index ab1a3fe..98e93b9 100644
+--- a/internal/agent/agent.go
++++ b/internal/agent/agent.go
+@@ -982,6 +982,11 @@ func (a *Agent) turnPending(ctx context.Context, input string, parts []ai.Conten
+ 				ev.AtToolBoundary()
+ 			}
+ 		}
++		// Join dispatched children before asking for the final answer. Their
++		// workers deliver reports before becoming idle, avoiding a late wake.
++		if err := a.joinSubagents(ctx, ev); err != nil {
++			return "", err
++		}
+ 		steered := a.drainPending()
+ 		a.appendSteered(steered, ev)
+ 		if len(msg.ToolCalls) == 0 && len(steered) == 0 && !resume {
+diff --git a/internal/agent/openagent_join_subagents.go b/internal/agent/openagent_join_subagents.go
+new file mode 100644
+index 0000000..d0ca3aa
+--- /dev/null
++++ b/internal/agent/openagent_join_subagents.go
+@@ -0,0 +1,38 @@
++package agent
++
++import "context"
++
++type joinedSubagentsKey struct{}
++
++// WithJoinedSubagents makes a desktop run own the subagents it starts until
++// their reports and persistence have settled. CLI background work keeps its
++// existing lifetime unless the caller opts in.
++func WithJoinedSubagents(ctx context.Context) context.Context {
++	return context.WithValue(ctx, joinedSubagentsKey{}, true)
++}
++
++func (a *Agent) joinSubagents(ctx context.Context, ev Events) error {
++	if joined, _ := ctx.Value(joinedSubagentsKey{}).(bool); !joined {
++		return nil
++	}
++	r := a.Tasks()
++	for {
++		if err := ctx.Err(); err != nil {
++			return err
++		}
++		r.mu.Lock()
++		idle, workers := r.idle, r.workers
++		r.mu.Unlock()
++		if workers == 0 {
++			return nil
++		}
++		if ev.OnPhase != nil {
++			ev.OnPhase("waiting_subagents")
++		}
++		select {
++		case <-idle:
++		case <-ctx.Done():
++			return ctx.Err()
++		}
++	}
++}
+diff --git a/internal/backend/openagent_join_subagents_test.go b/internal/backend/openagent_join_subagents_test.go
+new file mode 100644
+index 0000000..b82d8e2
+--- /dev/null
++++ b/internal/backend/openagent_join_subagents_test.go
+@@ -0,0 +1,121 @@
++package backend
++
++import (
++	"encoding/json"
++	"net/http"
++	"testing"
++	"time"
++
++	"github.com/Stack-Cairn/K-brain/internal/agent"
++	"github.com/Stack-Cairn/K-brain/internal/protocol"
++	"github.com/Stack-Cairn/K-brain/internal/session"
++)
++
++func TestOpenAgentJoinedSubagentsFinishBeforeTerminal(t *testing.T) {
++	for _, stop := range []bool{false, true} {
++		name := "complete"
++		if stop {
++			name = "stop"
++		}
++		t.Run(name, func(t *testing.T) {
++			store, err := session.Open(t.TempDir())
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer store.Close()
++			release := make(chan struct{})
++			released := false
++			defer func() {
++				if !released {
++					close(release)
++				}
++			}()
++			c := &bgSubagentClient{release: release}
++			s, hs := newToolHistoryServer(t, store, t.TempDir(), c)
++			id := createTestSession(t, hs.URL).ID
++			rt, err := s.loadRuntimeByID(id)
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer s.releaseRuntime(rt)
++			accepted := startHandoffRun(t, hs.URL, rt)
++			task := backgroundTask(t, rt)
++			// Observe the wait phase, not an arbitrary delay before the assertion.
++			deadline := time.Now().Add(5 * time.Second)
++			waiting := false
++			for time.Now().Before(deadline) {
++				rt.mu.Lock()
++				for _, e := range rt.events {
++					if e.Type == protocol.EventRunProgress {
++						var p struct {
++							Stage string `json:"stage"`
++						}
++						_ = json.Unmarshal(e.Payload, &p)
++						waiting = waiting || p.Stage == "waiting_subagents"
++					}
++				}
++				done := rt.runDone || rt.runs["user-run"].Terminal
++				rt.mu.Unlock()
++				if done {
++					t.Fatal("run completed while its child was blocked")
++				}
++				if waiting {
++					break
++				}
++				time.Sleep(time.Millisecond)
++			}
++			if !waiting {
++				t.Fatal("no waiting_subagents phase")
++			}
++			c.mu.Lock()
++			calls := c.parent
++			c.mu.Unlock()
++			if calls != 1 {
++				t.Fatalf("requested final answer before child finished: %d", calls)
++			}
++			if stop {
++				resp := postJSON(t, http.DefaultClient, hs.URL+"/v1/sessions/"+id+"/runs/"+accepted.RunID+"/cancel", map[string]any{}, nil)
++				resp.Body.Close()
++				if resp.StatusCode != http.StatusOK {
++					t.Fatal(resp.StatusCode)
++				}
++			} else {
++				close(release)
++				released = true
++			}
++			events := waitForRun(t, hs.URL, id, accepted.AcceptedSeq-1)
++			terminal := events[len(events)-1]
++			want := protocol.EventRunCompleted
++			if stop {
++				want = protocol.EventRunCancelled
++			}
++			if terminal.Type != want {
++				t.Fatalf("terminal %s, want %s", terminal.Type, want)
++			}
++			rt.mu.Lock()
++			busy := rt.activeLocked()
++			receipt := rt.runs["user-run"]
++			rt.mu.Unlock()
++			if busy || !receipt.Terminal {
++				t.Fatal("terminal visible before run release/receipt")
++			}
++			ended := waitTaskSettled(t, rt, task.ID)
++			if stop && ended.Status != agent.TaskCancelled {
++				t.Fatal(ended.Status)
++			}
++			if !stop && ended.Status != agent.TaskDone {
++				t.Fatal(ended.Status)
++			}
++			wakes, _ := wakeRuns(rt)
++			if len(wakes) != 0 {
++				t.Fatalf("unexpected late wake: %+v", wakes)
++			}
++			// A new request succeeds immediately on observing the terminal.
++			next := runRequest(t, hs.URL, id, "next-user", "continue")
++			nextEvents := waitForRun(t, hs.URL, id, next.AcceptedSeq-1)
++			if nextEvents[len(nextEvents)-1].Type != protocol.EventRunCompleted {
++				t.Fatal("continuation failed")
++			}
++		})
++	}
++}
+diff --git a/internal/backend/openagent_session_lifetime_test.go b/internal/backend/openagent_session_lifetime_test.go
+index 351b94d..8a4393c 100644
+--- a/internal/backend/openagent_session_lifetime_test.go
++++ b/internal/backend/openagent_session_lifetime_test.go
+@@ -28,7 +28,6 @@ func TestOpenAgentBackgroundStopDoesNotWakeSession(t *testing.T) {
+ 	}
+ 	defer s.releaseRuntime(rt)
+ 	startHandoffRun(t, server.URL, rt)
+-	waitRunTerminal(t, rt, "user-run")
+ 	task := backgroundTask(t, rt)
+ 	if code := postSubagentCancel(t, server.URL, id, task.ID); code != http.StatusAccepted {
+ 		t.Fatal(code)
+@@ -36,6 +35,7 @@ func TestOpenAgentBackgroundStopDoesNotWakeSession(t *testing.T) {
+ 	if ended := waitTaskSettled(t, rt, task.ID); ended.Status != agent.TaskCancelled {
+ 		t.Fatal(ended.Status)
+ 	}
++	waitRunTerminal(t, rt, "user-run")
+ 	deadline := time.After(250 * time.Millisecond)
+ 	for {
+ 		c.mu.Lock()
+diff --git a/internal/backend/server.go b/internal/backend/server.go
+index 2005a8b..3669e87 100644
+--- a/internal/backend/server.go
++++ b/internal/backend/server.go
+@@ -1547,32 +1547,43 @@ func (s *Server) startRun(w http.ResponseWriter, r *http.Request, id string) {
+ 
+ // end cancels ctx once the run is over; a stop that came first keeps its own cause.
+ func (s *Server) executeRun(rt *runtimeSession, ctx context.Context, end func(), runID string, in protocol.PromptRequest, options protocol.RunOptions, sandboxPolicy *sandbox.Policy) {
+-	ctx = agent.WithManualCompactionOnly(ctx)
++	ctx = agent.WithJoinedSubagents(agent.WithManualCompactionOnly(ctx))
+ 	progress := &runProgress{started: time.Now(), publish: rt.publish}
+ 	progress.phase("preparing")
+ 	rt.mu.Lock()
+ 	restoreRunOptions := applyRunOptionsWith(rt.agent, options, s.withReadConversationTool(s.clientTools(rt, options.ClientTools), options))
+ 	rt.mu.Unlock()
++	var terminalKind string
++	var terminalPayload protocol.RunTerminal
+ 	defer func() {
+ 		rt.mu.Lock()
++		defer rt.mu.Unlock()
+ 		restoreRunOptions()
+ 		end()
+ 		rt.runDone = true
+ 		rt.cancel = nil
+ 		rt.interruptRun = nil
+ 		rt.releaseRunLeaseLocked()
+-		rt.closeJournalLocked()
+ 		if rec, ok := rt.runs[in.ClientRequestID]; ok {
+-			rec.Terminal = true
++			rec.Terminal, rec.State = true, terminalPayload.State
+ 			rt.runs[in.ClientRequestID] = rec
+ 			if err := rt.persistRuns(s.eventDir); err != nil {
+ 				rt.runtimeErr = errors.Join(rt.runtimeErr, fmt.Errorf("persist run completion: %w", err))
++				terminalKind = protocol.EventRunFailed
++				terminalPayload = protocol.RunTerminal{State: "failed", Error: "could not persist run completion"}
++			}
++		}
++		// Publish under the same lock as releasing the run. A client observing
++		// this terminal can immediately edit history or submit another turn.
++		if terminalKind != "" {
++			if err := rt.publishEventLocked(runID, terminalKind, terminalPayload); err != nil {
++				rt.runtimeErr = errors.Join(rt.runtimeErr, fmt.Errorf("persist run terminal: %w", err))
+ 			}
+ 		}
++		rt.closeJournalLocked()
+ 		old := rt.changed
+ 		rt.changed = make(chan struct{})
+ 		close(old)
+-		rt.mu.Unlock()
+ 	}()
+ 	message := protocol.Message{Role: protocol.RoleUser}
+ 	if in.Prompt != "" {
+@@ -1979,16 +1990,7 @@ func (s *Server) executeRun(rt *runtimeSession, ctx context.Context, end func(),
+ 		}
+ 	}
+ 	finish := func(kind string, terminal protocol.RunTerminal) {
+-		_, publishErr := rt.publish(kind, terminal, "")
+-		rt.mu.Lock()
+-		defer rt.mu.Unlock()
+-		if publishErr != nil {
+-			rt.runtimeErr = errors.Join(rt.runtimeErr, fmt.Errorf("persist run terminal: %w", publishErr))
+-		}
+-		if rec, ok := rt.runs[in.ClientRequestID]; ok {
+-			rec.State = terminal.State
+-			rt.runs[in.ClientRequestID] = rec
+-		}
++		terminalKind, terminalPayload = kind, terminal
+ 	}
+ 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+ 		s.evaluateGoal(ctx, rt, runID, "cancelled")
+diff --git a/internal/backend/trajectory_recording.go b/internal/backend/trajectory_recording.go
+index 0c35be7..ae51f20 100644
+--- a/internal/backend/trajectory_recording.go
++++ b/internal/backend/trajectory_recording.go
+@@ -115,7 +115,7 @@ func (o *trajectoryObserver) Start(ctx context.Context, in agent.RequestObservat
+ 			break
+ 		}
+ 	}
+-	_, err := o.publish("trajectory.request.started", map[string]any{"request_id": state.ID, "task_id": state.TaskID, "parent_task_id": state.ParentTaskID, "provider": state.Provider, "model": state.Model, "sections": refs, "user_message_id": userID, "parent_tool_call_id": in.ToolCallID}, "")
++	_, err := o.publish("trajectory.request.started", map[string]any{"request_id": state.ID, "task_id": state.TaskID, "parent_task_id": state.ParentTaskID, "provider": state.Provider, "model": state.Model, "reasoning_effort": in.Request.ReasoningEffort, "sections": refs, "user_message_id": userID, "parent_tool_call_id": in.ToolCallID}, "")
+ 	if err != nil {
+ 		return ctx, err
+ 	}

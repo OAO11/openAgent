@@ -27,7 +27,7 @@ export type AssistantRowFooterProps = {
     text: string,
     attachments: PendingUploadedFile[],
     referencedConversations: ConversationMentionReference[],
-  ) => void;
+  ) => boolean | Promise<boolean>;
   onBranchConversation?: (messageRef: HistoryMessageRef) => void;
 };
 

@@ -3693,13 +3693,13 @@ function ChatPageContent(props: ChatPageProps) {
       getCompactionController,
     });
     const paneTrajectoryActive = viewForConversation(conversationId) === "trajectory";
-    const focusGuard = <Args extends unknown[]>(fn: (...args: Args) => void) => {
-      return (...args: Args) => {
+    const focusGuard = <Args extends unknown[], Result>(fn: (...args: Args) => Result) => {
+      return (...args: Args): Result | false => {
         if (currentConversationIdRef.current !== conversationId) {
           focusWorkbenchConversationPane(conversationId);
-          return;
+          return false;
         }
-        fn(...args);
+        return fn(...args);
       };
     };
     // Send routes by this pane's conversationId (mirroring Stop), never by the

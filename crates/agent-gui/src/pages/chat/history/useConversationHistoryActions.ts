@@ -618,39 +618,52 @@ export function useConversationHistoryActions(params: UseConversationHistoryActi
     if (!id || !current) {
       throw new Error("无法替换未加载的历史会话");
     }
-    const expectedRevision = current.state.transcript.revision;
-    if (!expectedRevision) {
-      throw new Error("历史会话缺少 revision，无法安全替换消息");
-    }
-
-    let replaced: ChatHistoryWindowRecord;
-    try {
-      replaced = await replaceChatHistoryFromMessage({
-        id,
-        baseMessageRef: messageRef,
-        replacementMessage,
-        maxMessages: CHAT_HISTORY_WINDOW_MESSAGES,
-        expectedRevision,
-      });
-    } catch (error) {
-      if (error instanceof KBrainEditOutcomeError || !isKBrainRevisionConflict(error)) throw error;
-
-      // A concurrent run may have advanced the history after the view rendered.
-      // Reload the authoritative window before retrying so both the CAS token
-      // and the message projection are current.
+    let expectedRevision = current.state.transcript.revision;
+    let currentRef = messageRef;
+    const deadline = Date.now() + 12_000;
+    let revisionRetries = 0;
+    const refresh = async () => {
       const refreshed = await reloadConversation(id);
       if (!refreshed) throw new Error("重新加载会话后缺少活跃分段");
       const refreshedRef = findReloadedMessageRef(refreshed.state, messageRef);
       if (!refreshedRef || refreshedRef.contentHash !== messageRef.contentHash) {
         throw new Error("历史消息已发生变化，请重新选择要编辑的消息");
       }
-      replaced = await replaceChatHistoryFromMessage({
-        id,
-        baseMessageRef: refreshedRef,
-        replacementMessage,
-        maxMessages: CHAT_HISTORY_WINDOW_MESSAGES,
-        expectedRevision: refreshed.revision,
-      });
+      currentRef = refreshedRef;
+      expectedRevision = refreshed.revision;
+    };
+    if (!expectedRevision) await refresh();
+
+    let replaced: ChatHistoryWindowRecord;
+    for (;;) {
+      try {
+        if (!expectedRevision) throw new Error("历史会话缺少 revision，无法安全替换消息");
+        replaced = await replaceChatHistoryFromMessage({
+          id,
+          baseMessageRef: currentRef,
+          replacementMessage,
+          maxMessages: CHAT_HISTORY_WINDOW_MESSAGES,
+          expectedRevision,
+        });
+        break;
+      } catch (error) {
+        // Never replay an edit whose acknowledgement was lost or whose write
+        // committed. Only explicit pre-write conflicts are safe to retry.
+        if (error instanceof KBrainEditOutcomeError) throw error;
+        const busy =
+          error instanceof Error &&
+          (error as Error & { status?: number }).status === 409 &&
+          /session (?:has an active turn|already has a running turn)/i.test(error.message);
+        if (busy) {
+          if (Date.now() >= deadline) throw error;
+          await new Promise((resolve) => setTimeout(resolve, 250));
+        } else if (!isKBrainRevisionConflict(error) || revisionRetries++ >= 1) {
+          throw error;
+        }
+        // Stop can finish persisting history after the UI becomes editable.
+        // Refresh both the CAS token and stable anchor before retrying.
+        await refresh();
+      }
     }
     if (!replaced.activeSegment) throw new Error("历史替换结果缺少活跃分段");
     const state = buildConversationStateFromWindow(replaced);

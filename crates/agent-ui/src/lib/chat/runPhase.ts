@@ -18,6 +18,7 @@ export type RunPhase =
   | "persisting"
   | "connecting"
   | "reconnecting"
+  | "waiting_subagents"
   | "waiting_session"
   | "compacting"
   | "retrying"
@@ -46,6 +47,7 @@ const STAGE_PHASES: Record<
 > = {
   connecting: { phase: "connecting", delayMs: RUN_PHASE_DEBOUNCE_MS, showOnMount: false },
   reconnecting: { phase: "reconnecting", delayMs: 0, showOnMount: true },
+  waiting_subagents: { phase: "waiting_subagents", delayMs: 0, showOnMount: true },
   waiting_session: { phase: "waiting_session", delayMs: RUN_PHASE_DEBOUNCE_MS, showOnMount: false },
   preparing: { phase: "preparing", delayMs: RUN_PHASE_DEBOUNCE_MS, showOnMount: false },
   compacting: { phase: "compacting", delayMs: 0, showOnMount: true },

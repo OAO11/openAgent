@@ -2,6 +2,7 @@ export type RunProgress = {
   stage:
     | "connecting"
     | "reconnecting"
+    | "waiting_subagents"
     | "waiting_session"
     | "preparing"
     | "compacting"
@@ -27,6 +28,7 @@ const prefix = "kbrain-progress:";
 const stages = new Set([
   "connecting",
   "reconnecting",
+  "waiting_subagents",
   "waiting_session",
   "preparing",
   "compacting",

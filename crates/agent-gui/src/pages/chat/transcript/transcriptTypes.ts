@@ -43,7 +43,7 @@ export type ChatTranscriptProps = {
     text: string,
     attachments: PendingUploadedFile[],
     referencedConversations: ConversationMentionReference[],
-  ) => void;
+  ) => boolean | Promise<boolean>;
   onBranchConversation?: (messageRef: HistoryMessageRef) => void;
   // Anchor messageId of the branch request in flight; the matching row shows
   // a spinner and every branch button disables until it settles.

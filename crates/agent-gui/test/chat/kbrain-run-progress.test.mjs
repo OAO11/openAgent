@@ -13,6 +13,7 @@ test("run progress only accepts known stages and finite nonnegative timings", ()
   }
   assert.deepEqual(JSON.parse(JSON.stringify(parseRunProgress({stage:"thinking", elapsed_ms:0, first_text_ms:-1, model_request_ms:Infinity, secret:"private"}))), {stage:"thinking",elapsed_ms:0});
   assert.equal(parseRunProgress(encodeRunProgress({stage:"responding",first_text_ms:12})).first_text_ms, 12);
+  assert.equal(parseRunProgress(encodeRunProgress({stage:"waiting_subagents"})).stage, "waiting_subagents");
 });
 
 for (const legacy of [false, true]) {
