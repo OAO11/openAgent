@@ -81,6 +81,8 @@ export function AgentPromptTemplateModal({
         ? undefined
         : reasoning;
   const thinking = thinkingSupported && effectiveReasoning !== "off";
+  const reasoningValue =
+    effectiveReasoning && effectiveReasoning !== "off" ? effectiveReasoning : "inherit";
 
   function handleSave() {
     if (!name.trim() || !prompt.trim() || unavailable) return;
@@ -194,11 +196,7 @@ export function AgentPromptTemplateModal({
               <FormField>
                 <Label htmlFor="agent-template-reasoning">{t("settings.agentsReasoning")}</Label>
                 <Select
-                  value={
-                    effectiveReasoning && effectiveReasoning !== "off"
-                      ? effectiveReasoning
-                      : "inherit"
-                  }
+                  value={reasoningValue}
                   disabled={!roleEnabled || !thinking || levels.length === 0}
                   onValueChange={(value) =>
                     setReasoning(
@@ -209,7 +207,11 @@ export function AgentPromptTemplateModal({
                   }
                 >
                   <SelectTrigger id="agent-template-reasoning">
-                    <SelectValue />
+                    <SelectValue>
+                      {reasoningValue === "inherit"
+                        ? t("settings.agentsInheritReasoning")
+                        : reasoningValue}
+                    </SelectValue>
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="inherit">{t("settings.agentsInheritReasoning")}</SelectItem>
@@ -220,6 +222,11 @@ export function AgentPromptTemplateModal({
                     ))}
                   </SelectContent>
                 </Select>
+                {thinking && reasoningValue === "inherit" && (
+                  <p className="text-xs text-muted-foreground">
+                    {t("settings.agentsInheritReasoningHint")}
+                  </p>
+                )}
               </FormField>
             </fieldset>
           </section>

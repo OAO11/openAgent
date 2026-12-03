@@ -884,6 +884,8 @@ export const SETTINGS_EN_US = {
   "settings.agentsThinkingUnavailable": "This model does not support thinking settings.",
   "settings.agentsReasoning": "Reasoning effort",
   "settings.agentsInheritReasoning": "Inherit default effort",
+  "settings.agentsInheritReasoningHint":
+    "Use the main conversation’s reasoning effort for this turn.",
   "settings.agentsRoleBadge": "Subagent role",
   "settings.agentsGlobalToggle": "Global",
   "settings.agentsRoleToggle": "Role",

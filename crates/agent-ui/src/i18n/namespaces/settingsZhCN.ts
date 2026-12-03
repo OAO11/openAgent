@@ -861,6 +861,7 @@ export const SETTINGS_ZH_CN = {
   "settings.agentsThinkingUnavailable": "此模型不支持思考设置。",
   "settings.agentsReasoning": "推理档位",
   "settings.agentsInheritReasoning": "继承默认档位",
+  "settings.agentsInheritReasoningHint": "使用主会话本轮的思考强度。",
   "settings.agentsRoleBadge": "子代理角色",
   "settings.agentsGlobalToggle": "全局",
   "settings.agentsRoleToggle": "角色",

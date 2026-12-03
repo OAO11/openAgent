@@ -1,0 +1,286 @@
+diff --git a/internal/agent/openagent_role_reasoning_test.go b/internal/agent/openagent_role_reasoning_test.go
+new file mode 100644
+index 0000000..9f46f4d
+--- /dev/null
++++ b/internal/agent/openagent_role_reasoning_test.go
+@@ -0,0 +1,218 @@
++package agent
++
++import (
++	"context"
++	"encoding/json"
++	"fmt"
++	"net/http"
++	"net/http/httptest"
++	"testing"
++	"time"
++
++	"github.com/Stack-Cairn/K-brain/internal/ai"
++	"github.com/Stack-Cairn/K-brain/internal/workflow"
++)
++
++// An inherited role must not fall back to a tool- or model-selected effort,
++// including when the parent's effort is empty (the provider's default).
++func TestOpenAgentRoleReasoningInheritance(t *testing.T) {
++	for _, effort := range []string{"", "off", "minimal", "low", "medium", "high", "xhigh", "max"} {
++		for _, route := range []string{"parent", "task-default", "role-model"} {
++			for _, requested := range []string{"", "high", "max", "off"} {
++				t.Run(fmt.Sprintf("%s/%s/tool=%s", effort, route, requested), func(t *testing.T) {
++					parent := New(ai.New("http://127.0.0.1:1", "fixture"), "parent", 100, "parent")
++					parent.Effort = effort
++					role := SubagentRole{Name: "Reviewer", Prompt: "review carefully"}
++					if route == "task-default" {
++						parent.TaskDefault = SubModel{Client: parent.Client, Model: route, Effort: "low"}
++					}
++					if route == "role-model" {
++						role.Model = route
++						parent.ResolveModel = func(model, provider string) (SubModel, error) {
++							return SubModel{Client: parent.Client, Model: model, Effort: "medium"}, nil
++						}
++					}
++					parent.ResolveRole = func(string) (SubagentRole, error) { return role, nil }
++					opts, err := parent.resolveSubagentRole("review", "", "", requested)
++					if err != nil {
++						t.Fatal(err)
++					}
++					child := parent.newSub(opts)
++					if child.Effort != effort || child.Model != route {
++						t.Fatalf("child model/effort = %q/%q, want %q/%q", child.Model, child.Effort, route, effort)
++					}
++					if child.RoleID != "review" || child.RoleName != role.Name {
++						t.Fatal("role identity lost")
++					}
++				})
++			}
++		}
++	}
++}
++
++func TestOpenAgentRoleReasoningExplicitSetting(t *testing.T) {
++	for _, effort := range []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"} {
++		t.Run(effort, func(t *testing.T) {
++			parent := New(ai.New("http://127.0.0.1:1", "fixture"), "parent", 100, "parent")
++			parent.Effort = "xhigh"
++			parent.TaskDefault = SubModel{Client: parent.Client, Model: "default", Effort: "medium"}
++			parent.ResolveRole = func(string) (SubagentRole, error) { return SubagentRole{Reasoning: effort}, nil }
++			opts, err := parent.resolveSubagentRole("review", "", "", "low")
++			if err != nil {
++				t.Fatal(err)
++			}
++			if child := parent.newSub(opts); child.Effort != effort {
++				t.Fatalf("got %q, want %q", child.Effort, effort)
++			}
++		})
++	}
++}
++
++// Exercise the actual tool/workflow entrypoints and inspect outgoing HTTP in
++// both API formats. Reusing a parent verifies that inheritance follows each turn.
++func TestOpenAgentRoleReasoningRequests(t *testing.T) {
++	for _, api := range []string{"chat", "responses"} {
++		for _, mode := range []string{"foreground", "background", "workflow"} {
++			t.Run(api+"/"+mode, func(t *testing.T) {
++				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
++				defer cancel()
++				requests := make(chan string, 8)
++				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++					var body struct {
++						Effort    string `json:"reasoning_effort"`
++						Reasoning struct {
++							Effort string `json:"effort"`
++						} `json:"reasoning"`
++					}
++					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
++						t.Error(err)
++						return
++					}
++					if api == "responses" {
++						requests <- body.Reasoning.Effort
++					} else {
++						requests <- body.Effort
++					}
++					w.Header().Set("Content-Type", "text/event-stream")
++					if api == "responses" {
++						fmt.Fprint(w, "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}]}}\n\n")
++					} else {
++						fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
++					}
++				}))
++				defer server.Close()
++				var client ai.Client = ai.New(server.URL, "fixture")
++				if api == "responses" {
++					client = ai.NewResponses(server.URL, "fixture")
++				}
++				parent := New(client, "fixture-model", 100, "parent", WithRequiredSubagentRole(true))
++				parent.WorkingDir = t.TempDir()
++				defer parent.Tasks().CancelRunning()
++				for _, tc := range []struct{ parent, role, requested, want string }{
++					{"xhigh", "", "high", "xhigh"},
++					{"medium", "", "xhigh", "medium"},
++					{"high", "", "", "high"},
++					{"xhigh", "high", "max", "high"},
++					{"high", "xhigh", "low", "xhigh"},
++				} {
++					parent.Effort = tc.parent
++					parent.ResolveRole = func(string) (SubagentRole, error) { return SubagentRole{Prompt: "review", Reasoning: tc.role}, nil }
++					if mode == "workflow" {
++						_, _, err := parent.runWorkflowAgent(ctx, workflow.AgentRequest{Prompt: "inspect", Effort: tc.requested, Options: workflow.AgentOptions{Role: "review"}})
++						if err != nil {
++							t.Fatal(err)
++						}
++					} else {
++						args, _ := json.Marshal(map[string]any{"role": "review", "prompt": "inspect", "effort": tc.requested, "background": mode == "background", "worktree": false})
++						if _, err := findTool(t, parent, "subagent").Run(ctx, args); err != nil {
++							t.Fatal(err)
++						}
++						if mode == "background" {
++							for _, task := range parent.Tasks().List() {
++								select {
++								case <-task.Done:
++								case <-ctx.Done():
++									t.Fatal(ctx.Err())
++								}
++							}
++						}
++					}
++					select {
++					case got := <-requests:
++						if got != tc.want {
++							t.Fatalf("parent=%s role=%s tool=%s: upstream got %q, want %q", tc.parent, tc.role, tc.requested, got, tc.want)
++						}
++					case <-ctx.Done():
++						t.Fatal(ctx.Err())
++					}
++				}
++			})
++		}
++	}
++}
++
++func TestOpenAgentRoleReasoningQueuedChildren(t *testing.T) {
++	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
++	defer cancel()
++	requests := make(chan string, 3)
++	advance := make(chan struct{})
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		var req ai.Request
++		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
++			t.Error(err)
++			return
++		}
++		requests <- req.ReasoningEffort
++		select {
++		case <-advance:
++		case <-r.Context().Done():
++			return
++		}
++		w.Header().Set("Content-Type", "text/event-stream")
++		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
++	}))
++	defer server.Close()
++	defer cancel()
++	parent := New(ai.New(server.URL, "fixture"), "parent", 100, "parent", WithRequiredSubagentRole(true))
++	parent.Effort = "xhigh"
++	parent.ResolveRole = func(string) (SubagentRole, error) { return SubagentRole{Prompt: "review"}, nil }
++	defer parent.Tasks().CancelRunning()
++	for i := 0; i < 3; i++ {
++		args, _ := json.Marshal(map[string]any{"role": "review", "description": fmt.Sprintf("child %d", i), "prompt": "inspect", "effort": "high", "background": true, "worktree": false})
++		if _, err := findTool(t, parent, "subagent").Run(ctx, args); err != nil {
++			t.Fatal(err)
++		}
++	}
++	tasks := parent.Tasks().List()
++	queued := 0
++	for _, task := range tasks {
++		if task.DisplayStatus() == TaskQueued {
++			queued++
++		}
++	}
++	if len(tasks) != 3 || queued != 2 {
++		t.Fatalf("tasks=%d queued=%d, want 3/2", len(tasks), queued)
++	}
++	for range tasks {
++		select {
++		case got := <-requests:
++			if got != "xhigh" {
++				t.Fatalf("queued child requested %q, want xhigh", got)
++			}
++		case <-ctx.Done():
++			t.Fatal(ctx.Err())
++		}
++		select {
++		case advance <- struct{}{}:
++		case <-ctx.Done():
++			t.Fatal(ctx.Err())
++		}
++	}
++	for _, task := range tasks {
++		select {
++		case <-task.Done:
++		case <-ctx.Done():
++			t.Fatal(ctx.Err())
++		}
++	}
++}
+diff --git a/internal/agent/subagent.go b/internal/agent/subagent.go
+index e04f66e..c41b726 100644
+--- a/internal/agent/subagent.go
++++ b/internal/agent/subagent.go
+@@ -81,9 +81,14 @@ func (a *Agent) newSub(o SubModel) *Agent {
+ 	if o.MaxTokens == 0 {
+ 		o.MaxTokens = a.MaxTokens
+ 	}
+-	if effort == "" {
++	// A role's empty effort means inherit the parent turn, including an empty
++	// parent default. Model defaults must not override this user selection.
++	if effort == "" && roleID == "" {
+ 		effort = o.Effort
+ 	}
++	if effort == "" {
++		effort = a.Effort
++	}
+ 	if o.ContextLimit == 0 {
+ 		o.ContextLimit = a.ContextLimit
+ 	}
+@@ -129,11 +134,7 @@ func (a *Agent) newSub(o SubModel) *Agent {
+ 	sub.hostTools = sub.inheritedTools(a.hostTools)
+ 	a.toolsMu.Unlock()
+ 
+-	if effort != "" {
+-		sub.Effort = effort
+-	} else {
+-		sub.Effort = a.Effort
+-	}
++	sub.Effort = effort
+ 	sub.ContextLimit = o.ContextLimit
+ 
+ 	sub.Tasks().SetSessionID(a.SessionIDValue())
+@@ -190,7 +191,7 @@ func taskTool(parent *Agent) tools.Tool {
+ 	return tools.Tool{
+ 		Def: ai.NewTool("subagent",
+ 			"Launch a subagent to handle a self-contained task with its own fresh context. It inherits your available execution tools, including custom, MCP, and plugin tools, but not parent-session tools for questions, task orchestration, todos, or memory. It returns only its final report. Use it for context-heavy exploration or work that can be described completely up front. You may submit multiple subagents in one message. This session runs one child at a time in queue order. With background=true you can keep working and the report arrives automatically as a message when it finishes, starting a new turn if yours has already ended (do NOT poll or wait for it; subagent_steer can send mid-course corrections). "+routing,
+-			`{"type":"object","properties":{`+role+`,"description":{"type":"string","description":"Short 3-8 word summary of the task"},"prompt":{"type":"string","description":"Complete instructions for the subagent; it cannot ask follow-up questions"},"background":{"type":"boolean","description":"Run concurrently and get notified on completion (default false = block until done)"},"model":{"type":"string","description":"Optional model to run the subagent on (a configured model name or catalog id); omit for the default"},"provider":{"type":"string","description":"Optional provider for the model override; omit for its default routing"},"effort":{"type":"string","description":"Optional reasoning effort for THIS subagent (e.g. \"low\", \"medium\", \"high\", \"xhigh\"); omit to inherit yours. Raise it for a deep-reasoning verification pass on a stronger model."},"worktree":{"type":"boolean","description":"Run the subagent in its own git worktree so its file edits stay isolated from yours and from other subagents (default: the session's worktreeSubagents setting). Use true for parallel EDITING subagents; leave false for read-only/exploration tasks (worktree is wasted) or when the subagent needs the parent's uncommitted changes."}},"required":`+required+`}`),
++			`{"type":"object","properties":{`+role+`,"description":{"type":"string","description":"Short 3-8 word summary of the task"},"prompt":{"type":"string","description":"Complete instructions for the subagent; it cannot ask follow-up questions"},"background":{"type":"boolean","description":"Run concurrently and get notified on completion (default false = block until done)"},"model":{"type":"string","description":"Optional model to run the subagent on (a configured model name or catalog id); omit for the default"},"provider":{"type":"string","description":"Optional provider for the model override; omit for its default routing"},"effort":{"type":"string","description":"Optional reasoning effort only when no role is selected. With a role, its configured effort is authoritative; an inherited role always uses the parent turn's effort. This argument is ignored for roles."},"worktree":{"type":"boolean","description":"Run the subagent in its own git worktree so its file edits stay isolated from yours and from other subagents (default: the session's worktreeSubagents setting). Use true for parallel EDITING subagents; leave false for read-only/exploration tasks (worktree is wasted) or when the subagent needs the parent's uncommitted changes."}},"required":`+required+`}`),
+ 		Run: func(ctx context.Context, args json.RawMessage) (string, error) {
+ 			var a struct {
+ 				Role        string `json:"role"`
+@@ -412,15 +413,15 @@ func (a *Agent) resolveSubagentRole(id, model, provider, effort string) (SubMode
+ 		if role.Model != "" {
+ 			model, provider = role.Model, role.Provider
+ 		}
+-		if role.Reasoning != "" {
+-			effort = role.Reasoning
+-		}
++		// An empty role setting explicitly selects inheritance; it must also
++		// discard any effort supplied by the model's tool call.
++		effort = role.Reasoning
+ 	}
+ 	o, err := a.resolveSub(model, provider)
+ 	if err != nil {
+ 		return SubModel{}, err
+ 	}
+-	if effort != "" {
++	if id != "" || effort != "" {
+ 		o.Effort = effort
+ 	}
+ 	o.RolePrompt = role.Prompt
