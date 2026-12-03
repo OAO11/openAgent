@@ -71,7 +71,7 @@ function parseArguments(argv) {
     };
     if (flag === "--repeat") options.repeat = Math.max(1, Number(take()) || 1);
     else if (flag === "--update") options.update = true;
-    else if (flag === "--json") options.json = path.resolve(take());
+    else if (flag === "--json") options.json = outputFile(take());
     else throw new Error(`unknown option: ${flag}`);
   }
   return options;
@@ -114,6 +114,7 @@ export function calibrate(rounds = 9) {
 function runBench(script, args = []) {
   const result = spawnSync(process.execPath, [script, ...args], {
     cwd: appRoot,
+    env: buildTempEnvironment(process.env, ensureBuildTemp()),
     encoding: "utf8",
     maxBuffer: 16 * 1024 * 1024,
   });

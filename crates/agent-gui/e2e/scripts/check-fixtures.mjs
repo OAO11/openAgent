@@ -15,6 +15,9 @@ async function put(path, text = "not an executable") {
   await writeFile(path, text, { flag: "wx" });
   return path;
 }
+await mkdir(join(checkout, "scripts"), { recursive: true });
+await cp(new URL("../../../../scripts/build-temp.mjs", import.meta.url), join(checkout, "scripts/build-temp.mjs"));
+process.env.OPENAGENT_BUILD_WORKSPACE = root;
 await mkdir(join(suite, "support"), { recursive: true });
 for (const file of ["wdio.conf.mjs", "support/env.mjs", "support/fake-provider.mjs"]) await cp(join(e2eDir, file), join(suite, file));
 // Replace only OS process creation and readiness probes in the scratch copy.
@@ -29,8 +32,10 @@ for (const key of ["OPENAGENT_HOME", "OPENAGENT_CONFIG_DIR", "LIVEAGENT_HOME", "
 process.env.E2E_TAURI_DRIVER = await put(join(root, "tools/tauri-driver.exe"));
 process.env.E2E_MSEDGEDRIVER = await put(join(root, "tools/msedgedriver.exe"));
 process.env.E2E_CHROMEDRIVER = await put(join(root, "tools/chromedriver.exe"));
-process.env.E2E_KBRAIN_BINARY = await put(join(checkout, "tools/k-brain.exe"));
-const app = await put(join(checkout, "target/debug/openAgent.exe"));
+const backend = await put(join(root, "tmp/kbrain/binaries/k-brain-x86_64-pc-windows-msvc.exe"));
+delete process.env.E2E_KBRAIN_BINARY;
+delete process.env.LIVEAGENT_KBRAIN_BINARY;
+const app = await put(join(root, "tmp/target/debug/openAgent.exe"));
 const helpers = await import(fixture("support/env.mjs"));
 process.env.E2E_RUN_ID = helpers.newRun();
 const run = helpers.runPath();
@@ -46,8 +51,12 @@ process.env.E2E_RUN_ID = id;
 process.env.E2E_RUN_DIR = dirname(sentinel);
 assert.throws(helpers.newRun, /Custom scratch/);
 delete process.env.E2E_RUN_DIR;
+assert.equal(helpers.resolveKBrainBinary(), backend);
+process.env.E2E_KBRAIN_BINARY = backend;
+process.env.E2E_APP_BINARY = join(checkout, "target/debug/openAgent.exe");
+assert.throws(helpers.appBinary, /debug binary/);
 process.env.E2E_APP_BINARY = join(root, "installed/openAgent.exe");
-assert.throws(helpers.appBinary, /checkout debug/);
+assert.throws(helpers.appBinary, /shared tmp debug/);
 delete process.env.E2E_APP_BINARY;
 const edge = process.env.E2E_MSEDGEDRIVER;
 process.env.E2E_MSEDGEDRIVER = join(root, "missing/msedgedriver.exe");

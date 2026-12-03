@@ -6,10 +6,38 @@ import { test } from "node:test";
 import { buildTempEnvironment, newBuildTemp } from "../build-temp.mjs";
 import { root } from "./prepare-kbrain.mjs";
 
+test("Tauri outputs resolve to the same sibling tmp as the build scripts", () => {
+  const tauriDir = join(root, "crates", "agent-gui", "src-tauri");
+  const config = JSON.parse(readFileSync(join(tauriDir, "tauri.conf.json"), "utf8"));
+  const tmp = join(root, "..", "tmp");
+  assert.equal(join(tauriDir, config.build.frontendDist), join(tmp, "result", "gui"));
+  assert.deepEqual(config.bundle.externalBin.map(name => join(tauriDir, name)),
+    ["k-brain", "k-brain-computer"].map(name => join(tmp, "kbrain", "binaries", name)));
+});
+
+test("schema setup uses a reusable junction and preserves unknown files", t => {
+  const checkout = fixture(t);
+  const schemas = join(checkout, "crates", "agent-gui", "src-tauri", "gen", "schemas");
+  for (const file of ["build-temp.mjs", "prepare-tauri-schemas.mjs"]) {
+    copyFileSync(join(root, "scripts", file), join(checkout, "scripts", file));
+  }
+  const setup = () => run(process.execPath, ["scripts/prepare-tauri-schemas.mjs"], checkout);
+  mkdirSync(schemas, { recursive: true });
+  const note = join(schemas, "notes.txt");
+  writeFileSync(note, "preserve");
+  assert.notEqual(setup().status, 0);
+  assert.equal(readFileSync(note, "utf8"), "preserve");
+  renameSync(note, join(checkout, "notes.txt"));
+  for (let n = 0; n < 2; n++) { const result = setup(); assert.equal(result.status, 0, result.stderr); }
+  writeFileSync(join(schemas, "capabilities.json"), "fixture");
+  assert.equal(readFileSync(join(checkout, "..", "tmp", "tauri", "schemas", "capabilities.json"), "utf8"), "fixture");
+});
+
 const keys = ["TEMP", "TMP", "TMPDIR", "GOTMPDIR"];
 function fixture(t) {
-  const dir = newBuildTemp("tmp-test-");
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const workspace = newBuildTemp("tmp-test-");
+  t.after(() => rmSync(workspace, { recursive: true, force: true }));
+  const dir = join(workspace, "checkout");
   mkdirSync(join(dir, "scripts", "release"), { recursive: true });
   return dir;
 }
@@ -30,11 +58,11 @@ test("workspace build forwards arguments and refuses a redirected tmp", (t) => {
   const build = () => run(process.execPath, [join(dir, "scripts/build-pnpm.mjs"), ...args], join(dir, "scripts"), { npm_execpath: stub });
   const result = build();
   assert.equal(result.status, 0, result.stderr);
-  const tmp = join(dir, "tmp");
+  const tmp = join(dir, "..", "tmp");
   assert.deepEqual(JSON.parse(result.stdout), [args, keys.map(() => tmp)]);
   // Only this fixture's initially empty tmp is replaced; the real project tmp is never changed.
   renameSync(tmp, join(dir, "original-tmp"));
-  symlinkSync(join(dir, "scripts"), tmp, process.platform === "win32" ? "junction" : "dir");
+  symlinkSync(join(dir, "scripts"), tmp, "junction");
   const refused = build();
   assert.notEqual(refused.status, 0);
   assert.match(refused.stderr, /Expected a real directory/);
@@ -50,7 +78,7 @@ test("a nested checkout can use its containing workspace's tmp", (t) => {
   const accepted = check(dir);
   assert.equal(accepted.status, 0, accepted.stderr);
   assert.equal(accepted.stdout.trim(), join(dir, "tmp"));
-  for (const invalid of ["..", join(checkout, "elsewhere")]) assert.notEqual(check(invalid).status, 0);
+  for (const invalid of ["..", checkout, join(checkout, "elsewhere")]) assert.notEqual(check(invalid).status, 0);
   if (process.platform === "win32") {
     const ps = join(checkout, "scripts/release/new-windows-build-temp.ps1");
     copyFileSync(join(root, "scripts/release/windows-build-environment.mjs"), join(checkout, "scripts/release/windows-build-environment.mjs"));
@@ -70,7 +98,7 @@ test("Windows release sets tmp before version checking and restores the caller o
 $ErrorActionPreference = 'Stop'
 $old = $env:TEMP
 function node {
-  if ((Split-Path $env:TEMP -Parent) -ne (Join-Path $old 'tmp') -or !(Test-Path -LiteralPath $env:TEMP -PathType Container)) { throw 'wrong release temp' }
+  if ((Split-Path $env:TEMP -Parent) -ne (Join-Path (Split-Path $old -Parent) 'tmp') -or !(Test-Path -LiteralPath $env:TEMP -PathType Container)) { throw 'wrong release temp' }
   foreach ($key in 'TMP','TMPDIR','GOTMPDIR') { if ([Environment]::GetEnvironmentVariable($key) -ne $env:TEMP) { throw "wrong child $key" } }
   throw 'fixture reached version check'
 }
@@ -86,6 +114,6 @@ foreach ($key in 'TEMP','TMP','TMPDIR','GOTMPDIR') { if ([Environment]::GetEnvir
   const tmp = lines[0].slice("TEMP=".length);
   const values = Object.fromEntries(lines.map(line => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
   for (const key of keys) assert.equal(values[key], tmp);
-  assert.equal(values.GOCACHE, join(dir, "tmp", "go", "build"));
-  assert.ok(tmp.startsWith(join(dir, "tmp", "w-")) && existsSync(tmp));
+  assert.equal(values.GOCACHE, join(dir, "..", "tmp", "go", "build"));
+  assert.ok(tmp.startsWith(join(dir, "..", "tmp", "w-")) && existsSync(tmp));
 });

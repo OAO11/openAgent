@@ -71,8 +71,8 @@ export function parseArguments(argv) {
       options.browsers = [browser];
     } else if (flag === "--runs") options.runs = Math.max(1, Number(take()) || 1);
     else if (flag === "--kbrain-url") options.kbrainUrl = take().replace(/\/+$/, "");
-    else if (flag === "--json") options.json = path.resolve(take());
-    else if (flag === "--screenshot") options.screenshot = path.resolve(take());
+    else if (flag === "--json") options.json = outputFile(take());
+    else if (flag === "--screenshot") options.screenshot = outputFile(take());
     else if (flag === "--timeout") options.timeoutMs = Number(take());
     else if (flag === "--cpu-throttle") options.cpuThrottle = Math.max(1, Number(take()) || 1);
     else throw new Error(`unknown option: ${flag}`);
@@ -246,7 +246,7 @@ function classifyConsole(text) {
 }
 
 async function runOnce(playwright, browserName, options, origin, chunks) {
-  const browser = await playwright[browserName].launch({ headless: true, executablePath: process.env.CHROME_PATH || undefined });
+  const browser = await playwright[browserName].launch({ env: buildTempEnvironment(process.env), headless: true, executablePath: process.env.CHROME_PATH || undefined });
   const context = await browser.newContext({ viewport: { width: 1280, height: 860 } });
   await routeBackend(context, options.kbrainUrl, origin);
   const page = await context.newPage();
@@ -362,7 +362,7 @@ async function runOnce(playwright, browserName, options, origin, chunks) {
   if (errorBoundary) problems.push(`error boundary visible: ${errorBoundary}`);
 
   if (options.screenshot && mainUi) {
-    const file = options.screenshot.replace(/(\.png)?$/, `-${browserName}.png`);
+    const file = outputFile(options.screenshot.replace(/(\.png)?$/, `-${browserName}.png`));
     await page.screenshot({ path: file });
   }
 
@@ -400,6 +400,9 @@ export async function main(argv = process.argv.slice(2)) {
   if (!existsSync(path.join(options.dist, "index.html"))) {
     throw new Error(`no index.html in ${options.dist}; build the frontend first`);
   }
+  const temp = ensureBuildTemp();
+  // Playwright allocates the browser profile in its Node process before launch.
+  Object.assign(process.env, { TEMP: temp, TMP: temp, TMPDIR: temp });
   const playwright = await loadPlaywright();
   const server = await serveDist(options.dist, options.apiPrefixes);
   const origin = `http://127.0.0.1:${server.address().port}`;

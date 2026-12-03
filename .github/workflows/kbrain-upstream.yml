@@ -60,7 +60,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: candidate-backend-lock
-          path: candidate
+          path: ${{ env.TEMP }}/candidate
       - name: Prepare candidate or resume an unpublished tag
         shell: pwsh
         run: |
@@ -69,10 +69,10 @@ jobs:
           if ($existingTag) {
             git checkout --detach $env:RELEASE_TAG
             if ($LASTEXITCODE -ne 0) { throw 'Cannot resume release tag' }
-            node -e "const fs=require('fs'),assert=require('assert/strict');assert.deepEqual(JSON.parse(fs.readFileSync('candidate/kbrain.lock.json')),JSON.parse(fs.readFileSync('scripts/release/kbrain.lock.json')))"
+            node -e "const fs=require('fs'),assert=require('assert/strict');assert.deepEqual(JSON.parse(fs.readFileSync(require('path').join(process.env.TEMP,'candidate/kbrain.lock.json'))),JSON.parse(fs.readFileSync('scripts/release/kbrain.lock.json')))"
             if ($LASTEXITCODE -ne 0) { throw 'Existing tag has different backend sources; refusing replacement' }
           } else {
-            Copy-Item -LiteralPath candidate/kbrain.lock.json -Destination scripts/release/kbrain.lock.json
+            Copy-Item -LiteralPath (Join-Path $env:TEMP 'candidate/kbrain.lock.json') -Destination scripts/release/kbrain.lock.json
           }
       - uses: actions/setup-node@v6
         with:
@@ -121,7 +121,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: openAgent-Windows-x64
-          path: dist/releases/${{ needs.inspect.outputs.tag }}/*
+          path: ../tmp/result/releases/${{ needs.inspect.outputs.tag }}/*
           if-no-files-found: error
       - name: Publish verified source and signed update
         shell: pwsh
@@ -155,7 +155,7 @@ jobs:
             gh release create $env:RELEASE_TAG --verify-tag --draft --title "openAgent $env:RELEASE_TAG" --notes-file $notes
             if ($LASTEXITCODE -ne 0) { throw 'Draft creation failed' }
           }
-          $assets = @(Get-ChildItem "dist/releases/$env:RELEASE_TAG" -File | Select-Object -ExpandProperty FullName)
+          $assets = @(Get-ChildItem "../tmp/result/releases/$env:RELEASE_TAG" -File | Select-Object -ExpandProperty FullName)
           gh release upload $env:RELEASE_TAG @assets --clobber
           if ($LASTEXITCODE -ne 0) { throw 'Draft upload failed' }
           $published = gh release view $env:RELEASE_TAG --json assets | ConvertFrom-Json

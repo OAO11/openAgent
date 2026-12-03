@@ -36,13 +36,11 @@ export async function startProcess(command, args, { env, cwd, logFile, name = co
     exited,
     async stop(timeoutMs = 5000) {
       if (child.exitCode === null && child.signalCode === null) {
-        if (process.platform === "win32") {
-          // The driver owns native-driver/app descendants; pnpm owns Vite.
-          // Never kill by image name: the user's installed app may be running.
-          const kill = spawn(join(process.env.SystemRoot, "System32", "taskkill.exe"), ["/PID", String(child.pid), "/T", "/F"], { env, windowsHide: true, stdio: "ignore" });
-          const [code] = await once(kill, "exit");
-          if (code && child.exitCode === null && child.signalCode === null) throw new Error(`Could not stop owned process tree ${child.pid}`);
-        } else child.kill("SIGTERM");
+        // The driver owns native-driver/app descendants; pnpm owns Vite.
+        // Never kill by image name: the user's installed app may be running.
+        const kill = spawn(join(process.env.SystemRoot, "System32", "taskkill.exe"), ["/PID", String(child.pid), "/T", "/F"], { env, windowsHide: true, stdio: "ignore" });
+        const [code] = await once(kill, "exit");
+        if (code && child.exitCode === null && child.signalCode === null) throw new Error(`Could not stop owned process tree ${child.pid}`);
         const done = await Promise.race([exited.then(() => true), sleep(timeoutMs).then(() => false)]);
         if (!done) {
           child.kill("SIGKILL");

@@ -142,7 +142,8 @@ async function prepareOne({ source, destination, expectedHash, url, cacheKey, la
     data = await readFile(source);
     if (!data.length) throw new Error(`Local K-brain ${label} binary is empty`);
   } else if (expectedHash && cacheKey) {
-    const cache = join(root, ".liveagent/kbrain-cache", expectedHash, cacheKey);
+    requireSha256(expectedHash, label);
+    const cache = join(ensureBuildDir("kbrain", "cache", expectedHash), cacheKey);
     try {
       data = await readFile(cache);
       checkHash(data, expectedHash, cache);

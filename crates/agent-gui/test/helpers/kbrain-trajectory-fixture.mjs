@@ -76,10 +76,8 @@ export async function startTrajectoryFixture(t, { includeChild = false } = {}) {
       } else {
         assert.ok(names.includes("bash"));
         toolCall(response, "bash", {
-          shell: process.platform === "win32" ? "powershell" : "bash",
-          command: process.platform === "win32"
-            ? `Write-Output '${marker}' # request-${input.messages.length}`
-            : `printf '${marker}\\n' # request-${input.messages.length}`,
+          shell: "powershell",
+          command: `Write-Output '${marker}' # request-${input.messages.length}`,
         }, child ? "child-bash" : "trajectory-call");
       }
     } catch (error) {

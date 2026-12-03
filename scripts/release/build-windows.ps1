@@ -9,14 +9,18 @@ foreach ($target in @($env:CARGO_BUILD_TARGET, $env:TAURI_ENV_TARGET_TRIPLE)) {
     if ($target -and $target -ne 'x86_64-pc-windows-msvc') { throw "Unsupported Windows release target: $target" }
 }
 $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
-$tempKeys = 'TEMP','TMP','TMPDIR','GOTMPDIR'
 $previous = @{}
-foreach ($key in $tempKeys + @('TAURI_SIGNING_PRIVATE_KEY','TAURI_SIGNING_PRIVATE_KEY_PASSWORD','LIVEAGENT_APP_VERSION','LIVEAGENT_KBRAIN_RELEASE','OPENAGENT_RELEASE_TAG','GITHUB_REPOSITORY','NODE_USE_ENV_PROXY')) {
+foreach ($key in @('TAURI_SIGNING_PRIVATE_KEY','TAURI_SIGNING_PRIVATE_KEY_PASSWORD','LIVEAGENT_APP_VERSION','LIVEAGENT_KBRAIN_RELEASE','OPENAGENT_RELEASE_TAG','GITHUB_REPOSITORY','NODE_USE_ENV_PROXY')) {
     $previous[$key] = [Environment]::GetEnvironmentVariable($key, 'Process')
 }
 try {
-    $scratch = & (Join-Path $PSScriptRoot 'new-windows-build-temp.ps1')
-    foreach ($key in $tempKeys) { [Environment]::SetEnvironmentVariable($key, $scratch, 'Process') }
+    $json = & node.exe (Join-Path $PSScriptRoot 'windows-build-environment.mjs')
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot initialize project build directories' }
+    foreach ($entry in ($json | ConvertFrom-Json).PSObject.Properties) {
+        $previous[$entry.Name] = [Environment]::GetEnvironmentVariable($entry.Name, 'Process')
+        [Environment]::SetEnvironmentVariable($entry.Name, $entry.Value, 'Process')
+    }
+    $scratch = $env:TEMP
     $versionOutput = & node (Join-Path $PSScriptRoot 'prepare-app-version-from-tag.mjs') $Tag --json
     if ($LASTEXITCODE -ne 0) { throw 'Invalid release tag' }
     $version = $versionOutput | ConvertFrom-Json
@@ -30,19 +34,19 @@ try {
     $env:NODE_USE_ENV_PROXY = '1'
     Push-Location $repo
     try {
-        $overlay = 'crates/agent-gui/src-tauri/tauri.version.generated.conf.json'
+        $overlay = Join-Path $scratch 'tauri.version.generated.conf.json'
         & node scripts/release/prepare-app-version-from-tag.mjs $Tag --tauri-config $overlay
         if ($LASTEXITCODE -ne 0) { throw 'Version configuration failed' }
         & node scripts/release/prepare-kbrain.mjs --release
         if ($LASTEXITCODE -ne 0) { throw 'Locked K-brain preparation failed' }
         & node scripts/release/smoke-kbrain.mjs
         if ($LASTEXITCODE -ne 0) { throw 'K-brain version or protocol smoke check failed' }
-        & npx.cmd --yes pnpm@10.32.1 --filter liveagent tauri build --target x86_64-pc-windows-msvc --bundles nsis --config src-tauri/tauri.windows.release.conf.json --config src-tauri/tauri.version.generated.conf.json
+        & npx.cmd --yes pnpm@10.32.1 --filter liveagent tauri build --target x86_64-pc-windows-msvc --bundles nsis --config src-tauri/tauri.windows.release.conf.json --config $overlay
         if ($LASTEXITCODE -ne 0) { throw 'Windows Setup build failed' }
         $buildTempRoot = Split-Path -Parent $scratch
         $installer = Join-Path $buildTempRoot "target/x86_64-pc-windows-msvc/release/bundle/nsis/openAgent_$($version.appVersion)_x64-setup.exe"
         if (!(Test-Path -LiteralPath ($installer+'.sig'))) { throw 'Signed updater installer is missing' }
-        $output = if ($env:OPENAGENT_BUILD_WORKSPACE) { Join-Path $buildTempRoot "result/releases/$Tag" } else { Join-Path $repo "dist/releases/$Tag" }
+        $output = Join-Path $buildTempRoot "result/releases/$Tag"
         if ((Test-Path -LiteralPath $output) -and (Get-ChildItem -LiteralPath $output -Force)) { throw 'Refusing nonempty release output directory' }
         New-Item -ItemType Directory -Force $output | Out-Null
         $name = "openAgent-$Tag-Windows-x64-Setup.exe"

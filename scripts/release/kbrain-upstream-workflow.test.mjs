@@ -46,9 +46,9 @@ function fixture(t) {
   const cwd = mkdtempSync(join(fixtures, 'repo-'));
   t.diagnostic(`Git fixture: ${cwd}`);
   mkdirSync(join(cwd, 'scripts/release'), { recursive: true });
-  mkdirSync(join(cwd, 'candidate'));
+  mkdirSync(join(cwd, 'tmp/candidate'), { recursive: true });
   writeFileSync(join(cwd, 'scripts/release/kbrain.lock.json'), JSON.stringify(original));
-  writeFileSync(join(cwd, 'candidate/kbrain.lock.json'), JSON.stringify(candidate, null, 2));
+  writeFileSync(join(cwd, 'tmp/candidate/kbrain.lock.json'), JSON.stringify(candidate, null, 2));
   writeFileSync(join(cwd, 'prepare.ps1'), runnerScript);
   git(cwd, 'init', '--initial-branch=main');
   git(cwd, 'config', 'user.name', 'Workflow test');
@@ -61,6 +61,7 @@ function fixture(t) {
 function prepare(cwd, extraEnv = {}) {
   return run('pwsh', ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', 'prepare.ps1'], cwd, {
     RELEASE_TAG: tag,
+    TEMP: join(cwd, 'tmp'), TMP: join(cwd, 'tmp'),
     ...extraEnv,
   });
 }

@@ -726,8 +726,6 @@ fn find_stdbuf_near(shell: &Path) -> Option<PathBuf> {
             dirs.push(grand.join("usr").join("bin"));
         }
     }
-    dirs.push(PathBuf::from("/usr/bin"));
-    dirs.push(PathBuf::from("/bin"));
     for dir in dirs {
         for name in names {
             let candidate = dir.join(name);

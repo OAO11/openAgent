@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { ensureBuildTemp } from "../build-temp.mjs";
 import { join } from "node:path";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -21,7 +21,7 @@ async function executable(path, data) {
 
 test("Tauri base and release configs retain both external binaries and preparation hooks", async () => {
   const result = await verifyTauriConfiguration();
-  assert.deepEqual(result.externalBin, ["../../../tmp/kbrain/binaries/k-brain", "../../../tmp/kbrain/binaries/k-brain-computer"]);
+  assert.deepEqual(result.externalBin, ["../../../../tmp/kbrain/binaries/k-brain", "../../../../tmp/kbrain/binaries/k-brain-computer"]);
   assert.match(result.beforeDevCommand, /prepare:kbrain/);
   assert.match(result.beforeBuildCommand, /prepare:kbrain/);
 });
@@ -51,7 +51,7 @@ test("release delegates K-brain to locked preparation and verifies the signed ar
 });
 
 test("prepared backend and computer helper receipts use the locked target and checksums", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "liveagent-kbrain-package-"));
+  const directory = await mkdtemp(join(ensureBuildTemp(), "liveagent-kbrain-package-"));
   try {
     const backend = Buffer.from("backend fixture");
     const computer = Buffer.from("computer fixture");
@@ -78,7 +78,7 @@ test("packaging rejects a non-x64 target before reading sidecars", async () => {
 });
 
 test("verifies the Windows portable layout and rejects duplicate backend files", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "liveagent-kbrain-portable-"));
+  const directory = await mkdtemp(join(ensureBuildTemp(), "liveagent-kbrain-portable-"));
   const windowsLock = join(directory, "windows-lock.json");
   try {
     const manifest = JSON.parse(await readFile(lock, "utf8"));

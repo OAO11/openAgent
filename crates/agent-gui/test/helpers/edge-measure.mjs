@@ -1,24 +1,23 @@
 // 真实几何：把 jsdom 渲染出的真实组件 markup 套上构建产物 CSS，在无头 Edge 里量。
-// 需要 Edge 与 crates/agent-gui/dist 的构建 CSS；缺任一项时
+// 需要 Edge 与 ../tmp/result/gui 的构建 CSS；缺任一项时
 // edgeMeasureSkip 给出跳过原因。320 = MIN_CONVERSATION_PANE_WIDTH（分屏最窄 Pane）。
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { newBuildTemp } from "../../../../scripts/build-temp.mjs";
+import { buildTempRoot, newBuildTemp } from "../../../../scripts/build-temp.mjs";
 import { join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 
 const EDGE = [
   "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
   "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
 ].find((p) => existsSync(p));
 
-function distCss(relDir) {
-  const dir = fileURLToPath(new URL(`../../../${relDir}/`, import.meta.url));
+function distCss(dir) {
   if (!existsSync(dir)) return null;
   const file = readdirSync(dir).find((f) => /^index-.*\.css$/.test(f));
   return file ? pathToFileURL(join(dir, file)).href : null;
 }
-const GUI_CSS = distCss("agent-gui/dist/assets");
+const GUI_CSS = distCss(join(buildTempRoot, "result", "gui", "assets"));
 
 export const edgeMeasureSkip = !EDGE || !GUI_CSS ? "needs Edge and built dist CSS" : false;
 

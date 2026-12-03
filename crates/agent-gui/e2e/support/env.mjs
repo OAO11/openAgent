@@ -1,5 +1,6 @@
 // Local-only E2E paths. No directory supplied by the environment is ever emptied.
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, statSync } from "node:fs";
+import { buildTempRoot, newBuildTemp } from "../../../../scripts/build-temp.mjs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { basename, delimiter, dirname, isAbsolute, join, parse, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,7 +9,7 @@ import { FAKE_MODEL_ID, FAKE_PROVIDER_ID } from "./fake-provider.mjs";
 export const e2eDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const guiDir = dirname(e2eDir);
 export const repoRoot = resolve(guiDir, "../..");
-const scratch = resolve(repoRoot, "../tmp");
+const scratch = buildTempRoot;
 export const target = process.env.E2E_TARGET ?? "tauri";
 if (!["web", "tauri"].includes(target)) throw new Error(`Unknown E2E_TARGET: ${target}`);
 if (process.platform !== "win32" || process.arch !== "x64") throw new Error("E2E tests require Windows x64");
@@ -21,9 +22,7 @@ function noRedirect(path) {
 export function newRun() {
   if (process.env.E2E_RUN_DIR || process.env.E2E_ARTIFACTS_DIR) throw new Error("Custom scratch/artifact paths are not supported");
   noRedirect(dirname(scratch));
-  mkdirSync(scratch, { recursive: true });
-  noRedirect(scratch);
-  return basename(mkdtempSync(join(scratch, "desktop-e2e-")));
+  return basename(noRedirect(newBuildTemp("desktop-e2e-")));
 }
 
 export function runPath() {
@@ -45,16 +44,16 @@ export const catalogUrl = `http://127.0.0.1:${ports.provider}${catalogPath}`;
 export const toolMarkerFile = () => join(runPath(), "tool-marker.txt");
 
 export function appBinary() {
-  const checkoutApp = join(repoRoot, "target", "debug", "openAgent.exe");
+  const checkoutApp = join(scratch, "target", "debug", "openAgent.exe");
   const path = process.env.E2E_APP_BINARY || checkoutApp;
   const staged = /^desktop-e2e-[A-Za-z0-9]{6}\/target\/debug\/openAgent\.exe$/i.test(relative(scratch, path).replaceAll("\\", "/"));
-  if (!isAbsolute(path) || (!staged && relative(checkoutApp, path))) throw new Error(`Only the checkout debug binary or an E2E scratch debug build is allowed: ${path}`);
+  if (!isAbsolute(path) || (!staged && relative(checkoutApp, path))) throw new Error(`Only the shared tmp debug binary or an E2E scratch debug build is allowed: ${path}`);
   return noRedirect(path);
 }
 
 export function resolveKBrainBinary() {
   const name = "k-brain-x86_64-pc-windows-msvc.exe";
-  const path = process.env.E2E_KBRAIN_BINARY || process.env.LIVEAGENT_KBRAIN_BINARY || join(guiDir, "src-tauri", "binaries", name);
+  const path = process.env.E2E_KBRAIN_BINARY || process.env.LIVEAGENT_KBRAIN_BINARY || join(scratch, "kbrain", "binaries", name);
   const canonical = realpathSync.native(path);
   const allowed = [repoRoot, scratch].some(root => {
     const rel = relative(root, canonical);
@@ -81,7 +80,7 @@ export function pnpmCommand() {
   const cli = [process.env.npm_execpath, ...(process.env.PATH ?? "").split(delimiter).filter(isAbsolute).map(p => join(p, "node_modules/pnpm/bin/pnpm.cjs"))]
     .find(p => p && isAbsolute(p) && /pnpm\.c?js$/i.test(p) && existsSync(p));
   if (cli) return [process.execPath, cli];
-  return [localTool("E2E_PNPM_BINARY", process.platform === "win32" ? "pnpm.exe" : "pnpm")];
+  return [localTool("E2E_PNPM_BINARY", "pnpm.exe")];
 }
 
 export function kbrainConfig() {

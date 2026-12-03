@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { newBuildTemp } from "../build-temp.mjs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { root } from "./prepare-kbrain.mjs";
@@ -11,7 +11,8 @@ const target = "x86_64-pc-windows-msvc";
 const hash = (data) => createHash("sha256").update(data).digest("hex");
 
 test("prepare CLI builds a cold patched artifact when the builder imports preparation helpers", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "openagent-cold-prepare-"));
+  const workspace = newBuildTemp("openagent-cold-prepare-");
+  const directory = join(workspace, "checkout");
   try {
     const scripts = join(directory, "scripts", "release");
     const patches = join(directory, "patches", "kbrain");
@@ -60,7 +61,7 @@ export async function buildSource(options) {
     assert.equal(run.error, undefined);
     assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
     assert.match(run.stdout, /source-artifact/);
-    const output = join(directory, "tmp/kbrain/binaries");
+    const output = join(workspace, "tmp/kbrain/binaries");
     assert.equal(await readFile(join(output, `k-brain-${target}.exe`), "utf8"), "backend cold artifact");
     assert.equal(await readFile(join(output, `k-brain-computer-${target}.exe`), "utf8"), "computer cold artifact");
     const receipt = JSON.parse(await readFile(join(output, `k-brain-${target}.exe.json`), "utf8"));
@@ -68,7 +69,7 @@ export async function buildSource(options) {
     assert.equal(receipt.origin, "source-artifact");
 
     const nextTarget = "aarch64-pc-windows-msvc";
-    const cache = join(directory, "tmp/kbrain/artifact");
+    const cache = join(workspace, "tmp/kbrain/artifact");
     const recordPath = join(cache, "kbrain-artifact.json");
     const original = await readFile(recordPath, "utf8");
     for (const extra of [[], ["--artifact-dir", cache]]) {
@@ -78,7 +79,7 @@ export async function buildSource(options) {
       assert.equal(await readFile(recordPath, "utf8"), original);
     }
   } finally {
-    await rm(directory, { recursive: true, force: true });
+    await rm(workspace, { recursive: true, force: true });
   }
 });
 

@@ -1,2 +1,6 @@
 [build]
-target-dir = "tmp/target"
+target-dir = "../tmp/target"
+
+[env]
+TEMP = { value = "../tmp", relative = true, force = true }
+TMP = { value = "../tmp", relative = true, force = true }

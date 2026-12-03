@@ -2,6 +2,7 @@
 import { spawnSync } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
+import { buildTempRoot } from "../../../../scripts/build-temp.mjs";
 import { appBinary, catalogUrl, createIsolatedHome, guiDir, newRun, pnpmCommand, runPath } from "../support/env.mjs";
 
 if (process.platform !== "win32" || process.arch !== "x64") throw new Error("build:app needs Windows x64");
@@ -17,7 +18,7 @@ function run(...args) {
   if (result.error) throw result.error;
   if (result.status !== 0) process.exit(result.status ?? 1);
 }
-const frontendDist = process.env.E2E_SKIP_FRONTEND_BUILD ? join(guiDir, "dist") : join(runPath(), "dist");
+const frontendDist = process.env.E2E_SKIP_FRONTEND_BUILD ? join(buildTempRoot, "result", "gui") : join(runPath(), "dist");
 if (!process.env.E2E_SKIP_FRONTEND_BUILD) {
   run("typecheck");
   run("exec", "node", "e2e/scripts/vite.mjs", "build");

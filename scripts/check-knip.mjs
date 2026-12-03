@@ -14,6 +14,7 @@
 // `--report` reads an existing `knip --reporter json` output instead of
 // running knip (used by the tests).
 
+import { buildTempEnvironment, ensureBuildTemp } from "./build-temp.mjs";
 import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";

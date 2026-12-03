@@ -232,7 +232,7 @@ function launchSupervisor(service) {
   const token = randomUUID();
   const supervisor = spawn(process.execPath, [scriptPath, "__run", service, token], {
     detached: true,
-    env: process.env,
+    env: buildTempEnvironment(process.env, ensureBuildTemp()),
     shell: false,
     stdio: ["ignore", log, log],
     windowsHide: true,

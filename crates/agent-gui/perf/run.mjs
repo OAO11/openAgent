@@ -10,12 +10,12 @@
 // numbers without the profiler's own bookkeeping),
 // serves it locally, drives headless Chromium over raw CDP and prints one
 // result row per scenario. All data is synthetic (perf/fixtures.ts).
-// Temporary browser profiles go under $TMPDIR.
+// Temporary browser profiles go under the checkout's sibling tmp directory.
 
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { buildTempEnvironment, buildTempRoot, ensureBuildDir, ensureBuildTemp, newBuildTemp } from "../../../scripts/build-temp.mjs";
+import { buildTempEnvironment, ensureBuildDir, ensureBuildTemp, newBuildTemp } from "../../../scripts/build-temp.mjs";
 import { outputDirectory, outputFile } from "../../../scripts/check-output.mjs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -54,7 +54,7 @@ function build() {
       cwd: appRoot,
       stdio: "inherit",
       windowsHide: true,
-      env: { ...process.env, ...(args.plain ? { PERF_PLAIN: "1" } : {}) },
+      env: { ...buildTempEnvironment(process.env), ...(args.plain ? { PERF_PLAIN: "1" } : {}) },
     },
   );
   if (result.status !== 0) throw new Error("harness build failed");
@@ -77,7 +77,7 @@ function serve(root) {
 
 async function launchChrome() {
   const browser = findChrome();
-  const profile = mkdtempSync(path.join(os.tmpdir(), "openagent-perf-chrome-"));
+  const profile = newBuildTemp("openagent-perf-chrome-");
   const child = spawn(
     browser,
     [
@@ -132,7 +132,7 @@ async function launchChrome() {
       client.close();
       await exited;
       const target = path.resolve(profile);
-      if (path.dirname(target) !== path.resolve(os.tmpdir()) || !path.basename(target).startsWith("openagent-perf-chrome-")) {
+      if (path.dirname(target) !== path.resolve(ensureBuildTemp()) || !path.basename(target).startsWith("openagent-perf-chrome-")) {
         throw new Error("Refusing to remove a browser profile outside the temporary harness directory");
       }
       try { rmSync(target, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }); }
@@ -540,7 +540,7 @@ const SCENARIOS = {
   // Screenshots for review (--shots=dir): a long edit diff collapsed and
   // expanded, and the live sparkle while a reply streams.
   async screens(client, baseUrl) {
-    const dir = args.shots ?? path.join(here, "shots");
+    const dir = args.shots ?? ensureBuildDir("perf", "shots");
     const capture = async (name, selector) => {
       const clip = await client.evaluate(`(() => {
         const rect = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
@@ -613,8 +613,10 @@ const SCENARIOS = {
 };
 
 async function main() {
+  if (args.shots) args.shots = outputDirectory(args.shots);
+  if (args.out) args.out = outputFile(args.out);
   if (args["no-build"] !== "true") build();
-  const server = await serve(path.join(here, args.plain ? "dist-plain" : "dist"));
+  const server = await serve(ensureBuildDir("perf", args.plain ? "dist-plain" : "dist"));
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
   let browser;
   const results = [];

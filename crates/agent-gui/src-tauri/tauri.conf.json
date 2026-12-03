@@ -7,7 +7,7 @@
     "beforeDevCommand": "pnpm prepare:kbrain && pnpm dev",
     "devUrl": "http://localhost:1420",
     "beforeBuildCommand": "pnpm prepare:kbrain && pnpm build",
-    "frontendDist": "../../../tmp/result/gui"
+    "frontendDist": "../../../../tmp/result/gui"
   },
   "app": {
     "withGlobalTauri": true,
@@ -29,8 +29,8 @@
   "bundle": {
     "active": true,
     "externalBin": [
-      "../../../tmp/kbrain/binaries/k-brain",
-      "../../../tmp/kbrain/binaries/k-brain-computer"
+      "../../../../tmp/kbrain/binaries/k-brain",
+      "../../../../tmp/kbrain/binaries/k-brain-computer"
     ],
     "targets": [
       "nsis"

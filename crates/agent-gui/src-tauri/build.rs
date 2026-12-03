@@ -9,6 +9,18 @@ fn main() {
         std::env::var("TARGET").expect("TARGET")
     );
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR");
+    let schema_setup =
+        std::path::Path::new(&manifest_dir).join("../../../scripts/prepare-tauri-schemas.mjs");
+    println!("cargo:rerun-if-changed={}", schema_setup.display());
+    println!("cargo:rerun-if-changed=../../../scripts/build-temp.mjs");
+    assert!(
+        std::process::Command::new("node.exe")
+            .arg(schema_setup)
+            .status()
+            .expect("run Windows schema directory setup")
+            .success(),
+        "cannot prepare the Tauri schema directory under workspace tmp"
+    );
     let package_json = std::path::Path::new(&manifest_dir)
         .join("..")
         .join("package.json");

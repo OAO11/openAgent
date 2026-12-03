@@ -7,14 +7,14 @@
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { ensureBuildTemp } from "../build-temp.mjs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { buildSource } from "./build-kbrain-source.mjs";
 import { readLock } from "./prepare-kbrain.mjs";
 
 test("source build injects the locked commit as main.revision, not as the release version", async () => {
-  const output = await mkdtemp(join(tmpdir(), "kbrain-build-adversarial-"));
+  const output = await mkdtemp(join(ensureBuildTemp(), "kbrain-build-adversarial-"));
   try {
     const lock = await readLock();
     const builds = [];

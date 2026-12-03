@@ -25,10 +25,10 @@ npx.cmd --yes pnpm@10.32.1 install --frozen-lockfile --filter openagent-workspac
 npx.cmd --yes pnpm@10.32.1 dev
 # 更新唯一的本地预览，不生成安装包
 npx.cmd --yes pnpm@10.32.1 preview:build
-.\target\debug\openAgent.exe
+..\tmp\target\debug\openAgent.exe
 ```
 
-首次构建会下载锁定的 K-brain 源码、应用产品补丁并编译；不依赖相邻参考仓库的本地改动。构建依赖保存在 `node_modules`、`.liveagent` 和 `src-tauri/binaries`，不上传 Git。调整补丁时必须同步更新锁文件的摘要并重建后端。
+首次构建会下载锁定的 K-brain 源码、应用产品补丁并编译；不依赖相邻参考仓库的本地改动。JavaScript 依赖安装在 `node_modules`，后端构建产物和缓存保存在 `../tmp/kbrain`；两者都不提交到 Git。调整补丁时必须同步更新锁文件的摘要并重建后端。
 
 ```powershell
 pnpm check:source-scope
@@ -43,11 +43,11 @@ node scripts/generate-builtin-skills.mjs --check
 
 ## 构建临时目录
 
-在 Windows 上，从仓库根目录运行 `pnpm build`、`preview:build`、`build:gui`、`build:e2e:desktop` 和 K-brain 源码构建会将 `TEMP`、`TMP`、`TMPDIR`、`GOTMPDIR` 指向仓库根目录 `tmp/` 或其专用子目录，不依赖启动时的工作目录。Windows 本地发布和 CI 也使用这个目录；本地发布脚本退出时恢复调用者的环境。不要将 `tmp/` 链接到系统临时目录或安装目录。
+在 Windows 上，所有项目构建共用**源码仓库同级的 `tmp/`**（相对于仓库是 `../tmp/`），不用设置环境变量，也不随当前工作目录改变。不要把这个目录链接到系统临时目录或应用安装目录。兼容变量 `OPENAGENT_BUILD_WORKSPACE` 如已设置，必须是仓库直接上级的绝对路径。
 
-Windows 本地发布时，可以在启动工具前把 `OPENAGENT_BUILD_WORKSPACE` 设置为当前工作目录的绝对路径（仓库本身或直接上级）。Windows 打包脚本和 Node 构建入口将共用该目录下的 `tmp/`。此设置不控制命令宿主自身的日志或已运行的浏览器进程。
+前端产物在 `tmp/result/gui/`，签名安装包和更新清单在 `tmp/result/releases/<tag>/`。Go 编译和模块缓存位于 `tmp/go/`，Cargo 依赖和编译输出分别位于 `tmp/cargo/` 和 `tmp/target/`，后端组件位于 `tmp/kbrain/`。`node_modules` 是项目安装的依赖，不是发布制品。
 
-`tmp/` 不提交，也不作为发布制品。源码构建和冒烟测试仅回收各自新建的工作目录；稳定性测试保留本次目录供诊断。Go 测试继续使用独立的应用数据目录和 Git 搜索边界。Cargo 编译输出、后端制品和项目构建缓存位于构建目录的 `tmp/` 下。设置 `OPENAGENT_BUILD_WORKSPACE` 为仓库或其父目录的绝对路径时，签名安装包输出到该目录的 `tmp/result/releases/<tag>/`。
+从仓库根目录用 PowerShell 在同一临时环境下运行底层工具，例如 `./scripts/release/new-windows-build-temp.ps1 -WithEnvironment { cargo check --workspace --tests --locked }`。脚本结束后恢复原环境；Go 测试另用隔离的应用数据目录。
 
 桌面端启动的 K-brain 使用应用数据目录下的 `tmp/` 存放命令日志和运行时临时文件。更新并重启后生效；不会修改 Windows 系统环境变量，也不会迁移或删除旧日志。
 
@@ -89,7 +89,7 @@ openAgent 新建子代理时必须提供已启用的 role ID；旧对话记录�
   -SigningPasswordPath '<仓库外的密码文件路径>'
 ```
 
-将 `dist/releases/<tag>` 中的 Setup、`.sig`、`latest.json` 和 `SHA256SUMS.txt` 发布到对应 Release。CI 通过仓库 Secrets 提供 `TAURI_SIGNING_PRIVATE_KEY` 和 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`；不覆盖已有 Release。发布说明由 GitHub 根据提交生成，不依赖仓库文档。
+将 `../tmp/result/releases/<tag>` 中的 Setup、`.sig`、`latest.json` 和 `SHA256SUMS.txt` 发布到对应 Release。CI 通过仓库 Secrets 提供 `TAURI_SIGNING_PRIVATE_KEY` 和 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`；不覆盖已有 Release。发布说明由 GitHub 根据提交生成，不依赖仓库文档。
 
 应用从 `OAO11/openAgent` Releases 检查更新，使用项目公钥验证安装包。Git 提交不会直接更新客户端，需发布更高版本的签名安装包。Setup 使用 NSIS 和系统 WebView2，缺少 WebView2 时联网安装运行时；更新签名不等同于 Windows 发布者证书。
 

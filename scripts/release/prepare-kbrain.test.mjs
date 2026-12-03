@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { access, copyFile, cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { newBuildTemp } from "../build-temp.mjs";
+import { pathToFileURL } from "node:url";
 import { join } from "node:path";
 import { after, afterEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { defaultArtifact, defaultOutput, platformFor, prepare, readLock, resolveTarget, root } from "./prepare-kbrain.mjs";
+import { platformFor, readLock, resolveTarget, root } from "./prepare-kbrain.mjs";
 
 process.env.LIVEAGENT_KBRAIN_DOWNLOAD_RETRY_DELAY_MS = "0";
 
@@ -23,10 +24,26 @@ const baseLock = {
   downloads: {},
 };
 const temporaryDirectories = [];
-const cacheFiles = [];
+const workspace = newBuildTemp("prepare-workspace-");
+after(() => rm(workspace, { recursive: true, force: true }));
+const checkout = join(workspace, "checkout");
+await mkdir(join(checkout, "scripts/release"), { recursive: true });
+for (const file of ["scripts/build-temp.mjs", "scripts/release/prepare-kbrain.mjs"]) {
+  await copyFile(join(root, file), join(checkout, file));
+}
+await cp(join(root, "patches/kbrain"), join(checkout, "patches/kbrain"), { recursive: true });
+const previousWorkspace = process.env.OPENAGENT_BUILD_WORKSPACE;
+let prepare;
+try {
+  process.env.OPENAGENT_BUILD_WORKSPACE = workspace;
+  ({ prepare } = await import(pathToFileURL(join(checkout, "scripts/release/prepare-kbrain.mjs")).href));
+} finally {
+  if (previousWorkspace === undefined) delete process.env.OPENAGENT_BUILD_WORKSPACE;
+  else process.env.OPENAGENT_BUILD_WORKSPACE = previousWorkspace;
+}
 
 async function fixtureLock(overrides = {}) {
-  const directory = await mkdtemp(join(tmpdir(), "liveagent-kbrain-test-"));
+  const directory = newBuildTemp("liveagent-kbrain-test-");
   temporaryDirectories.push(directory);
   const path = join(directory, "lock.json");
   await writeFile(path, JSON.stringify({ ...baseLock, ...overrides }));
@@ -56,9 +73,6 @@ afterEach(async () => {
   await Promise.all(temporaryDirectories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
 });
 
-after(async () => {
-  await Promise.all(cacheFiles.splice(0).map((path) => rm(path, { force: true })));
-});
 
 test("maps the supported Tauri targets and rejects unsupported targets", () => {
   for (const unsupported of ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu", "aarch64-pc-windows-msvc"]) {
@@ -94,7 +108,9 @@ test("downloads a pinned HTTP fixture, verifies it, and reuses its checksum cach
   assert.equal(await readFile(first.computerBinary, "utf8"), computerBody.toString());
   assert.equal(await readFile(second.computerBinary, "utf8"), computerBody.toString());
   assert.equal(first.sha256.computer, computerHash);
-  cacheFiles.push(join(root, ".liveagent", "kbrain-cache", backendHash, "k-brain-windows-x64.exe"), join(root, ".liveagent", "kbrain-cache", backendHash, "k-brain-computer-windows-x64.exe"));
+  for (const asset of Object.values(baseLock.platforms["x86_64-pc-windows-msvc"].assets)) {
+    assert.deepEqual(await readFile(join(workspace, "tmp/kbrain/cache", backendHash, asset)), backendBody);
+  }
 });
 
 test("uses an explicit absolute local development binary and refuses it for release", async () => {
@@ -147,7 +163,6 @@ test("retries transient 5xx download failures but not 4xx answers", async () => 
   const flaky = await fixtureLock({ downloads: {
     "x86_64-pc-windows-msvc": { sourceRevision: revision, assets: { backend: "k-brain-windows-x64.exe", computer: "k-brain-computer-windows-x64.exe" }, urls: { backend: url, computer: url }, sha256: { backend: hash, computer: hash } },
   } });
-  cacheFiles.push(join(root, ".liveagent", "kbrain-cache", hash, "k-brain-windows-x64.exe"), join(root, ".liveagent", "kbrain-cache", hash, "k-brain-computer-windows-x64.exe"));
   const prepared = await prepare({ lock: flaky.path, target: "x86_64-pc-windows-msvc", artifactDir: false, output: join(flaky.directory, "output"), release: true });
   assert.equal(prepared.sha256.backend, hash);
   assert.equal(requests, 4); // two 504s, then the backend and the computer binary
@@ -175,9 +190,6 @@ test("rejects an invalid lock before downloading", async () => {
   const lock = await fixtureLock({ sourceRevision: "not-a-revision" });
   await assert.rejects(() => readLock(lock.path), /Invalid K-brain lock/);
 });
-
-void defaultArtifact;
-void defaultOutput;
 
 
 test("local artifact records require valid SHA-256 for both sidecars", async () => {

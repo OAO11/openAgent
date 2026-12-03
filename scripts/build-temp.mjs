@@ -3,11 +3,12 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repo = resolve(fileURLToPath(new URL("..", import.meta.url)));
-const workspace = process.env.OPENAGENT_BUILD_WORKSPACE || repo;
-if (!isAbsolute(workspace) || (relative(repo, workspace) && relative(dirname(repo), workspace))) {
-  throw new Error("Build workspace must be the absolute path of the repository or its parent");
+const workspace = dirname(repo);
+const configured = process.env.OPENAGENT_BUILD_WORKSPACE;
+if (configured && (!isAbsolute(configured) || relative(workspace, configured))) {
+  throw new Error("Build workspace must be the absolute path of the repository's parent");
 }
-export const buildTempRoot = join(resolve(workspace), "tmp");
+export const buildTempRoot = join(workspace, "tmp");
 
 function ensureDirectory(path) {
   try { mkdirSync(path, { mode: 0o700 }); }
@@ -39,7 +40,10 @@ export function buildTempEnvironment(parent, directory = ensureBuildTemp()) {
     TEMP: directory, TMP: directory, TMPDIR: directory, GOTMPDIR: directory,
     GOCACHE: ensureBuildDir("go", "build"), GOMODCACHE: ensureBuildDir("go", "mod"), GOPATH: ensureBuildDir("go", "path"),
     CARGO_TARGET_DIR: ensureBuildDir("target"), CARGO_HOME: ensureBuildDir("cargo", "home"),
+    JITI_FS_CACHE: ensureBuildDir("jiti"),
+    NODE_COMPILE_CACHE: ensureBuildDir("node-compile-cache"), COREPACK_HOME: ensureBuildDir("corepack"),
     npm_config_cache: ensureBuildDir("npm", "cache"), npm_config_store_dir: ensureBuildDir("pnpm", "store"),
+    npm_config_cache_dir: ensureBuildDir("pnpm", "cache"),
   };
   // On Windows a differently cased inherited key can shadow the intended value.
   const keys = new Set(Object.keys(paths).map(key => key.toUpperCase()));

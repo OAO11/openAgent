@@ -85,7 +85,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: openAgent-Windows-x64
-          path: dist/releases/${{ inputs.tag }}/*
+          path: ../tmp/result/releases/${{ inputs.tag }}/*
           if-no-files-found: error
       - name: Publish release
         shell: pwsh
@@ -93,7 +93,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag }}
         run: |
-          $assets = @(Get-ChildItem "dist/releases/$env:RELEASE_TAG" -File | Select-Object -ExpandProperty FullName)
+          $assets = @(Get-ChildItem "../tmp/result/releases/$env:RELEASE_TAG" -File | Select-Object -ExpandProperty FullName)
           $arguments = @('release', 'create', $env:RELEASE_TAG, '--verify-tag', '--title', "openAgent $env:RELEASE_TAG", '--generate-notes')
           if ($env:RELEASE_TAG.Contains('-')) { $arguments += '--prerelease' }
           & gh @arguments @assets

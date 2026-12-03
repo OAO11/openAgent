@@ -1,16 +1,15 @@
 import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { existsSync } from "node:fs";
-import { buildTempRoot } from "../build-temp.mjs";
+import { buildTempRoot, ensureBuildTemp } from "../build-temp.mjs";
 import { test } from "node:test";
 import { buildSource } from "./build-kbrain-source.mjs";
 import { readLock, resolveTarget } from "./prepare-kbrain.mjs";
 
 test("source build pins checkout and hashes both sidecars", async () => {
-  const output = await mkdtemp(join(tmpdir(), "kbrain-build-test-"));
+  const output = await mkdtemp(join(ensureBuildTemp(), "kbrain-build-test-"));
   try {
     const lock = await readLock();
     const calls = [];
@@ -33,7 +32,7 @@ test("source build pins checkout and hashes both sidecars", async () => {
 });
 
 test("failed build removes stale artifact receipt", async () => {
-  const output = await mkdtemp(join(tmpdir(), "kbrain-build-fail-"));
+  const output = await mkdtemp(join(ensureBuildTemp(), "kbrain-build-fail-"));
   try {
     await writeFile(join(output, "kbrain-artifact.json"), "{}");
     await assert.rejects(buildSource({ output, run() { throw new Error("checkout failed"); } }), /checkout failed/);
@@ -42,7 +41,7 @@ test("failed build removes stale artifact receipt", async () => {
 });
 
 test("source-build tests isolate application state while preserving compiler caches", async (t) => {
-  const output = await mkdtemp(join(tmpdir(), "kbrain-build-isolated-"));
+  const output = await mkdtemp(join(ensureBuildTemp(), "kbrain-build-isolated-"));
   const saved = process.env.LIVEAGENT_HOME;
   process.env.LIVEAGENT_HOME = "installed-profile";
   t.after(async () => {
@@ -77,7 +76,7 @@ test("source-build tests isolate application state while preserving compiler cac
 });
 
 test("a mismatched source tag cannot claim a stable version", async () => {
-  const output = await mkdtemp(join(tmpdir(), "kbrain-tag-mismatch-"));
+  const output = await mkdtemp(join(ensureBuildTemp(), "kbrain-tag-mismatch-"));
   try {
     let built = false;
     await assert.rejects(buildSource({ output, run(command, args) {
