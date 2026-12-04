@@ -105,7 +105,7 @@
     },
     {
       "file": "openagent-joined-turn-recovery.patch",
-      "sha256": "2857c8a676bbdb85ba2d691c3b6fd3d819f9da3c7235d245764921639e7322d4"
+      "sha256": "af15bf9f25a62713631a030431d5f5626e6346f70a2407a2e8e9c358147b55fb"
     },
     {
       "file": "openagent-role-reasoning-inheritance.patch",

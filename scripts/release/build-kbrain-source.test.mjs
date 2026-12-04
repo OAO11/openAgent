@@ -51,6 +51,7 @@ test("source-build tests isolate application state while preserving compiler cac
   });
   const lock = await readLock();
   const tests = [];
+  const testCommands = [];
   let scratch;
   await buildSource({ output, test: true, run(command, args, options) {
     if (!scratch) scratch = dirname(args.at(-1)); // git clone destination: <private>/source
@@ -59,11 +60,15 @@ test("source-build tests isolate application state while preserving compiler cac
     for (const key of ["TEMP", "TMP", "TMPDIR", "GOTMPDIR"]) assert.equal(options.env[key], scratch, `${command} ${args[0]}: ${key}`);
     if (command === "git" && args.includes("rev-parse")) return lock.sourceRevision;
     if (command === "go" && args[0] === "env") return JSON.stringify({ GOCACHE: "compiler-cache", GOPATH: "module-cache", GOMODCACHE: "module-cache/pkg/mod" });
-    if (command === "go" && args[0] === "test") tests.push(options.env);
+    if (command === "go" && args[0] === "test") { tests.push(options.env); testCommands.push(args); }
     if (command === "go" && args[0] === "build") writeFileSync(args[args.indexOf("-o") + 1], args.at(-1));
   } });
   assert.equal(existsSync(scratch), false);
   assert.ok(tests.length >= 3);
+  const backendTests = testCommands.find((args) => args.includes("./internal/backend"));
+  const filter = new RegExp(backendTests[backendTests.indexOf("-run") + 1]);
+  assert.ok(filter.test("TestInterruptedSubagentTerminalWaitsForSettlement"));
+  assert.ok(filter.test("TestOpenAgentJoinedSubagentsFinishBeforeTerminal"));
   for (const env of tests) {
     assert.equal(env.LIVEAGENT_HOME, "");
     assert.equal(env.K_BRAIN_HOME, "");

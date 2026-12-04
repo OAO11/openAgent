@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import React0 from "react";
+import { parseTypeScriptSource, transpileTypeScriptModule, walkSyntaxTree } from "../../../../scripts/typescript-source-tools.mjs";
 import { createDomTestEnv } from "../helpers/dom-test-env.mjs";
 
 // Review LA-1: real ChatComposerBar + real MentionComposer, driven by real
@@ -64,20 +65,36 @@ let root;
 let hostState;
 let focusRequests;
 
+// Execute the GUI guard from the actual binding, so DOM checks and return-value
+// checks cannot drift from the implementation when its contract changes.
+const source = readFileSync(new URL("../../src/pages/ChatPage.tsx", import.meta.url), "utf8");
+const syntax = parseTypeScriptSource(source, "ChatPage.tsx");
+function variable(node, name) {
+  let declaration;
+  walkSyntaxTree(node, (child) => {
+    if (child.type === "VariableDeclarator" && child.id.name === name) declaration = child;
+  });
+  return declaration;
+}
+const backgroundBinding = variable(syntax, "buildBackgroundPaneBinding");
+assert.ok(backgroundBinding, "background pane binding exists");
+const focusGuard = variable(backgroundBinding, "focusGuard");
+assert.ok(focusGuard?.init, "background pane owns the focus guard");
+const guardJavaScript = transpileTypeScriptModule(
+  "const guard = " + source.slice(focusGuard.init.start, focusGuard.init.end), "focusGuard.ts",
+);
+const bindFocusGuard = new Function(
+  "currentConversationIdRef", "conversationId", "focusWorkbenchConversationPane",
+  guardJavaScript + "\nreturn guard;",
+);
+
 // The two guard shapes the hosts pass for a background pane.
 const GUARDS = {
-  // GUI: focusGuard(fn) runs fn when the pane is focused, else focuses it.
-  gui: (isFocused, requestFocus) => (apply) => {
-    const focusGuard =
-      (fn) =>
-      (...args) => {
-        if (!isFocused()) {
-          requestFocus();
-          return;
-        }
-        fn(...args);
-      };
-    focusGuard(apply)();
+  gui: (isFocused, requestFocus) => {
+    const guard = bindFocusGuard(
+      { get current() { return isFocused() ? "pane" : "other"; } }, "pane", requestFocus,
+    );
+    return (apply) => guard(apply)();
   },
   // WebUI: () => onFocusPane(), apply is never run.
   web: (_isFocused, requestFocus) => () => requestFocus(),
@@ -274,9 +291,23 @@ test("GUI: background pane binding guards the cycle; only the current conversati
     source,
     /surface\.conversationId === currentConversationId\s*\?\s*primaryPaneBinding\s*:\s*buildBackgroundPaneBinding\(surface\)/,
   );
-  assert.match(background, /if \(currentConversationIdRef\.current !== conversationId\) \{\s*focusWorkbenchConversationPane\(conversationId\);\s*return;/);
 });
 
+test("GUI: focus guard returns false without applying an action, then forwards arguments and result when focused", () => {
+  const currentConversationIdRef = { current: "other" };
+  const focusRequests = [];
+  const actions = [];
+  const result = { applied: true };
+  const guard = bindFocusGuard(currentConversationIdRef, "background", (id) => focusRequests.push(id));
+  const action = guard((...args) => { actions.push(args); return result; });
+  assert.equal(action("blocked", 1), false);
+  assert.deepEqual(focusRequests, ["background"]);
+  assert.deepEqual(actions, []);
+  currentConversationIdRef.current = "background";
+  assert.equal(action("allowed", 2), result);
+  assert.deepEqual(focusRequests, ["background"]);
+  assert.deepEqual(actions, [["allowed", 2]]);
+});
 
 test.after(async () => {
   if (root) await act(async () => root.unmount());

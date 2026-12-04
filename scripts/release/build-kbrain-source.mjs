@@ -39,7 +39,7 @@ export async function buildSource(options = {}) {
       const testEnv = backendStabilityEnvironment(env, temporary, home);
       run("go", ["test", "./internal/permissions", "-run", "^TestSystemPathAliases$"], { cwd: source, env: testEnv, stdio: "inherit" });
       run("go", ["test", "./internal/protocol"], { cwd: source, env: testEnv, stdio: "inherit" });
-      run("go", ["test", "./internal/ai", "./internal/config", "./internal/routing", "./internal/agent", "./internal/backend", "./internal/resources", "./internal/prompts", "./internal/skills", "-run", "OpenAgent"], { cwd: source, env: testEnv, stdio: "inherit" });
+      run("go", ["test", "./internal/ai", "./internal/config", "./internal/routing", "./internal/agent", "./internal/backend", "./internal/resources", "./internal/prompts", "./internal/skills", "-run", "OpenAgent|^TestInterruptedSubagentTerminalWaitsForSettlement$"], { cwd: source, env: testEnv, stdio: "inherit" });
     }
     const sha256 = {};
     for (const [kind, command] of [["backend", "./cmd/kn"], ["computer", "./cmd/k-brain-computer"]]) {

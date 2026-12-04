@@ -22,14 +22,14 @@ test("original ProviderModal retains model editing, order, enablement and write-
   const oldFetch = globalThis.fetch;
   globalThis.fetch = async (url, init) => {
     requests.push({ url, init });
-    return new Response(JSON.stringify({ models: [{ id: "fresh", contextWindow: 32000, maxOutputToken: 2000 }] }));
+    return new Response(JSON.stringify({ models: [{ id: "first", contextWindow: 32000, maxOutputToken: 2000 }, { id: "second" }, { id: "fresh", contextWindow: 32000, maxOutputToken: 2000 }] }));
   };
   const settings = env.loadModule("src/lib/settings/index.ts");
   const provider = settings.normalizeCustomProvider({
     id: "provider-a", type: "codex", name: "A", baseUrl: "https://vendor.invalid/v1",
     apiKey: "", apiKeyConfigured: true,
-    models: [{ id: "first", contextWindow: 64000, maxOutputToken: 4000, limitsSource: "user" }, { id: "second" }],
-    activeModels: ["first"], modelOrder: ["second", "first"], customHeaders: [{ key: "X-Client", value: "kept" }],
+    models: [{ id: "first", contextWindow: 64000, maxOutputToken: 4000, limitsSource: "user" }, { id: "second" }, { id: "retired" }],
+    activeModels: ["first", "retired"], modelOrder: ["second", "retired", "first"], customHeaders: [{ key: "X-Client", value: "kept" }],
   });
   const { ProviderModal } = env.loadModule("@liveagent/ui/pages/settings/ProviderModal.tsx");
   const host = document.body.appendChild(document.createElement("div"));
@@ -41,6 +41,11 @@ test("original ProviderModal retains model editing, order, enablement and write-
     await env.act(async () => { vm.handleRefresh(); await new Promise((resolve) => setTimeout(resolve, 0)); });
     assert.equal(requests[0].url, "http://runtime.test/v1/settings/providers/provider-a/models");
     assert.equal(JSON.parse(requests[0].init.body).apiKey, "");
+    assert.deepEqual(vm.models.map((model) => model.id), ["first", "second", "fresh"]);
+    assert.equal(vm.activeModels.has("retired"), false);
+    await env.act(async () => vm.openModelSettings("first"));
+    await env.act(async () => vm.setEditingModel((draft) => ({ ...draft, maxOutputToken: "8192" })));
+    await env.act(async () => vm.saveInlineModelSettings());
     await env.act(async () => vm.setNewModelName("manual"));
     await env.act(async () => vm.handleAddModel());
     await env.act(async () => vm.saveInlineModelSettings());
@@ -54,6 +59,8 @@ test("original ProviderModal retains model editing, order, enablement and write-
     assert.equal(saved[0].activeModels.includes("first"), false);
     assert.equal(saved[0].activeModels.includes("manual"), true);
     assert.equal(saved[0].models.find((model) => model.id === "first").contextWindow, 64000);
+    assert.equal(saved[0].models.find((model) => model.id === "first").maxOutputToken, 8192);
+    assert.equal(saved[0].models.some((model) => ["second", "retired"].includes(model.id)), false);
     assert.deepEqual(saved[0].customHeaders, provider.customHeaders);
     await render({ ...provider, id: "provider-b", name: "B" });
     assert.equal(vm.apiKeyIsRedactedDisplay, true);

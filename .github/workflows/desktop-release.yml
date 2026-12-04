@@ -65,6 +65,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Conversation completion tests failed' }
           node --test --test-concurrency=2 crates/agent-gui/test/workspace-editor/workspace-code-editor-overlay.test.mjs crates/agent-gui/test/chat/lazy-collapse.test.mjs crates/agent-gui/test/chat/kbrain-running-tool-single-row.test.mjs crates/agent-gui/test/chat/tool-result-image-disclosure.test.mjs crates/agent-gui/test/chat/chat-stop-timing.test.mjs crates/agent-gui/test/chat/kbrain-host-boundary.test.mjs crates/agent-gui/test/chat/model-selection.test.mjs
           if ($LASTEXITCODE -ne 0) { throw 'Desktop interaction and stop/resume tests failed' }
+      - name: Test model refresh and background pane focus regressions
+        run: node --test --test-concurrency=2 crates/agent-gui/test/chat/kbrain-settings-component.test.mjs crates/agent-gui/test/settings/provider-model-refresh-sync.test.mjs crates/agent-gui/test/chat/review-la1-mode-cycle-pane-guard.test.mjs
       - name: Build locked backend source
         shell: pwsh
         env:

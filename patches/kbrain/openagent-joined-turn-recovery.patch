@@ -288,3 +288,114 @@ index 0c35be7..ae51f20 100644
  	if err != nil {
  		return ctx, err
  	}
+diff --git a/internal/backend/interrupted_subagent_test.go b/internal/backend/interrupted_subagent_test.go
+index 8838ded..825601d 100644
+--- a/internal/backend/interrupted_subagent_test.go
++++ b/internal/backend/interrupted_subagent_test.go
+@@ -17,16 +17,11 @@ import (
+ // a provider/tool that observes cancellation before finishing its own cleanup.
+ type interruptedSubagentClient struct {
+ 	scriptedClient
+-	background bool
+-	started    chan struct{}
+-	cancelled  chan struct{}
+-	release    chan struct{}
+-	// parentWaiting closes when the background parent enters its second model
+-	// call. The scripted call sequence assumes the cancelled run reaches that
+-	// call; cancelling earlier lets the agent stop at the tool boundary, and the
+-	// next run would then inherit the blocking second call.
+-	parentWaiting chan struct{}
+-	parentCalls   int
++	background  bool
++	started     chan struct{}
++	cancelled   chan struct{}
++	release     chan struct{}
++	parentCalls int
+ }
+ 
+ func (c *interruptedSubagentClient) Clone() ai.Client { return c }
+@@ -48,11 +43,6 @@ func (c *interruptedSubagentClient) Stream(ctx context.Context, req ai.Request,
+ 		tc.Function.Name, tc.Function.Arguments = "subagent", string(args)
+ 		return ai.Message{Role: "assistant", ToolCalls: []ai.ToolCall{tc}, StopReason: ai.StopReasonToolUse}, ai.Usage{}, nil
+ 	}
+-	if call == 2 && c.background {
+-		close(c.parentWaiting)
+-		<-ctx.Done()
+-		return ai.Message{}, ai.Usage{}, ctx.Err()
+-	}
+ 	return c.scriptedClient.Stream(ctx, req, onText, onThink, onTool)
+ }
+ 
+@@ -68,7 +58,7 @@ func TestInterruptedSubagentTerminalWaitsForSettlement(t *testing.T) {
+ 				t.Fatal(err)
+ 			}
+ 			defer store.Close()
+-			client := &interruptedSubagentClient{background: background, started: make(chan struct{}), cancelled: make(chan struct{}), release: make(chan struct{}), parentWaiting: make(chan struct{}), scriptedClient: scriptedClient{response: "next reply"}}
++			client := &interruptedSubagentClient{background: background, started: make(chan struct{}), cancelled: make(chan struct{}), release: make(chan struct{}), scriptedClient: scriptedClient{response: "next reply"}}
+ 			var releaseOnce sync.Once
+ 			release := func() { releaseOnce.Do(func() { close(client.release) }) }
+ 			defer release()
+@@ -93,13 +83,44 @@ func TestInterruptedSubagentTerminalWaitsForSettlement(t *testing.T) {
+ 				t.Fatal("child did not start")
+ 			}
+ 			if background {
+-				// The background child starts concurrently with the parent's next
+-				// model call. Cancel only once both are in flight so the run is
+-				// interrupted in the same state on every scheduler interleaving.
+-				select {
+-				case <-client.parentWaiting:
+-				case <-time.After(5 * time.Second):
+-					t.Fatal("parent did not continue while the background child ran")
++				// Joined turns wait for the child before requesting another parent
++				// response. Cancel only after observing that actual readiness signal.
++				deadline := time.NewTimer(5 * time.Second)
++				defer deadline.Stop()
++				waiting := false
++				for !waiting {
++					rt.mu.Lock()
++					events, eventErr := rt.eventsAfterLocked(accepted.AcceptedSeq - 1)
++					changed := rt.changed
++					rt.mu.Unlock()
++					if eventErr != nil {
++						t.Fatal(eventErr)
++					}
++					for _, event := range events {
++						if event.Type == protocol.EventRunProgress {
++							var progress struct {
++								Stage string `json:"stage"`
++							}
++							if err := json.Unmarshal(event.Payload, &progress); err != nil {
++								t.Fatal(err)
++							}
++							waiting = waiting || progress.Stage == "waiting_subagents"
++						}
++					}
++					if waiting {
++						break
++					}
++					select {
++					case <-changed:
++					case <-deadline.C:
++						t.Fatal("parent did not enter waiting_subagents")
++					}
++				}
++				client.mu.Lock()
++				calls := client.parentCalls
++				client.mu.Unlock()
++				if calls != 1 {
++					t.Fatalf("parent requested another response before child settlement: %d calls", calls)
+ 				}
+ 			}
+ 			resp := postJSON(t, http.DefaultClient, server.URL+"/v1/sessions/"+sess.ID+"/runs/"+accepted.RunID+"/cancel", map[string]any{}, nil)
+@@ -169,7 +190,10 @@ func TestInterruptedSubagentTerminalWaitsForSettlement(t *testing.T) {
+ 			if next.RunID == accepted.RunID {
+ 				t.Fatal("next request reused cancelled run")
+ 			}
+-			readEventsAfter(t, server.URL, sess.ID, next.AcceptedSeq-1)
++			nextEvents := readEventsAfter(t, server.URL, sess.ID, next.AcceptedSeq-1)
++			if len(nextEvents) == 0 || nextEvents[len(nextEvents)-1].Type != protocol.EventRunCompleted {
++				t.Fatalf("next run did not complete: %+v", nextEvents)
++			}
+ 			loaded := getSession(t, server.URL, sess.ID)
+ 			if background && (len(loaded.Tasks) != 1 || loaded.Tasks[0].Status != "cancelled") {
+ 				t.Fatalf("task persistence = %+v", loaded.Tasks)
