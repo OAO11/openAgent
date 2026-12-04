@@ -114,6 +114,10 @@
     {
       "file": "openagent-reasoning-effort-compatibility.patch",
       "sha256": "6ae11b3d70412a648c081b76f5799913c909f18b8e3cc5e4c666ad8cdb9977e3"
+    },
+    {
+      "file": "openagent-parallel-subagents.patch",
+      "sha256": "2ff82e7656dec378190a047a118f5580100c3c14f74d67ff6a92b5569ba0d5f3"
     }
   ]
 }

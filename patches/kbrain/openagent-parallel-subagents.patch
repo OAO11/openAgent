@@ -1,0 +1,766 @@
+diff --git a/internal/agent/child_queue.go b/internal/agent/child_queue.go
+index 9af8929..79e9e21 100644
+--- a/internal/agent/child_queue.go
++++ b/internal/agent/child_queue.go
+@@ -6,31 +6,44 @@ import (
+ 	"sync"
+ )
+ 
+-// Each parent session admits one child turn at a time. Registration and stop
+-// remain available while another child owns the execution slot.
++// The parent keeps its own turn; its children share two execution slots across
++// foreground, background, workflow and follow-up turns.
++const maxConcurrentChildren = 2
++
+ type childQueue struct {
+ 	mu      sync.Mutex
+-	tickets list.List
++	active  int
++	tickets list.List // waiting tickets, in registration order
+ }
+ 
+ type childTicket struct {
+-	queue   *childQueue
+-	element *list.Element
+-	ready   chan struct{}
+-	queued  bool // immutable: another ticket preceded this one at registration
++	queue    *childQueue
++	element  *list.Element
++	ready    chan struct{}
++	queued   bool // immutable: both slots were occupied at registration
++	admitted bool // guarded by queue.mu
++	released bool // guarded by queue.mu
+ }
+ 
+ func (q *childQueue) reserve() *childTicket {
+ 	q.mu.Lock()
+ 	defer q.mu.Unlock()
+-	t := &childTicket{queue: q, ready: make(chan struct{}), queued: q.tickets.Len() != 0}
+-	t.element = q.tickets.PushBack(t)
+-	if !t.queued {
+-		close(t.ready)
++	t := &childTicket{queue: q, ready: make(chan struct{}), queued: q.active >= maxConcurrentChildren}
++	if t.queued {
++		t.element = q.tickets.PushBack(t)
++	} else {
++		q.admit(t)
+ 	}
+ 	return t
+ }
+ 
++// admit is called with q.mu held, before any later reservation can take the slot.
++func (q *childQueue) admit(t *childTicket) {
++	q.active++
++	t.admitted = true
++	close(t.ready)
++}
++
+ func (t *childTicket) wait(ctx context.Context) error {
+ 	select {
+ 	case <-ctx.Done():
+@@ -44,9 +57,19 @@ func (t *childTicket) release() {
+ 	q := t.queue
+ 	q.mu.Lock()
+ 	defer q.mu.Unlock()
+-	head := q.tickets.Front() == t.element
+-	q.tickets.Remove(t.element)
+-	if next := q.tickets.Front(); head && next != nil {
+-		close(next.Value.(*childTicket).ready)
++	if t.released {
++		return
++	}
++	t.released = true
++	if t.admitted {
++		q.active--
++	} else {
++		q.tickets.Remove(t.element)
++	}
++	// Either running child can finish first. Cancelling a waiter cannot free an
++	// occupied slot, and new arrivals cannot overtake existing queued children.
++	if next := q.tickets.Front(); q.active < maxConcurrentChildren && next != nil {
++		q.tickets.Remove(next)
++		q.admit(next.Value.(*childTicket))
+ 	}
+ }
+diff --git a/internal/agent/openagent_child_queue_test.go b/internal/agent/openagent_child_queue_test.go
+new file mode 100644
+index 0000000..182e154
+--- /dev/null
++++ b/internal/agent/openagent_child_queue_test.go
+@@ -0,0 +1,83 @@
++package agent
++
++import (
++	"context"
++	"testing"
++	"time"
++
++	"github.com/Stack-Cairn/K-brain/internal/ai"
++	"github.com/Stack-Cairn/K-brain/internal/workflow"
++)
++
++func TestOpenAgentWorkflowAndFollowupShareChildSlots(t *testing.T) {
++	for _, kind := range []string{"workflow", "followup"} {
++		t.Run(kind, func(t *testing.T) {
++			srv, requests := modelRecorder(t, "report")
++			defer srv.Close()
++			a := New(ai.New(srv.URL, "k"), "session", 100, "sys")
++			completed := a.StartBackground("completed", "report", SubModel{})
++			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
++			defer cancel()
++			select {
++			case <-completed.Done:
++			case <-ctx.Done():
++				t.Fatal(ctx.Err())
++			}
++			first := a.RegisterBackground("first", "report", SubModel{})
++			second := a.RegisterBackground("second", "report", SubModel{})
++			defer a.Tasks().CancelRunning()
++			done := make(chan error, 1)
++			go func() {
++				var err error
++				if kind == "workflow" {
++					_, _, err = a.runWorkflowAgent(ctx, workflow.AgentRequest{Prompt: "workflow"})
++				} else {
++					_, err = a.FollowupTask(ctx, completed.ID, "followup", Events{})
++				}
++				done <- err
++			}()
++			// Wait for registration, not a guessed delay before checking the HTTP log.
++			ticker := time.NewTicker(time.Millisecond)
++			defer ticker.Stop()
++			for {
++				a.Tasks().children.mu.Lock()
++				queued := a.Tasks().children.tickets.Len()
++				a.Tasks().children.mu.Unlock()
++				if queued > 0 {
++					break
++				}
++				select {
++				case <-ticker.C:
++				case <-ctx.Done():
++					t.Fatal(ctx.Err())
++				}
++			}
++			if len(requests()) != 1 {
++				t.Fatal("waiting child requested the model")
++			}
++			a.LaunchBackground(second, "")
++			select {
++			case err := <-done:
++				if err != nil {
++					t.Fatal(err)
++				}
++			case <-ctx.Done():
++				t.Fatal(ctx.Err())
++			}
++			select {
++			case <-second.Done:
++			case <-ctx.Done():
++				t.Fatal(ctx.Err())
++			}
++			a.LaunchBackground(first, "")
++			select {
++			case <-first.Done:
++			case <-ctx.Done():
++				t.Fatal(ctx.Err())
++			}
++			if len(requests()) != 4 {
++				t.Fatal(requests())
++			}
++		})
++	}
++}
+diff --git a/internal/agent/openagent_child_slots_test.go b/internal/agent/openagent_child_slots_test.go
+new file mode 100644
+index 0000000..58cde8d
+--- /dev/null
++++ b/internal/agent/openagent_child_slots_test.go
+@@ -0,0 +1,88 @@
++package agent
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"testing"
++)
++
++func TestOpenAgentChildSlotsFIFO(t *testing.T) {
++	for _, finished := range []int{0, 1} {
++		t.Run(fmt.Sprint(finished), func(t *testing.T) {
++			var queue childQueue
++			tickets := make([]*childTicket, 5)
++			for i := range tickets {
++				tickets[i] = queue.reserve()
++				defer tickets[i].release()
++			}
++			ready := func(index int, want bool) {
++				t.Helper()
++				got := false
++				select {
++				case <-tickets[index].ready:
++					got = true
++				default:
++				}
++				if got != want {
++					t.Fatalf("ticket %d ready=%v, want %v", index, got, want)
++				}
++			}
++			ready(0, true)
++			ready(1, true)
++			for i := 2; i < len(tickets); i++ {
++				ready(i, false)
++			}
++			// Removing a queued sibling cannot start another while both slots are full.
++			tickets[3].release()
++			ready(2, false)
++			ready(4, false)
++			tickets[finished].release()
++			ready(2, true)
++			ready(4, false)
++			// Releasing a settled ticket twice cannot create a third slot.
++			tickets[finished].release()
++			ready(4, false)
++			tickets[1-finished].release()
++			ready(4, true)
++			// A cancelled context must win even when its slot has just become ready.
++			ctx, cancel := context.WithCancel(t.Context())
++			cancel()
++			if err := tickets[2].wait(ctx); !errors.Is(err, context.Canceled) {
++				t.Fatal(err)
++			}
++			for _, ticket := range tickets {
++				ticket.release()
++			}
++			fresh := queue.reserve()
++			defer fresh.release()
++			if fresh.queued {
++				t.Fatal("settled queue did not restore capacity")
++			}
++		})
++	}
++}
++
++func TestOpenAgentChildSlotsRefillEveryWave(t *testing.T) {
++	var queue childQueue
++	tickets := make([]*childTicket, 12)
++	for i := range tickets {
++		tickets[i] = queue.reserve()
++		defer tickets[i].release()
++	}
++	for first := 0; first < len(tickets); first += 2 {
++		for i := first; i < len(tickets); i++ {
++			ready := false
++			select {
++			case <-tickets[i].ready:
++				ready = true
++			default:
++			}
++			if ready != (i < first+2) {
++				t.Fatalf("wave %d: ticket %d ready=%v", first/2, i, ready)
++			}
++		}
++		tickets[first+1].release()
++		tickets[first].release()
++	}
++}
+diff --git a/internal/agent/openagent_role_reasoning_test.go b/internal/agent/openagent_role_reasoning_test.go
+index 9f46f4d..c4996ac 100644
+--- a/internal/agent/openagent_role_reasoning_test.go
++++ b/internal/agent/openagent_role_reasoning_test.go
+@@ -190,8 +190,8 @@ func TestOpenAgentRoleReasoningQueuedChildren(t *testing.T) {
+ 			queued++
+ 		}
+ 	}
+-	if len(tasks) != 3 || queued != 2 {
+-		t.Fatalf("tasks=%d queued=%d, want 3/2", len(tasks), queued)
++	if len(tasks) != 3 || queued != 1 {
++		t.Fatalf("tasks=%d queued=%d, want 3/1", len(tasks), queued)
+ 	}
+ 	for range tasks {
+ 		select {
+diff --git a/internal/agent/openagent_serial_children_test.go b/internal/agent/openagent_serial_children_test.go
+index 9a81a63..d08a7db 100644
+--- a/internal/agent/openagent_serial_children_test.go
++++ b/internal/agent/openagent_serial_children_test.go
+@@ -13,104 +13,141 @@ import (
+ 	"github.com/Stack-Cairn/K-brain/internal/ai"
+ )
+ 
+-// Observe real HTTP requests, not just scheduler state. A blocked first request
+-// lets us register any number of siblings and cancel one before promotion.
+-func TestOpenAgentSerialChildren(t *testing.T) {
+-	for _, size := range []int{3, 8} {
++// Hold the parent and both children at real HTTP requests. Finishing the second
++// child first must admit the oldest waiter without waiting for the first child.
++func TestOpenAgentTwoChildrenPlusParent(t *testing.T) {
++	for _, size := range []int{4, 8} {
+ 		t.Run(fmt.Sprint(size), func(t *testing.T) {
+ 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+ 			defer cancel()
+-			arrived := make(chan string, size)
+-			advance := make(chan struct{})
+-			var active, peak atomic.Int32
++			arrived := make(chan string, size+1)
++			gates := map[string]chan struct{}{"parent": make(chan struct{})}
++			for i := 0; i < size; i++ {
++				gates[fmt.Sprint(i)] = make(chan struct{})
++			}
++			var active, peak, children, childPeak atomic.Int32
++			recordPeak := func(peak *atomic.Int32, n int32) {
++				for prev := peak.Load(); n > prev && !peak.CompareAndSwap(prev, n); prev = peak.Load() {
++				}
++			}
+ 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+ 				var req ai.Request
+ 				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+ 					t.Error(err)
+ 					return
+ 				}
+-				n := active.Add(1)
+-				for prev := peak.Load(); n > prev && !peak.CompareAndSwap(prev, n); prev = peak.Load() {
++				recordPeak(&peak, active.Add(1))
++				if req.Model != "parent" {
++					recordPeak(&childPeak, children.Add(1))
+ 				}
+ 				arrived <- req.Model
+ 				select {
+-				case <-advance:
++				case <-gates[req.Model]:
+ 				case <-r.Context().Done():
+ 				case <-ctx.Done():
+ 				}
+ 				active.Add(-1)
++				if req.Model != "parent" {
++					children.Add(-1)
++				}
+ 				w.Header().Set("Content-Type", "text/event-stream")
+ 				fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+ 			}))
+ 			defer srv.Close()
+ 			defer cancel()
+ 			a := New(ai.New(srv.URL, "k"), "parent", 100, "sys")
++			defer a.Tasks().CancelRunning()
++			next := func() string {
++				t.Helper()
++				select {
++				case model := <-arrived:
++					return model
++				case <-ctx.Done():
++					t.Fatal(ctx.Err())
++					return ""
++				}
++			}
++			wait := func(done <-chan struct{}) {
++				t.Helper()
++				select {
++				case <-done:
++				case <-ctx.Done():
++					t.Fatal(ctx.Err())
++				}
++			}
++			parentDone := make(chan error, 1)
++			go func() { _, err := a.Turn(ctx, "parent work", Events{}); parentDone <- err }()
++			if model := next(); model != "parent" {
++				t.Fatal(model)
++			}
+ 			tasks := make([]*BackgroundTask, 0, size)
+ 			for i := 0; i < size; i++ {
+ 				model := fmt.Sprint(i)
+ 				task := a.StartBackground(model, "report", SubModel{Client: a.Client, Model: model})
+ 				tasks = append(tasks, task)
+ 				snap, _ := a.Tasks().Get(task.ID)
+-				if i > 0 && snap.DisplayStatus() != TaskQueued {
+-					t.Fatalf("child %d status %s", i, snap.DisplayStatus())
++				want := TaskRunning
++				if i >= 2 {
++					want = TaskQueued
++				}
++				if snap.DisplayStatus() != want {
++					t.Fatalf("child %d status %s, want %s", i, snap.DisplayStatus(), want)
+ 				}
+ 			}
+-			if !a.Tasks().Cancel(tasks[1].ID) {
+-				t.Fatal("cancel rejected")
++			firstTwo := map[string]bool{next(): true, next(): true}
++			if !firstTwo["0"] || !firstTwo["1"] {
++				t.Fatal(firstTwo)
+ 			}
+-			select {
+-			case <-tasks[1].Done:
+-			case <-ctx.Done():
+-				t.Fatal(ctx.Err())
++			if !a.Tasks().Cancel(tasks[2].ID) {
++				t.Fatal("cancel rejected")
+ 			}
+-			for i := 0; i < size; i++ {
+-				if i == 1 {
+-					continue
+-				}
+-				select {
+-				case model := <-arrived:
+-					if model != fmt.Sprint(i) {
+-						t.Fatalf("got %s want %d", model, i)
+-					}
+-				case <-ctx.Done():
+-					t.Fatal(ctx.Err())
+-				}
+-				select {
+-				case advance <- struct{}{}:
+-				case <-ctx.Done():
+-					t.Fatal(ctx.Err())
++			wait(tasks[2].Done)
++			close(gates["1"])
++			for i := 3; i < size; i++ {
++				if model := next(); model != fmt.Sprint(i) {
++					t.Fatalf("got %s, want %d", model, i)
+ 				}
++				close(gates[fmt.Sprint(i)])
+ 			}
++			close(gates["0"])
+ 			for _, task := range tasks {
+-				select {
+-				case <-task.Done:
+-				case <-ctx.Done():
+-					t.Fatal(ctx.Err())
++				wait(task.Done)
++			}
++			close(gates["parent"])
++			select {
++			case err := <-parentDone:
++				if err != nil {
++					t.Fatal(err)
+ 				}
++			case <-ctx.Done():
++				t.Fatal(ctx.Err())
+ 			}
+-			if peak.Load() != 1 {
+-				t.Fatalf("peak HTTP concurrency %d", peak.Load())
++			if childPeak.Load() != 2 || peak.Load() != 3 {
++				t.Fatalf("HTTP peak: children=%d, total=%d", childPeak.Load(), peak.Load())
+ 			}
+-			if len(arrived) != 0 {
+-				t.Fatal("cancelled child reached upstream")
++			// The parent may request its final summary after receiving child reports.
++			for len(arrived) > 0 {
++				if model := <-arrived; model != "parent" {
++					t.Fatalf("unexpected child request %s", model)
++				}
+ 			}
+ 		})
+ 	}
+ }
+ 
+-type serialChildObserver struct {
++type queuedChildObserver struct {
+ 	started  chan func()
+ 	promoted chan struct{}
+ }
+ 
+-func (o *serialChildObserver) ChildStart(_ context.Context, info ChildInfo, stop func()) {
++func (o *queuedChildObserver) ChildStart(_ context.Context, info ChildInfo, stop func()) {
+ 	if info.Queued {
+ 		o.started <- stop
+ 	}
+ }
+-func (o *serialChildObserver) ChildRunning(ChildInfo)                         { close(o.promoted) }
+-func (*serialChildObserver) ChildEnd(context.Context, ChildInfo, ChildResult) {}
+-func (*serialChildObserver) ChildEvents(string) Events                        { return Events{} }
++func (o *queuedChildObserver) ChildRunning(ChildInfo)                         { close(o.promoted) }
++func (*queuedChildObserver) ChildEnd(context.Context, ChildInfo, ChildResult) {}
++func (*queuedChildObserver) ChildEvents(string) Events                        { return Events{} }
+ 
+ func TestOpenAgentForegroundQueuesBehindBackground(t *testing.T) {
+ 	for _, stopWaiting := range []bool{false, true} {
+@@ -119,9 +156,11 @@ func TestOpenAgentForegroundQueuesBehindBackground(t *testing.T) {
+ 			defer srv.Close()
+ 			a := New(ai.New(srv.URL, "k"), "session", 100, "sys")
+ 			first := a.RegisterBackground("first", "report", SubModel{})
++			second := a.RegisterBackground("second", "report", SubModel{})
++			defer a.Tasks().CancelRunning()
+ 			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+ 			defer cancel()
+-			obs := &serialChildObserver{started: make(chan func(), 1), promoted: make(chan struct{})}
++			obs := &queuedChildObserver{started: make(chan func(), 1), promoted: make(chan struct{})}
+ 			ctx = context.WithValue(ctx, requestObserverKey{}, obs)
+ 			done := make(chan error, 1)
+ 			go func() { _, err := taskTool(a).Run(ctx, json.RawMessage(`{"prompt":"foreground"}`)); done <- err }()
+@@ -147,13 +186,19 @@ func TestOpenAgentForegroundQueuesBehindBackground(t *testing.T) {
+ 				}
+ 			}
+ 			a.LaunchBackground(first, "")
++			a.LaunchBackground(second, "")
++			select {
++			case <-second.Done:
++			case <-ctx.Done():
++				t.Fatal(ctx.Err())
++			}
+ 			select {
+ 			case <-first.Done:
+ 			case <-ctx.Done():
+ 				t.Fatal(ctx.Err())
+ 			}
+ 			if stopWaiting {
+-				if len(requests()) != 1 {
++				if len(requests()) != 2 {
+ 					t.Fatal(requests())
+ 				}
+ 				return
+@@ -171,7 +216,7 @@ func TestOpenAgentForegroundQueuesBehindBackground(t *testing.T) {
+ 			default:
+ 				t.Fatal("missing promotion")
+ 			}
+-			if len(requests()) != 2 {
++			if len(requests()) != 3 {
+ 				t.Fatal(requests())
+ 			}
+ 		})
+diff --git a/internal/agent/subagent.go b/internal/agent/subagent.go
+index c41b726..26b59fc 100644
+--- a/internal/agent/subagent.go
++++ b/internal/agent/subagent.go
+@@ -190,7 +190,7 @@ func taskTool(parent *Agent) tools.Tool {
+ 	}
+ 	return tools.Tool{
+ 		Def: ai.NewTool("subagent",
+-			"Launch a subagent to handle a self-contained task with its own fresh context. It inherits your available execution tools, including custom, MCP, and plugin tools, but not parent-session tools for questions, task orchestration, todos, or memory. It returns only its final report. Use it for context-heavy exploration or work that can be described completely up front. You may submit multiple subagents in one message. This session runs one child at a time in queue order. With background=true you can keep working and the report arrives automatically as a message when it finishes, starting a new turn if yours has already ended (do NOT poll or wait for it; subagent_steer can send mid-course corrections). "+routing,
++			"Launch a subagent to handle a self-contained task with its own fresh context. It inherits your available execution tools, including custom, MCP, and plugin tools, but not parent-session tools for questions, task orchestration, todos, or memory. It returns only its final report. Use it for context-heavy exploration or work that can be described completely up front. You may submit multiple subagents in one message. This session runs at most two children concurrently (three agents including you); additional children wait in queue order and start as soon as either slot is free. With background=true you can keep working and the report arrives automatically as a message when it finishes, starting a new turn if yours has already ended (do NOT poll or wait for it; subagent_steer can send mid-course corrections). "+routing,
+ 			`{"type":"object","properties":{`+role+`,"description":{"type":"string","description":"Short 3-8 word summary of the task"},"prompt":{"type":"string","description":"Complete instructions for the subagent; it cannot ask follow-up questions"},"background":{"type":"boolean","description":"Run concurrently and get notified on completion (default false = block until done)"},"model":{"type":"string","description":"Optional model to run the subagent on (a configured model name or catalog id); omit for the default"},"provider":{"type":"string","description":"Optional provider for the model override; omit for its default routing"},"effort":{"type":"string","description":"Optional reasoning effort only when no role is selected. With a role, its configured effort is authoritative; an inherited role always uses the parent turn's effort. This argument is ignored for roles."},"worktree":{"type":"boolean","description":"Run the subagent in its own git worktree so its file edits stay isolated from yours and from other subagents (default: the session's worktreeSubagents setting). Use true for parallel EDITING subagents; leave false for read-only/exploration tasks (worktree is wasted) or when the subagent needs the parent's uncommitted changes."}},"required":`+required+`}`),
+ 		Run: func(ctx context.Context, args json.RawMessage) (string, error) {
+ 			var a struct {
+diff --git a/internal/agent/workflowtool.go b/internal/agent/workflowtool.go
+index 6a550dc..3fd57bc 100644
+--- a/internal/agent/workflowtool.go
++++ b/internal/agent/workflowtool.go
+@@ -216,7 +216,7 @@ Script body hooks:
+ 
+ Scripts are plain JavaScript, NOT TypeScript. The body runs in an async context — use await directly. Standard JS built-ins are available EXCEPT Date.now()/Math.random()/argless new Date(), which throw (they break resume); pass timestamps via args and vary randomness by index. No filesystem or Node.js API access.
+ 
+-Concurrent agent() calls queue for the session's single subagent execution slot. Total agents per run are capped at 1000. A single parallel()/pipeline() call accepts at most 4096 items.
++Concurrent agent() calls share the session's two subagent execution slots with all other child turns (three agents including the parent); excess calls queue in order and start as soon as either slot is free. Total agents per run are capped at 1000. A single parallel()/pipeline() call accepts at most 4096 items.
+ 
+ ## Resume
+ The tool result includes a runId. To resume after a kill or a script edit, relaunch with { scriptPath, resumeFromRunId } — the longest unchanged prefix of agent() calls returns cached results instantly; the first edited/new call and everything after it run live. Same script + same args → 100% cache hit.
+diff --git a/internal/backend/openagent_serial_subagents_test.go b/internal/backend/openagent_serial_subagents_test.go
+index 1aff087..7935e98 100644
+--- a/internal/backend/openagent_serial_subagents_test.go
++++ b/internal/backend/openagent_serial_subagents_test.go
+@@ -14,99 +14,127 @@ import (
+ 	"github.com/Stack-Cairn/K-brain/internal/session"
+ )
+ 
+-func TestOpenAgentSerialSubagentsHTTP(t *testing.T) {
+-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+-	defer cancel()
+-	releaseFirst, releaseLast := make(chan struct{}), make(chan struct{})
+-	arrived := make(chan string, 8)
+-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+-		var req ai.Request
+-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+-			t.Error(err)
+-			return
+-		}
+-		if isSubagentRequest(req) {
+-			prompt := req.Messages[len(req.Messages)-1].TextContent()
+-			arrived <- prompt
+-			gate := releaseLast
+-			if prompt == "first" {
+-				gate = releaseFirst
++func TestOpenAgentTwoSubagentsHTTP(t *testing.T) {
++	for _, outcome := range []string{"error", "cancelled"} {
++		t.Run(outcome, func(t *testing.T) {
++			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
++			defer cancel()
++			releaseFirst, releaseLast, releaseOther := make(chan struct{}), make(chan struct{}), make(chan struct{})
++			arrived := make(chan string, 8)
++			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++				var req ai.Request
++				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
++					t.Error(err)
++					return
++				}
++				if isSubagentRequest(req) {
++					prompt := req.Messages[len(req.Messages)-1].TextContent()
++					arrived <- prompt
++					gate := releaseLast
++					if prompt == "first" {
++						gate = releaseFirst
++					} else if prompt == "other" {
++						gate = releaseOther
++					}
++					select {
++					case <-gate:
++					case <-ctx.Done():
++						return
++					case <-r.Context().Done():
++						return
++					}
++					if prompt == "first" {
++						http.Error(w, "invalid request", http.StatusBadRequest)
++						return
++					}
++				}
++				writeSubagentWorkflowStream(w, "finished")
++			}))
++			t.Cleanup(upstream.Close)
++			store, err := session.Open(t.TempDir())
++			if err != nil {
++				t.Fatal(err)
+ 			}
+-			select {
+-			case <-gate:
+-			case <-ctx.Done():
+-				return
+-			case <-r.Context().Done():
+-				return
++			t.Cleanup(func() { _ = store.Close() })
++			s, hs := newToolHistoryServer(t, store, t.TempDir(), ai.New(upstream.URL, "fixture"))
++			sess := createTestSession(t, hs.URL)
++			rt, err := s.loadRuntimeByID(sess.ID)
++			if err != nil {
++				t.Fatal(err)
+ 			}
+-			if prompt == "first" {
+-				http.Error(w, "invalid request", http.StatusBadRequest)
+-				return
++			defer s.releaseRuntime(rt)
++			// This test observes child state; suppress unrelated parent wake turns on cleanup.
++			rt.mu.Lock()
++			rt.holdWakesLocked(false, false)
++			rt.mu.Unlock()
++			first := rt.agent.StartBackground("first", "first", agent.SubModel{})
++			other := rt.agent.StartBackground("other", "other", agent.SubModel{})
++			middle := rt.agent.StartBackground("middle", "middle", agent.SubModel{})
++			last := rt.agent.StartBackground("last", "last", agent.SubModel{})
++			next := func(want string) {
++				t.Helper()
++				select {
++				case got := <-arrived:
++					if got != want {
++						t.Fatalf("upstream got %q, want %q", got, want)
++					}
++				case <-ctx.Done():
++					t.Fatal(ctx.Err())
++				}
+ 			}
+-		}
+-		writeSubagentWorkflowStream(w, "finished")
+-	}))
+-	t.Cleanup(upstream.Close)
+-	store, err := session.Open(t.TempDir())
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	t.Cleanup(func() { _ = store.Close() })
+-	s, hs := newToolHistoryServer(t, store, t.TempDir(), ai.New(upstream.URL, "fixture"))
+-	sess := createTestSession(t, hs.URL)
+-	rt, err := s.loadRuntimeByID(sess.ID)
+-	if err != nil {
+-		t.Fatal(err)
+-	}
+-	defer s.releaseRuntime(rt)
+-	first := rt.agent.StartBackground("first", "first", agent.SubModel{})
+-	middle := rt.agent.StartBackground("middle", "middle", agent.SubModel{})
+-	last := rt.agent.StartBackground("last", "last", agent.SubModel{})
+-	next := func(want string) {
+-		t.Helper()
+-		select {
+-		case got := <-arrived:
+-			if got != want {
+-				t.Fatalf("upstream got %q, want %q", got, want)
++			wait := func(done <-chan struct{}) {
++				t.Helper()
++				select {
++				case <-done:
++				case <-ctx.Done():
++					t.Fatal(ctx.Err())
++				}
+ 			}
+-		case <-ctx.Done():
+-			t.Fatal(ctx.Err())
+-		}
+-	}
+-	wait := func(done <-chan struct{}) {
+-		t.Helper()
+-		select {
+-		case <-done:
+-		case <-ctx.Done():
+-			t.Fatal(ctx.Err())
+-		}
+-	}
+-	statuses := func() map[string]protocol.Subagent {
+-		t.Helper()
+-		m := map[string]protocol.Subagent{}
+-		for _, sub := range getSubagents(t, hs.URL, sess.ID).Subagents {
+-			m[sub.ID] = sub
+-		}
+-		return m
+-	}
+-	next("first")
+-	entries := statuses()
+-	if len(entries) != 3 || entries[first.ID].Status != "running" || entries[middle.ID].Status != "queued" || entries[last.ID].Status != "queued" || entries[last.ID].StartedAt != nil {
+-		t.Fatalf("initial list: %+v", entries)
+-	}
+-	if code := postSubagentCancel(t, hs.URL, sess.ID, middle.ID); code != http.StatusAccepted {
+-		t.Fatalf("cancel: %d", code)
+-	}
+-	wait(middle.Done)
+-	close(releaseFirst)
+-	next("last")
+-	entries = statuses()
+-	if entries[first.ID].Status != "error" || entries[middle.ID].Status != "cancelled" || entries[last.ID].Status != "running" || entries[last.ID].StartedAt == nil {
+-		t.Fatalf("after promotion: %+v", entries)
+-	}
+-	close(releaseLast)
+-	wait(last.Done)
+-	if state := statuses()[last.ID].Status; state != "done" {
+-		t.Fatal(state)
++			statuses := func() map[string]protocol.Subagent {
++				t.Helper()
++				m := map[string]protocol.Subagent{}
++				for _, sub := range getSubagents(t, hs.URL, sess.ID).Subagents {
++					m[sub.ID] = sub
++				}
++				return m
++			}
++			for i := 0; i < 2; i++ {
++				select {
++				case got := <-arrived:
++					if got != "first" && got != "other" {
++						t.Fatal(got)
++					}
++				case <-ctx.Done():
++					t.Fatal(ctx.Err())
++				}
++			}
++			entries := statuses()
++			if len(entries) != 4 || entries[other.ID].Status != "running" || entries[first.ID].Status != "running" || entries[middle.ID].Status != "queued" || entries[last.ID].Status != "queued" || entries[last.ID].StartedAt != nil {
++				t.Fatalf("initial list: %+v", entries)
++			}
++			if code := postSubagentCancel(t, hs.URL, sess.ID, middle.ID); code != http.StatusAccepted {
++				t.Fatalf("cancel: %d", code)
++			}
++			wait(middle.Done)
++			if outcome == "cancelled" {
++				if code := postSubagentCancel(t, hs.URL, sess.ID, first.ID); code != http.StatusAccepted {
++					t.Fatalf("running cancel: %d", code)
++				}
++			} else {
++				close(releaseFirst)
++			}
++			next("last")
++			entries = statuses()
++			if entries[first.ID].Status != outcome || entries[other.ID].Status != "running" || entries[middle.ID].Status != "cancelled" || entries[last.ID].Status != "running" || entries[last.ID].StartedAt == nil {
++				t.Fatalf("after promotion: %+v", entries)
++			}
++			close(releaseLast)
++			wait(last.Done)
++			close(releaseOther)
++			wait(other.Done)
++			if state := statuses()[last.ID].Status; state != "done" {
++				t.Fatal(state)
++			}
++		})
+ 	}
+ }
