@@ -36,7 +36,7 @@ const provider = {
 const upstream = provider.models.slice(0, 4);
 const modelIds = (models) => Array.from(models, (item) => item.id);
 
-async function open(initialData = provider) {
+async function open(initialData = provider, refreshMode = "manual") {
   discover = async () => structuredClone(upstream);
   let saved;
   const root = env.createRoot(document.body.appendChild(document.createElement("div")));
@@ -46,74 +46,79 @@ async function open(initialData = provider) {
   })));
   return {
     saved: () => saved,
-    refresh: () => env.act(async () => vm.handleRefresh()),
+    refresh: () => env.act(async () => {
+      if (refreshMode === "automatic") await new Promise((resolve) => setTimeout(resolve, 1000));
+      else vm.handleRefresh();
+    }),
     close: () => env.act(async () => root.unmount()),
   };
 }
 
-test("manual refresh synchronizes six models to four and cleans selection, order and removed drafts", async () => {
-  const view = await open();
-  try {
-    await env.act(async () => vm.openModelSettings("retired-five"));
-    await env.act(async () => vm.setEditingModel((draft) => ({ ...draft, contextWindow: "invalid" })));
-    await view.refresh();
-    assert.deepEqual(modelIds(vm.models), ids.slice(0, 4));
-    assert.deepEqual(Array.from(vm.activeModels), ["one"]);
-    assert.equal(vm.editingModel.model.id, "one");
-    await env.act(async () => vm.handleSave());
-    assert.deepEqual(modelIds(view.saved().models), ids.slice(0, 4));
-    assert.deepEqual(Array.from(view.saved().activeModels), ["one"]);
-    assert.deepEqual(Array.from(view.saved().modelOrder), ["four", "three", "two", "one"]);
-  } finally { await view.close(); }
-});
+for (const refreshMode of ["manual", "automatic"]) {
+  test(`${refreshMode} refresh synchronizes six models to four and cleans selection, order and removed drafts`, async () => {
+    const view = await open(provider, refreshMode);
+    try {
+      await env.act(async () => vm.openModelSettings("retired-five"));
+      await env.act(async () => vm.setEditingModel((draft) => ({ ...draft, contextWindow: "invalid" })));
+      await view.refresh();
+      assert.deepEqual(modelIds(vm.models), ids.slice(0, 4));
+      assert.deepEqual(Array.from(vm.activeModels), ["one"]);
+      assert.equal(vm.editingModel.model.id, "one");
+      await env.act(async () => vm.handleSave());
+      assert.deepEqual(modelIds(view.saved().models), ids.slice(0, 4));
+      assert.deepEqual(Array.from(view.saved().activeModels), ["one"]);
+      assert.deepEqual(Array.from(view.saved().modelOrder), ["four", "three", "two", "one"]);
+    } finally { await view.close(); }
+  });
 
-test("manual refresh keeps user limits, capabilities, disabled models and pending edits for surviving models", async () => {
-  const custom = { ...provider.models[0], limitsSource: "user", contextWindow: 1000000,
-    supports1M: true, inputModalities: ["text", "image"], promptCacheHintMode: "auto" };
-  const view = await open({ ...provider, models: [custom, ...provider.models.slice(1)] });
-  try {
-    await env.act(async () => vm.openModelSettings("one"));
-    await env.act(async () => vm.setEditingModel((draft) => ({ ...draft, maxOutputToken: "16384" })));
-    discover = async () => [...upstream, { ...model, id: "new-model" }, upstream[0]];
-    await view.refresh();
-    assert.deepEqual(modelIds(vm.models), [...ids.slice(0, 4), "new-model"]);
-    assert.equal(vm.models[0].contextWindow, 1000000);
-    assert.equal(vm.models[0].supports1M, true);
-    assert.deepEqual(Array.from(vm.models[0].inputModalities), ["text", "image"]);
-    assert.equal(vm.models[0].promptCacheHintMode, "auto");
-    assert.equal(vm.editingModel.maxOutputToken, "16384");
-    assert.deepEqual(Array.from(vm.activeModels), ["one"]);
-    await env.act(async () => vm.handleSave());
-    assert.equal(view.saved().models[0].maxOutputToken, 16384);
-  } finally { await view.close(); }
-});
+  test(`${refreshMode} refresh keeps user limits, capabilities, disabled models and pending edits for surviving models`, async () => {
+    const custom = { ...provider.models[0], limitsSource: "user", contextWindow: 1000000,
+      supports1M: true, inputModalities: ["text", "image"], promptCacheHintMode: "auto" };
+    const view = await open({ ...provider, models: [custom, ...provider.models.slice(1)] }, refreshMode);
+    try {
+      await env.act(async () => vm.openModelSettings("one"));
+      await env.act(async () => vm.setEditingModel((draft) => ({ ...draft, maxOutputToken: "16384" })));
+      discover = async () => [...upstream, { ...model, id: "new-model" }, upstream[0]];
+      await view.refresh();
+      assert.deepEqual(modelIds(vm.models), [...ids.slice(0, 4), "new-model"]);
+      assert.equal(vm.models[0].contextWindow, 1000000);
+      assert.equal(vm.models[0].supports1M, true);
+      assert.deepEqual(Array.from(vm.models[0].inputModalities), ["text", "image"]);
+      assert.equal(vm.models[0].promptCacheHintMode, "auto");
+      assert.equal(vm.editingModel.maxOutputToken, "16384");
+      assert.deepEqual(Array.from(vm.activeModels), ["one"]);
+      await env.act(async () => vm.handleSave());
+      assert.equal(view.saved().models[0].maxOutputToken, 16384);
+    } finally { await view.close(); }
+  });
 
-test("failed manual refresh preserves the model list, activation and draft", async () => {
-  const view = await open();
-  try {
-    const draft = vm.editingModel;
-    discover = async () => { throw new Error("model discovery failed (HTTP 502)"); };
-    await view.refresh();
-    assert.deepEqual(modelIds(vm.models), ids);
-    assert.deepEqual(Array.from(vm.activeModels), provider.activeModels);
-    assert.equal(vm.editingModel, draft);
-    assert.equal(vm.fetchError, "model discovery failed (HTTP 502)");
-  } finally { await view.close(); }
-});
+  test(`failed ${refreshMode} refresh preserves the model list, activation and draft`, async () => {
+    const view = await open(provider, refreshMode);
+    try {
+      const draft = vm.editingModel;
+      discover = async () => { throw new Error("model discovery failed (HTTP 502)"); };
+      await view.refresh();
+      assert.deepEqual(modelIds(vm.models), ids);
+      assert.deepEqual(Array.from(vm.activeModels), provider.activeModels);
+      assert.equal(vm.editingModel, draft);
+      assert.equal(vm.fetchError, "model discovery failed (HTTP 502)");
+    } finally { await view.close(); }
+  });
 
-test("a successful empty refresh removes all models and permits saving", async () => {
-  const view = await open();
-  try {
-    discover = async () => [];
-    await view.refresh();
-    assert.equal(vm.models.length, 0);
-    assert.equal(vm.activeModels.size, 0);
-    assert.equal(vm.editingModel, null);
-    await env.act(async () => vm.handleSave());
-    assert.equal(view.saved().models.length, 0);
-    assert.equal(view.saved().activeModels.length, 0);
-  } finally { await view.close(); }
-});
+  test(`a successful empty ${refreshMode} refresh removes all models and permits saving`, async () => {
+    const view = await open(provider, refreshMode);
+    try {
+      discover = async () => [];
+      await view.refresh();
+      assert.equal(vm.models.length, 0);
+      assert.equal(vm.activeModels.size, 0);
+      assert.equal(vm.editingModel, null);
+      await env.act(async () => vm.handleSave());
+      assert.equal(view.saved().models.length, 0);
+      assert.equal(view.saved().activeModels.length, 0);
+    } finally { await view.close(); }
+  });
+}
 
 test("out-of-order manual refresh results cannot restore retired models", async () => {
   const view = await open();
@@ -129,7 +134,7 @@ test("out-of-order manual refresh results cannot restore retired models", async 
   } finally { await view.close(); }
 });
 
-test("opening a provider preserves models absent from automatic discovery", async () => {
+test("opening a provider synchronizes models without a manual refresh or an implicit save", async () => {
   const view = await open();
   try {
     let calls = 0;
@@ -139,8 +144,14 @@ test("opening a provider preserves models absent from automatic discovery", asyn
     };
     await env.act(async () => new Promise((resolve) => setTimeout(resolve, 1000)));
     assert.equal(calls, 1);
-    assert.deepEqual(modelIds(vm.models), ids);
-    assert.deepEqual(Array.from(vm.activeModels), provider.activeModels);
+    assert.deepEqual(modelIds(vm.models), ids.slice(0, 4));
+    assert.deepEqual(Array.from(vm.activeModels), ["one"]);
+    assert.equal(view.saved(), undefined, "discovery only updates the open editor until Save");
+    await env.act(async () => vm.handleSave());
+    assert.deepEqual(modelIds(view.saved().models), ids.slice(0, 4));
+    assert.deepEqual(Array.from(view.saved().modelOrder), ["four", "three", "two", "one"]);
+    assert.equal(view.saved().apiKey, "");
+    assert.equal(view.saved().apiKeyConfigured, true);
   } finally { await view.close(); }
 });
 
@@ -156,6 +167,22 @@ test("manual refresh cancels pending automatic discovery", async () => {
     await env.act(async () => new Promise((resolve) => setTimeout(resolve, 1000)));
     assert.equal(calls, 1);
     assert.deepEqual(modelIds(vm.models), ids.slice(0, 4));
+  } finally { await view.close(); }
+});
+
+test("a late automatic refresh cannot undo a newer manual refresh", async () => {
+  const view = await open();
+  try {
+    let resolveAutomatic;
+    discover = () => new Promise((resolve) => { resolveAutomatic = resolve; });
+    await env.act(async () => new Promise((resolve) => setTimeout(resolve, 1000)));
+    assert.equal(typeof resolveAutomatic, "function", "automatic discovery is already in flight");
+    discover = async () => structuredClone(upstream);
+    await view.refresh();
+    await env.act(async () => resolveAutomatic(provider.models));
+    assert.deepEqual(modelIds(vm.models), ids.slice(0, 4));
+    assert.deepEqual(Array.from(vm.activeModels), ["one"]);
+    assert.equal(vm.fetchingModels, false);
   } finally { await view.close(); }
 });
 

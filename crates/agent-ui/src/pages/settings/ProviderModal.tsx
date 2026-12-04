@@ -424,7 +424,7 @@ function useProviderModalController({
   const modelFetchGeneration = useRef(0);
 
   const doFetch = useCallback(
-    async (url: string, key: string, synchronize = false) => {
+    async (url: string, key: string) => {
       const generation = ++modelFetchGeneration.current;
       setFetchingModels(true);
       setFetchError(null);
@@ -441,9 +441,9 @@ function useProviderModalController({
           customHeaders: effectiveCustomHeaders,
         });
         if (generation !== modelFetchGeneration.current) return;
-        // Only an explicit refresh removes missing models; opening the editor is non-destructive.
+        // Automatic discovery and manual refresh both synchronize the editor with the provider.
         const mergedModels = mergeFetchedModels(list, modelsRef.current, {
-          preserveMissing: !synchronize,
+          preserveMissing: false,
         });
         commitModelsWithNewRowsRef.current(mergedModels);
       } catch (err) {
@@ -662,7 +662,7 @@ function useProviderModalController({
     }
     prevFetchKey.current = "";
     if (debounceRef.current) clearTimeout(debounceRef.current);
-    void doFetch(trimUrl, trimKey, true);
+    void doFetch(trimUrl, trimKey);
   }
 
   function toggleModel(model: string) {
