@@ -69,6 +69,17 @@ test("source-build tests isolate application state while preserving compiler cac
   const filter = new RegExp(backendTests[backendTests.indexOf("-run") + 1]);
   assert.ok(filter.test("TestInterruptedSubagentTerminalWaitsForSettlement"));
   assert.ok(filter.test("TestOpenAgentJoinedSubagentsFinishBeforeTerminal"));
+  for (const name of [
+    "TestChildSessionInheritsParentSessionDenyRule",
+    "TestChildSessionInheritsLiveAncestorRules",
+    "TestChildPermissionRechecksAncestorRuleBeforeRegisteringWaiter",
+    "TestChildRunOptionsInheritPermissions",
+    "TestReadOnlyRoleDoesNotOfferClientToolsByName",
+    "TestStartSessionSuggestedAsksInFullAccessAndChildKeepsOptions",
+    "TestStoppedChildReportRunHoldsUntilUserRun",
+    "TestStopEndsNamedRoles",
+    "TestChildReportDelegatedTaskStartsParentRun",
+  ]) assert.ok(filter.test(name), `Release must exercise upstream integration: ${name}`);
   for (const env of tests) {
     assert.equal(env.LIVEAGENT_HOME, "");
     assert.equal(env.K_BRAIN_HOME, "");

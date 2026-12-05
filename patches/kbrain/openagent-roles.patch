@@ -1,5 +1,5 @@
 diff --git a/cmd/kn/backend.go b/cmd/kn/backend.go
-index c062fe8..8ab32a8 100644
+index bcc3cf0..39bcfb8 100644
 --- a/cmd/kn/backend.go
 +++ b/cmd/kn/backend.go
 @@ -148,6 +148,17 @@ func backendCLI(args []string) error {
@@ -21,10 +21,10 @@ index c062fe8..8ab32a8 100644
  		ag.ContextLimit, ag.Vision, ag.WorkingDir = route.ContextLimit, route.Vision, cwd
  		ag.WorktreeSubagents = current.WorktreeSubagents != nil && *current.WorktreeSubagents
 diff --git a/internal/agent/agent.go b/internal/agent/agent.go
-index 36e500a..f4eceeb 100644
+index 42d0ac9..456e6d2 100644
 --- a/internal/agent/agent.go
 +++ b/internal/agent/agent.go
-@@ -145,6 +145,10 @@ type Agent struct {
+@@ -146,6 +146,10 @@ type Agent struct {
  	TaskDefault SubModel
  
  	ResolveModel func(model, provider string) (SubModel, error)
@@ -155,7 +155,7 @@ index 0000000..8b38d83
 +	}
 +}
 diff --git a/internal/agent/subagent.go b/internal/agent/subagent.go
-index 04509da..6c5fc25 100644
+index cc47e65..7fdce49 100644
 --- a/internal/agent/subagent.go
 +++ b/internal/agent/subagent.go
 @@ -21,6 +21,14 @@ func subagentPrompt(wd string) string {
@@ -221,8 +221,8 @@ index 04509da..6c5fc25 100644
 +	sub.RoleID, sub.RoleName = roleID, roleName
  	sub.Vision = o.Vision
  	sub.planMode = a.planMode
- 	if a.files != nil {
-@@ -83,6 +107,7 @@ func (a *Agent) newSub(o SubModel) *Agent {
+ 	sub.readOnly = a.readOnly
+@@ -84,6 +108,7 @@ func (a *Agent) newSub(o SubModel) *Agent {
  		sub.WorkingDir, _ = os.Getwd()
  	}
  	sub.ResolveModel = a.ResolveModel
@@ -230,7 +230,7 @@ index 04509da..6c5fc25 100644
  	sub.TaskDefault = a.TaskDefault
  	sub.WorktreeSubagents = a.WorktreeSubagents
  	sub.BrowserDisabled = a.BrowserDisabled
-@@ -153,9 +178,10 @@ func taskTool(parent *Agent) tools.Tool {
+@@ -154,9 +179,10 @@ func taskTool(parent *Agent) tools.Tool {
  	return tools.Tool{
  		Def: ai.NewTool("subagent",
  			"Launch a subagent to handle a self-contained task with its own fresh context. It inherits your available execution tools, including custom, MCP, and plugin tools, but not parent-session tools for questions, task orchestration, todos, or memory. It returns only its final report. Use it for context-heavy exploration or work that can be described completely up front. To investigate several things in parallel, emit MULTIPLE subagent calls in one message — they run concurrently and all reports come back together in one turn. background=true runs concurrently while you keep working and the report arrives automatically as a message when it finishes, starting a new turn if yours has already ended (do NOT poll or wait for it; subagent_steer can send mid-course corrections). Subagents use the configured task model, or inherit your model when no task model is configured; set model (and optionally effort) only when the task needs a specific reasoning pass.",
@@ -242,7 +242,7 @@ index 04509da..6c5fc25 100644
  				Description string `json:"description"`
  				Prompt      string `json:"prompt"`
  				Background  bool   `json:"background"`
-@@ -174,14 +200,9 @@ func taskTool(parent *Agent) tools.Tool {
+@@ -175,14 +201,9 @@ func taskTool(parent *Agent) tools.Tool {
  			if strings.TrimSpace(a.Prompt) == "" {
  				return "", errors.New("subagent prompt is required")
  			}
@@ -259,7 +259,7 @@ index 04509da..6c5fc25 100644
  			}
  
  			useWorktree := parent.WorktreeSubagents
-@@ -369,3 +390,35 @@ func (a *Agent) FollowupTask(ctx context.Context, id, text string, ev Events) (s
+@@ -370,3 +391,35 @@ func (a *Agent) FollowupTask(ctx context.Context, id, text string, ev Events) (s
  	r.refreshTranscript(id, t.sub)
  	return out, err
  }
@@ -331,10 +331,10 @@ index 7c2d4c4..2a94506 100644
  		}
  		for _, existing := range available {
 diff --git a/internal/backend/health.go b/internal/backend/health.go
-index fae17c9..78378bd 100644
+index 1e37651..84db8fc 100644
 --- a/internal/backend/health.go
 +++ b/internal/backend/health.go
-@@ -239,7 +239,7 @@ func (s *Server) health() healthResponse {
+@@ -271,7 +271,7 @@ func (s *Server) health() healthResponse {
  			QuestionSelectedLabels:      1,
  			MCPElicitation:              1,
  			HostBridge:                  1,
@@ -1461,7 +1461,7 @@ index 6ca169f..55cc797 100644
  	server.prompts, err = resources.OpenPrompts(root)
  	if err != nil {
 diff --git a/internal/backend/run_options.go b/internal/backend/run_options.go
-index cae50b0..62bcd4b 100644
+index e702a31..9f8d7c1 100644
 --- a/internal/backend/run_options.go
 +++ b/internal/backend/run_options.go
 @@ -26,7 +26,6 @@ var runReasoning = []string{"off", "minimal", "low", "medium", "high", "xhigh",
@@ -1473,10 +1473,10 @@ index cae50b0..62bcd4b 100644
  	"remember":              true,
  	"forget":                true,
 diff --git a/internal/backend/server.go b/internal/backend/server.go
-index aeab7fc..ad9f480 100644
+index 1d7c79a..34a1194 100644
 --- a/internal/backend/server.go
 +++ b/internal/backend/server.go
-@@ -35,8 +35,6 @@ import (
+@@ -36,8 +36,6 @@ import (
  	"github.com/Stack-Cairn/K-brain/internal/sandbox"
  	"github.com/Stack-Cairn/K-brain/internal/session"
  	"github.com/Stack-Cairn/K-brain/internal/session/recording"
@@ -1485,7 +1485,7 @@ index aeab7fc..ad9f480 100644
  	"github.com/Stack-Cairn/K-brain/internal/tools"
  )
  
-@@ -125,7 +123,6 @@ type Server struct {
+@@ -128,7 +126,6 @@ type Server struct {
  	// hostBridge is the LiveAgent desktop's tool bridge, kept in memory only.
  	hostBridge hostBridge
  	// ssh runs SSHManager's connections to the hosts in Settings > SSH.
@@ -1493,7 +1493,7 @@ index aeab7fc..ad9f480 100644
  
  	mu                  sync.Mutex
  	sessions            map[string]*runtimeSession
-@@ -292,13 +289,6 @@ func New(opts Options) (*Server, error) {
+@@ -306,13 +303,6 @@ func New(opts Options) (*Server, error) {
  			return nil, err
  		}
  	}
@@ -1507,16 +1507,16 @@ index aeab7fc..ad9f480 100644
  	cron, err := newCronManager(opts.Store, opts.DefaultCWD, opts.Settings)
  	if err != nil {
  		return nil, err
-@@ -309,7 +299,7 @@ func New(opts Options) (*Server, error) {
+@@ -323,7 +313,7 @@ func New(opts Options) (*Server, error) {
  		store:           opts.Store, factory: opts.Factory, token: opts.Token, models: append([]protocol.ModelRef(nil), opts.Models...),
- 		settings: opts.Settings, usage: NewProviderUsageService(opts.Settings), prompts: opts.Prompts,
+ 		settings: opts.Settings, usage: NewProviderUsageService(opts.Settings), prompts: opts.Prompts, roles: opts.Roles,
  		eventDir: opts.EventDir, permissionDir: opts.PermissionRulesDir, sandboxMasked: append([]string(nil), opts.SandboxMasked...), sandboxEnvKeep: append([]string(nil), opts.SandboxEnvKeep...), defaultCWD: opts.DefaultCWD, memoryStore: memoryStore, questionWait: opts.QuestionTimeout, memoryRuntimeFactory: opts.MemoryRuntimeFactory, cron: cron, hookStore: hookStore, hookRunner: NewBackendHookRunner(hookStore), mcp: opts.MCP, sessions: make(map[string]*runtimeSession), snapshots: make(map[string]sessionHTTPSnapshot),
 -		build: opts.Build, ssh: sshmgr.New(sshHosts, sshmgr.Options{}), plugins: opts.Plugins,
 +		build: opts.Build, plugins: opts.Plugins,
  	}
  	if len(server.filesystemRoots) == 0 && opts.DefaultCWD != "" {
  		server.filesystemRoots = []string{opts.DefaultCWD}
-@@ -325,7 +315,6 @@ func New(opts Options) (*Server, error) {
+@@ -339,7 +329,6 @@ func New(opts Options) (*Server, error) {
  		runtime, runtimeErr := opts.MemoryRuntimeFactory(context.Background(), opts.DefaultCWD, protocol.ModelRef{})
  		if runtimeErr != nil {
  			cron.close()
@@ -1524,7 +1524,7 @@ index aeab7fc..ad9f480 100644
  			return nil, fmt.Errorf("start memory organizer runtime: %w", runtimeErr)
  		}
  		server.organizerRuntime = runtime
-@@ -403,9 +392,6 @@ func (s *Server) Close() error {
+@@ -417,9 +406,6 @@ func (s *Server) Close() error {
  	if s.cron != nil {
  		s.cron.close()
  	}
@@ -1534,7 +1534,7 @@ index aeab7fc..ad9f480 100644
  	if planningCancel != nil {
  		planningCancel()
  		<-planningDone
-@@ -586,10 +572,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+@@ -604,10 +590,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
  		s.handleComputer(w, r)
  		return
  	}
@@ -1545,7 +1545,7 @@ index aeab7fc..ad9f480 100644
  	if strings.HasPrefix(r.URL.Path, "/v1/settings/providers/") && strings.HasSuffix(r.URL.Path, "/models") {
  		s.handleProviderModels(w, r)
  		return
-@@ -1388,7 +1370,7 @@ func (s *Server) wireTasks(rt *runtimeSession, ag *agent.Agent) {
+@@ -1427,7 +1409,7 @@ func (s *Server) wireTasks(rt *runtimeSession, ag *agent.Agent) {
  			defer s.background.Go(func() { s.kickWakes(rt) })
  		}
  		model, provider, _ := strings.Cut(task.SubModel, " @ ")
@@ -1554,7 +1554,7 @@ index aeab7fc..ad9f480 100644
  		if err := s.store.SaveTask(id, stored); err != nil {
  			_, _ = rt.publish(protocol.EventToolStatus, protocol.ToolStatus{Tool: "subagent", Status: "error", Message: "save task: " + err.Error()}, "")
  			return
-@@ -1438,13 +1420,13 @@ func (rt *runtimeSession) taskEvent(t *agent.BackgroundTask) {
+@@ -1477,13 +1459,13 @@ func (rt *runtimeSession) taskEvent(t *agent.BackgroundTask) {
  }
  
  func subagentView(t agent.BackgroundTask) protocol.Subagent {
@@ -1570,15 +1570,15 @@ index aeab7fc..ad9f480 100644
  	if !t.StartedAt.IsZero() && !t.EndedAt.IsZero() {
  		view.DurationMS = t.EndedAt.Sub(t.StartedAt).Milliseconds()
  	}
-@@ -1565,7 +1547,7 @@ func (s *Server) executeRun(rt *runtimeSession, ctx context.Context, end func(),
- 	progress := &runProgress{started: time.Now(), publish: rt.publish}
- 	progress.phase("preparing")
+@@ -1610,7 +1592,7 @@ func (s *Server) executeRun(rt *runtimeSession, ctx context.Context, end func(),
+ 		clientDefs = nil
+ 	}
  	rt.mu.Lock()
--	restoreRunOptions := applyRunOptionsWith(rt.agent, options, s.withReadConversationTool(s.withSSHManagerTool(s.clientTools(rt, options.ClientTools), rt.agent.WorkingDir, options), options))
-+	restoreRunOptions := applyRunOptionsWith(rt.agent, options, s.withReadConversationTool(s.clientTools(rt, options.ClientTools), options))
- 	rt.mu.Unlock()
- 	defer func() {
- 		rt.mu.Lock()
+-	extra := s.withSSHManagerTool(s.clientTools(rt, clientDefs), rt.agent.WorkingDir, options)
++	extra := s.clientTools(rt, clientDefs)
+ 	extra = s.withSessionReadConversationTool(extra, rt.id, options)
+ 	extra, hasRoster := s.withStartSessionToolIn(ctx, extra, rt, runID, in, options)
+ 	restoreRunOptions := applyRunOptionsWith(rt.agent, options, extra)
 diff --git a/internal/backend/settings_ssh.go b/internal/backend/settings_ssh.go
 deleted file mode 100644
 index 3ea1f71..0000000
@@ -2332,10 +2332,10 @@ index e4a7a46..f13dca9 100644
  	if err != nil {
  		return "", err
 diff --git a/internal/protocol/protocol.go b/internal/protocol/protocol.go
-index a6c8dfc..7e0952f 100644
+index 4fed889..b71eb07 100644
 --- a/internal/protocol/protocol.go
 +++ b/internal/protocol/protocol.go
-@@ -600,6 +600,9 @@ type ElicitationResolution struct {
+@@ -692,6 +692,9 @@ type ElicitationResolution struct {
  }
  
  type Subagent struct {
@@ -2932,10 +2932,10 @@ index e905243..6d4e1c9 100644
 +	return nil
 +}
 diff --git a/internal/session/session.go b/internal/session/session.go
-index dae1a03..02c085e 100644
+index 41d3a43..731b330 100644
 --- a/internal/session/session.go
 +++ b/internal/session/session.go
-@@ -63,6 +63,9 @@ type Meta struct {
+@@ -121,6 +121,9 @@ type LastRunOptions struct {
  }
  
  type Task struct {
@@ -2946,7 +2946,7 @@ index dae1a03..02c085e 100644
  	Provider    string    `json:"provider,omitempty"`
  	ID          string    `json:"id"`
 diff --git a/internal/skills/managed.go b/internal/skills/managed.go
-index 83f9836..891e7fc 100644
+index 9c1f228..4aba951 100644
 --- a/internal/skills/managed.go
 +++ b/internal/skills/managed.go
 @@ -135,15 +135,18 @@ type ExternalScan struct {
@@ -3022,7 +3022,7 @@ index 83f9836..891e7fc 100644
  		return DeleteResult{}, errors.New("built-in skills cannot be deleted")
  	}
  	p := filepath.Join(m.root, name)
-@@ -1080,6 +1083,10 @@ func (m *Manager) loadSettings() (settingsFile, error) {
+@@ -1064,6 +1067,10 @@ func (m *Manager) loadSettings() (settingsFile, error) {
  	if s.Projects == nil {
  		s.Projects = map[string]SkillSettings{}
  	}
@@ -3033,7 +3033,7 @@ index 83f9836..891e7fc 100644
  	return s, nil
  }
  func projectKey(workdir string) (string, error) {
-@@ -1141,6 +1148,7 @@ func (m *Manager) Settings(workdir string) (uint64, SkillSettings, error) {
+@@ -1125,6 +1132,7 @@ func (m *Manager) Settings(workdir string) (uint64, SkillSettings, error) {
  	return s.Revision, v, nil
  }
  func (m *Manager) SaveSettings(workdir string, v SkillSettings) (uint64, error) {
@@ -3041,7 +3041,7 @@ index 83f9836..891e7fc 100644
  	if v.Mode != "" && v.Mode != "inherit" && v.Mode != "custom" && v.Mode != "off" {
  		return 0, errors.New("mode must be inherit, custom or off")
  	}
-@@ -1581,42 +1589,6 @@ func metaIf(m *SourceMetadata) *SourceMetadata {
+@@ -1565,42 +1573,6 @@ func metaIf(m *SourceMetadata) *SourceMetadata {
  	}
  	return m
  }
@@ -3585,10 +3585,10 @@ index 364a1f2..c415d53 100644
  		Status: string(t.Status), Report: report,
  		StartedAt: t.StartedAt, EndedAt: t.EndedAt, Foreground: true,
 diff --git a/internal/tui/tui.go b/internal/tui/tui.go
-index 1c5458a..13b0aa6 100644
+index 2e11a40..d56da2e 100644
 --- a/internal/tui/tui.go
 +++ b/internal/tui/tui.go
-@@ -685,7 +685,7 @@ func (m *model) resume(id string) error {
+@@ -688,7 +688,7 @@ func (m *model) resume(id string) error {
  				}
  			}
  			m.agent.RestoreTask(agent.BackgroundTask{

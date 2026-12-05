@@ -88,10 +88,10 @@ index 0000000..7aa14f2
 +	}
 +}
 diff --git a/internal/backend/server.go b/internal/backend/server.go
-index 7b6452e..e7a89ec 100644
+index 34a1194..1081a7f 100644
 --- a/internal/backend/server.go
 +++ b/internal/backend/server.go
-@@ -1703,7 +1703,7 @@ func (s *Server) executeRun(rt *runtimeSession, ctx context.Context, end func(),
+@@ -1765,7 +1765,7 @@ func (s *Server) executeRun(rt *runtimeSession, ctx context.Context, end func(),
  			if rememberable {
  				suggestion = s.suggestionFor(req, ruleRoot)
  			}
@@ -100,34 +100,38 @@ index 7b6452e..e7a89ec 100644
  			if decision != tools.GateReject && sessionGrant {
  				rt.mu.Lock()
  				rt.computerAllowAll = true
-@@ -2046,9 +2046,10 @@ func permissionPreview(p *tools.EditPreview) *protocol.PermissionPreview {
- // permissionPrompt carries what a prompt can remember: the suggested rules, the
- // project root they resolve against, and whether remembered rules may settle it.
+@@ -2179,11 +2179,12 @@ func (s *Server) reportAutomaticPermission(rt *runtimeSession, req tools.GateReq
+ // options and detail replace the default allow/reject answers and add
+ // tool-specific content (StartSession).
  type permissionPrompt struct {
 -	suggestion *protocol.PermissionSuggestion
 -	root       string
 -	settleable bool
+-	options    []protocol.PermissionOption
+-	detail     *protocol.PermissionDetail
 +	allowInAlwaysMode bool
 +	suggestion        *protocol.PermissionSuggestion
 +	root              string
 +	settleable        bool
++	options           []protocol.PermissionOption
++	detail            *protocol.PermissionDetail
  }
  
  func (s *Server) waitPermission(rt *runtimeSession, runID string, req tools.GateRequest, sessionGrant bool, ctx context.Context, prompt permissionPrompt) (tools.GateDecision, string) {
-@@ -2064,7 +2065,7 @@ func (s *Server) waitPermission(rt *runtimeSession, runID string, req tools.Gate
+@@ -2202,7 +2203,7 @@ func (s *Server) waitPermission(rt *runtimeSession, runID string, req tools.Gate
  	}
  	gateReq := req
  	gateReq.Context = nil
--	p := &permissionWaiter{request: protocol.PermissionRequest{PermissionID: id, Tool: req.Tool, Command: req.Command, Shell: req.Shell, Rule: req.Rule, Description: req.Description, Options: options, Suggestion: prompt.suggestion, Scope: scope, ToolCallID: tools.ToolCallID(ctx), Preview: permissionPreview(req.Preview)}, result: make(chan tools.GateDecision, 1), reason: make(chan string, 1), gate: gateReq, root: prompt.root, ruleSettleable: prompt.settleable && !sessionGrant}
-+	p := &permissionWaiter{request: protocol.PermissionRequest{AllowInAlwaysMode: prompt.allowInAlwaysMode, PermissionID: id, Tool: req.Tool, Command: req.Command, Shell: req.Shell, Rule: req.Rule, Description: req.Description, Options: options, Suggestion: prompt.suggestion, Scope: scope, ToolCallID: tools.ToolCallID(ctx), Preview: permissionPreview(req.Preview)}, result: make(chan tools.GateDecision, 1), reason: make(chan string, 1), gate: gateReq, root: prompt.root, ruleSettleable: prompt.settleable && !sessionGrant}
+-	p := &permissionWaiter{ctx: ctx, request: protocol.PermissionRequest{PermissionID: id, Tool: req.Tool, Command: req.Command, Shell: req.Shell, Rule: req.Rule, Description: req.Description, Options: options, Suggestion: prompt.suggestion, Scope: scope, ToolCallID: tools.ToolCallID(ctx), Preview: permissionPreview(req.Preview), Detail: prompt.detail}, result: make(chan tools.GateDecision, 1), reason: make(chan string, 1), gate: gateReq, root: prompt.root, ruleSettleable: prompt.settleable && !sessionGrant}
++	p := &permissionWaiter{ctx: ctx, request: protocol.PermissionRequest{AllowInAlwaysMode: prompt.allowInAlwaysMode, PermissionID: id, Tool: req.Tool, Command: req.Command, Shell: req.Shell, Rule: req.Rule, Description: req.Description, Options: options, Suggestion: prompt.suggestion, Scope: scope, ToolCallID: tools.ToolCallID(ctx), Preview: permissionPreview(req.Preview), Detail: prompt.detail}, result: make(chan tools.GateDecision, 1), reason: make(chan string, 1), gate: gateReq, root: prompt.root, ruleSettleable: prompt.settleable && !sessionGrant}
  	rt.mu.Lock()
  	_, _, rememberable := computerApprovalRule(req.Command)
  	if sessionGrant && rememberable && rt.computerAllowAll {
 diff --git a/internal/protocol/protocol.go b/internal/protocol/protocol.go
-index 7e0952f..b122100 100644
+index b71eb07..3bd6f89 100644
 --- a/internal/protocol/protocol.go
 +++ b/internal/protocol/protocol.go
-@@ -398,9 +398,12 @@ type PermissionOption struct {
+@@ -474,9 +474,12 @@ type PermissionOption struct {
  }
  
  type PermissionRequest struct {

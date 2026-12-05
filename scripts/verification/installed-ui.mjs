@@ -52,7 +52,13 @@ try {
  const connection=await page.evaluate(()=>window.__TAURI__.core.invoke('kbrain_backend_connection'));
  const health=await fetch(connection.baseUrl+'/v1/health',{headers:{Authorization:'Bearer '+connection.token},signal:AbortSignal.timeout(30000)});
  assert.equal(health.status,200,'Bundled real backend is healthy');
- const result={mode,...state,dataRoot:data.current,installLocal:data.installLocal,backendProtocol:connection.protocolVersion,backendHealthy:true};
+ const backendHealth=await health.json();
+ if(mode!=='seed'){
+  const lock=JSON.parse(readFileSync(new URL('../release/kbrain.lock.json',import.meta.url),'utf8'));
+  assert.equal(backendHealth.build?.version,lock.releaseTag,'Installed backend matches the release lock');
+  assert.equal(backendHealth.build?.revision,lock.sourceRevision,'Installed backend matches the locked upstream commit');
+ }
+ const result={mode,...state,dataRoot:data.current,installLocal:data.installLocal,backendProtocol:connection.protocolVersion,backendBuild:backendHealth.build,backendHealthy:true};
  if(mode!=='seed'){
   const seed=JSON.parse(readFileSync(join(directory,'ui-seed.json'),'utf8'));
   assert.equal(result.backendProtocol,seed.backendProtocol);

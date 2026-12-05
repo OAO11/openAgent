@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "repository": "https://github.com/Stack-Cairn/K-brain",
-  "sourceRevision": "8c75c88b83c40c738dc96fb128b7af3f96963bec",
+  "sourceRevision": "a7073afadd78e9d03dcf39d1441e0eeaf0656777",
   "protocol": "kbrain.agent.v1",
   "requiredBackendFlags": [
     "-parent-stdio",
@@ -22,26 +22,26 @@
   },
   "downloads": {
     "x86_64-pc-windows-msvc": {
-      "sourceRevision": "8c75c88b83c40c738dc96fb128b7af3f96963bec",
+      "sourceRevision": "a7073afadd78e9d03dcf39d1441e0eeaf0656777",
       "assets": {
         "backend": "k-brain-windows-x64.exe",
         "computer": "k-brain-computer-windows-x64.exe"
       },
       "sha256": {
-        "backend": "ba3ee7d8f1c6819a75ff5bd43a7c16123ada18c77fef8fc788f5e7f3c5af5f9e",
-        "computer": "398ff6a6963ea95d40d97fb524b31db2c6a1e49ebdeb897bcfff0e26a82c59a3"
+        "backend": "17e59d444dc89cd0c5952f25b1d37da03cf21000187e5ca6bd8d4c8f87b3d00d",
+        "computer": "c3ff4551e9af83777d7478184497f09dfd74d146755467a53ddf30935d6bd515"
       },
       "urls": {
-        "backend": "https://github.com/Stack-Cairn/K-brain/releases/download/v0.107.51/k-brain-windows-x64.exe",
-        "computer": "https://github.com/Stack-Cairn/K-brain/releases/download/v0.107.51/k-brain-computer-windows-x64.exe"
+        "backend": "https://github.com/Stack-Cairn/K-brain/releases/download/v0.107.53/k-brain-windows-x64.exe",
+        "computer": "https://github.com/Stack-Cairn/K-brain/releases/download/v0.107.53/k-brain-computer-windows-x64.exe"
       }
     }
   },
-  "releaseTag": "v0.107.51",
+  "releaseTag": "v0.107.53",
   "patches": [
     {
       "file": "openagent-roles.patch",
-      "sha256": "90d81fb4c98f234422de97e337e996b8355fe936480fae897694b617c1b169b4"
+      "sha256": "392652fab92503ee05deed332571a0bc67896f30bb653a098c7e2a77b509f1cb"
     },
     {
       "file": "openagent-provider-controls.patch",
@@ -57,7 +57,7 @@
     },
     {
       "file": "openagent-live-permissions.patch",
-      "sha256": "5ec1cb51e253b617cc6f75a72c0bfb0bd68f805bb1167579797f159720aa4cc0"
+      "sha256": "4a8f5f397cf61c4766fa9fb54ba920713b41c9b615f1dc6bd8fdab88f7185715"
     },
     {
       "file": "openagent-image-inputs.patch",
@@ -93,7 +93,7 @@
     },
     {
       "file": "openagent-session-lifetime.patch",
-      "sha256": "4182f92de3d4ee8c887395d9e62213c137ee89e99426917f730ec694298384e2"
+      "sha256": "c6999c5065d3a51b13d8ceb00178ed4135df245b6ec6b5c05f4237ee01901e00"
     },
     {
       "file": "openagent-responses-stream-recovery.patch",
@@ -105,7 +105,7 @@
     },
     {
       "file": "openagent-joined-turn-recovery.patch",
-      "sha256": "af15bf9f25a62713631a030431d5f5626e6346f70a2407a2e8e9c358147b55fb"
+      "sha256": "f3b04e17905ea9862bf2f156cb16deea5d2bd30ee86e4aa7c4e24e03b62373ce"
     },
     {
       "file": "openagent-role-reasoning-inheritance.patch",

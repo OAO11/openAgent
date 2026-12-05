@@ -1,8 +1,8 @@
 diff --git a/internal/agent/agent.go b/internal/agent/agent.go
-index ce431c3..ab1a3fe 100644
+index 3768f6d..74a304c 100644
 --- a/internal/agent/agent.go
 +++ b/internal/agent/agent.go
-@@ -769,8 +769,8 @@ func (a *Agent) turnPending(ctx context.Context, input string, parts []ai.Conten
+@@ -783,8 +783,8 @@ func (a *Agent) turnPending(ctx context.Context, input string, parts []ai.Conten
  	// stop; every other exit runs them here, where a block is ignored.
  	stopRan := false
  	defer func() {
@@ -13,7 +13,7 @@ index ce431c3..ab1a3fe 100644
  		}
  	}()
  	messageID := newMessageID()
-@@ -833,6 +833,9 @@ func (a *Agent) turnPending(ctx context.Context, input string, parts []ai.Conten
+@@ -850,6 +850,9 @@ func (a *Agent) turnPending(ctx context.Context, input string, parts []ai.Conten
  	stopBlocks := 0
  	badArgRounds := 0
  	for {
@@ -23,7 +23,7 @@ index ce431c3..ab1a3fe 100644
  		lifecycle.startRound()
  		if a.MaxTurns > 0 && rounds >= a.MaxTurns {
  
-@@ -882,7 +885,7 @@ func (a *Agent) turnPending(ctx context.Context, input string, parts []ai.Conten
+@@ -899,7 +902,7 @@ func (a *Agent) turnPending(ctx context.Context, input string, parts []ai.Conten
  			ev.OnUsage(usage)
  		}
  		if err != nil {
@@ -32,7 +32,7 @@ index ce431c3..ab1a3fe 100644
  				a.learnContextLimit(err)
  				a.compacted = true
  				took := len(a.Messages)
-@@ -1096,8 +1099,17 @@ func (a *Agent) threshold() float64 {
+@@ -1113,8 +1116,17 @@ func (a *Agent) threshold() float64 {
  	return defaultCompactThreshold
  }
  
@@ -51,7 +51,7 @@ index ce431c3..ab1a3fe 100644
  		return nil
  	}
  	limit := int(a.threshold() * float64(a.ContextLimit))
-@@ -1132,7 +1144,7 @@ func (a *Agent) maybeCompact(ctx context.Context, ev Events) error {
+@@ -1149,7 +1161,7 @@ func (a *Agent) maybeCompact(ctx context.Context, ev Events) error {
  // room that is left, so a model with a large output limit does not compact
  // long before the threshold.
  func (a *Agent) maybeCompactForRequest(ctx context.Context, ev Events) error {
@@ -224,10 +224,10 @@ index 0000000..351b94d
 +	}
 +}
 diff --git a/internal/backend/run_start.go b/internal/backend/run_start.go
-index f4019c5..156190e 100644
+index bfbd640..7e239c7 100644
 --- a/internal/backend/run_start.go
 +++ b/internal/backend/run_start.go
-@@ -116,6 +116,14 @@ func (s *Server) startCanonicalRunWith(ctx context.Context, rt *runtimeSession,
+@@ -117,6 +117,14 @@ func (s *Server) startCanonicalRunWith(ctx context.Context, rt *runtimeSession,
  	if rt.activeLocked() {
  		return fail(409, errSessionBusy)
  	}
@@ -243,18 +243,18 @@ index f4019c5..156190e 100644
  	if err != nil {
  		return fail(status, err.Error())
 diff --git a/internal/backend/server.go b/internal/backend/server.go
-index e97e20d..7ad683f 100644
+index e68f9ba..e32dfb3 100644
 --- a/internal/backend/server.go
 +++ b/internal/backend/server.go
-@@ -1544,6 +1544,7 @@ func (s *Server) startRun(w http.ResponseWriter, r *http.Request, id string) {
+@@ -1583,6 +1583,7 @@ func (s *Server) startRun(w http.ResponseWriter, r *http.Request, id string) {
  
  // end cancels ctx once the run is over; a stop that came first keeps its own cause.
  func (s *Server) executeRun(rt *runtimeSession, ctx context.Context, end func(), runID string, in protocol.PromptRequest, options protocol.RunOptions, sandboxPolicy *sandbox.Policy) {
 +	ctx = agent.WithManualCompactionOnly(ctx)
  	progress := &runProgress{started: time.Now(), publish: rt.publish}
  	progress.phase("preparing")
- 	rt.mu.Lock()
-@@ -1895,7 +1896,11 @@ func (s *Server) executeRun(rt *runtimeSession, ctx context.Context, end func(),
+ 	// A read-only role gets no client tools at all: they run on the client
+@@ -2013,7 +2014,11 @@ func (s *Server) executeRun(rt *runtimeSession, ctx context.Context, end func(),
  	// A terminal lets clients close the stream and submit another run. On
  	// cancellation, join children that inherited it before exposing that terminal,
  	// so their persisted results cannot arrive after the stream has ended.
@@ -267,24 +267,28 @@ index e97e20d..7ad683f 100644
  		rt.agent.WaitCancelledTasks()
  	}
  	if previews != nil {
-@@ -2216,12 +2221,12 @@ func (s *Server) cancelRun(w http.ResponseWriter, r *http.Request, id, run strin
- 		writeJSONError(w, http.StatusConflict, "run is not active")
+@@ -2375,9 +2380,8 @@ func (s *Server) cancelRun(w http.ResponseWriter, r *http.Request, id, run strin
  		return
  	}
--	cancel := rt.cancel
+ 	cancel := rt.cancel
 -	// Stopping a turn the backend started on its own also keeps it from starting
 -	// another until someone else starts a run.
 -	rt.holdWakesLocked(true, false)
++	// Explicit stop holds automatic wake runs until the user continues.
 +	rt.holdWakesLocked(false, true)
-+	rt.cancel()
+ 	reportRun := rt.childReportRunID == run
+ 	// The user stopped the work: roles named for it open no more children.
+ 	if s.store != nil {
+@@ -2385,6 +2389,9 @@ func (s *Server) cancelRun(w http.ResponseWriter, r *http.Request, id, run strin
+ 			log.Printf("backend: clear named roles of %s: %v", rt.id, err)
+ 		}
+ 	}
 +	if rt.agent != nil {
 +		rt.agent.Tasks().CancelRunning()
 +	}
  	rt.mu.Unlock()
--	cancel()
- 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
- }
- func (s *Server) closeSession(w http.ResponseWriter, r *http.Request, id string) {
+ 	if reportRun {
+ 		// Held before the run ends, so its end does not start another.
 diff --git a/internal/backend/subagents.go b/internal/backend/subagents.go
 index c4e6503..bc05cfd 100644
 --- a/internal/backend/subagents.go

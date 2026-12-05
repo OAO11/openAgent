@@ -8,6 +8,20 @@ import { parseArgs } from "node:util";
 import { defaultArtifact, platformFor, readLock, resolveTarget, root } from "./prepare-kbrain.mjs";
 import { backendStabilityEnvironment } from "./test-kbrain-backend-stability.mjs";
 
+// Keep the merged upstream permission and child-session paths in every release.
+const backendReleaseTestFilter = "OpenAgent|^Test(" + [
+  "InterruptedSubagentTerminalWaitsForSettlement",
+  "ChildSessionInheritsParentSessionDenyRule",
+  "ChildSessionInheritsLiveAncestorRules",
+  "ChildPermissionRechecksAncestorRuleBeforeRegisteringWaiter",
+  "ChildRunOptionsInheritPermissions",
+  "ReadOnlyRoleDoesNotOfferClientToolsByName",
+  "StartSessionSuggestedAsksInFullAccessAndChildKeepsOptions",
+  "StoppedChildReportRunHoldsUntilUserRun",
+  "StopEndsNamedRoles",
+  "ChildReportDelegatedTaskStartsParentRun",
+].join("|") + ")$";
+
 // Build a detached checkout, never the developer's uncommitted working tree.
 export async function buildSource(options = {}) {
   const lock = await readLock(options.lock);
@@ -39,7 +53,7 @@ export async function buildSource(options = {}) {
       const testEnv = backendStabilityEnvironment(env, temporary, home);
       run("go", ["test", "./internal/permissions", "-run", "^TestSystemPathAliases$"], { cwd: source, env: testEnv, stdio: "inherit" });
       run("go", ["test", "./internal/protocol"], { cwd: source, env: testEnv, stdio: "inherit" });
-      run("go", ["test", "./internal/ai", "./internal/config", "./internal/routing", "./internal/agent", "./internal/backend", "./internal/resources", "./internal/prompts", "./internal/skills", "-run", "OpenAgent|^TestInterruptedSubagentTerminalWaitsForSettlement$"], { cwd: source, env: testEnv, stdio: "inherit" });
+      run("go", ["test", "./internal/ai", "./internal/config", "./internal/routing", "./internal/agent", "./internal/backend", "./internal/resources", "./internal/prompts", "./internal/skills", "-run", backendReleaseTestFilter], { cwd: source, env: testEnv, stdio: "inherit" });
     }
     const sha256 = {};
     for (const [kind, command] of [["backend", "./cmd/kn"], ["computer", "./cmd/k-brain-computer"]]) {
