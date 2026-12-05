@@ -1,0 +1,32 @@
+name: Windows Go environment verification
+on:
+  push:
+    branches: [verify/v0.1.26-20261205]
+    paths:
+      - .github/workflows/go-environment-verification.yml
+      - scripts/release/verify-windows-go-environment.mjs
+permissions:
+  contents: read
+jobs:
+  native-windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22.19.0'
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.0'
+          cache: false
+      - name: Verify native Windows permissions and shell fixtures
+        shell: pwsh
+        run: node scripts/release/verify-windows-go-environment.mjs
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-go-environment
+          path: ${{ runner.temp }}/go-environment-evidence
+          if-no-files-found: error
