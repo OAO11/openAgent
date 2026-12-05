@@ -1,0 +1,39 @@
+name: Release installation acceptance
+on:
+  push:
+    branches: [verify/v0.1.26-20261205]
+    paths:
+      - .github/workflows/release-acceptance.yml
+      - scripts/verification/**
+permissions:
+  contents: read
+jobs:
+  installed-release:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22.19.0'
+      - name: Prepare browser driver
+        run: |
+          $tools = Join-Path $env:RUNNER_TEMP 'acceptance-tools'
+          New-Item -ItemType Directory -Force $tools | Out-Null
+          npm install --prefix $tools --ignore-scripts --no-audit --no-fund --package-lock=false playwright-core@1.65.2
+          if ($LASTEXITCODE -ne 0) { throw 'Browser driver installation failed' }
+          "ACCEPTANCE_TOOLS_DIR=$tools" >> $env:GITHUB_ENV
+      - name: Install, upgrade, preserve data, and uninstall actual release packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/verification/installed-release.ps1
+      - name: Upload acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: installed-release-acceptance
+          path: ${{ runner.temp }}/openagent-acceptance/evidence
+          if-no-files-found: error

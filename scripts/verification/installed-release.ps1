@@ -1,0 +1,103 @@
+$ErrorActionPreference = 'Stop'
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows') { throw 'This destructive acceptance fixture is restricted to an ephemeral Windows Actions runner' }
+$root = Join-Path $env:RUNNER_TEMP 'openagent-acceptance'
+$evidence = Join-Path $root 'evidence'
+$installRoot = Join-Path $root 'installed app'
+$downloads = Join-Path $root 'downloads'
+New-Item -ItemType Directory -Force $evidence,$downloads | Out-Null
+$script:results = @()
+$script:appProcess = $null
+function Check([string]$name,[bool]$passed,$detail) {
+  $script:results += [pscustomobject]@{ name=$name; passed=$passed; detail=$detail; at=[DateTime]::UtcNow.ToString('o') }
+  $script:results | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $evidence 'results.json') -Encoding utf8
+  if (!$passed) { throw "Acceptance failed: $name" }
+  Write-Output "PASS $name"
+}
+function Run-Installer([string]$file,[string]$flags) {
+  $p = Start-Process -FilePath $file -ArgumentList $flags -WindowStyle Hidden -PassThru
+  if (!$p.WaitForExit(120000)) { $p.Kill($true); throw "Installer timed out: $file" }
+  $p.ExitCode
+}
+function Check-Installation([string]$version) {
+  $exe = Get-Item -LiteralPath (Join-Path $installRoot 'openAgent.exe')
+  Check "binary version $version" ($exe.VersionInfo.ProductVersion -eq $version) $exe.VersionInfo.ProductVersion
+  $registry = Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\openAgent'
+  Check "registered version $version" ($registry.DisplayVersion -eq $version -and $registry.InstallLocation.Trim('"') -eq $installRoot) @{version=$registry.DisplayVersion;location=$registry.InstallLocation}
+  Check "uninstaller exists $version" (Test-Path -LiteralPath (Join-Path $installRoot 'uninstall.exe')) $null
+  $links = @()
+  $shell = New-Object -ComObject WScript.Shell
+  foreach ($base in @([Environment]::GetFolderPath('Desktop'),[Environment]::GetFolderPath('Programs'))) {
+    foreach ($file in @(Get-ChildItem -LiteralPath $base -Recurse -Filter 'openAgent.lnk' -ErrorAction SilentlyContinue)) {
+      $shortcut=$shell.CreateShortcut($file.FullName)
+      $links += @{path=$file.FullName;target=$shortcut.TargetPath;icon=$shortcut.IconLocation}
+    }
+  }
+  Check "shortcut targets $version" ($links.Count -gt 0 -and @($links | Where-Object { $_.target -ne (Join-Path $installRoot 'openAgent.exe') }).Count -eq 0) $links
+}
+function Start-App([string]$mode) {
+  $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--remote-debugging-port=19326'
+  $script:appProcess=Start-Process -FilePath (Join-Path $installRoot 'openAgent.exe') -WindowStyle Hidden -PassThru
+  & node scripts/verification/installed-ui.mjs $mode $evidence $installRoot
+  Check "real app startup $mode" ($LASTEXITCODE -eq 0 -and !$script:appProcess.HasExited) @{pid=$script:appProcess.Id}
+}
+function Stop-App {
+  & node scripts/verification/installed-ui.mjs exit $evidence $installRoot
+  if ($LASTEXITCODE -ne 0) { throw 'Could not request graceful shutdown' }
+  Check 'graceful app exit' ($script:appProcess.WaitForExit(30000)) $null
+  $deadline=[DateTime]::UtcNow.AddSeconds(20)
+  do {
+    $children=@(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($installRoot,[StringComparison]::OrdinalIgnoreCase) })
+    if ($children.Count -eq 0) { break }
+    Start-Sleep -Milliseconds 250
+  } while ([DateTime]::UtcNow -lt $deadline)
+  Check 'installed backend processes stopped' ($children.Count -eq 0) @($children | Select-Object Name,ProcessId)
+}
+try {
+  Check 'clean runner has no existing installation' (!(Test-Path -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\openAgent')) $null
+  $versions=@('0.1.25','0.1.26')
+  $expected=@{'0.1.25'='91df2bb44e6af3acf680a53c06d8043df0e5c3797864b6e755fd4cd636253c99';'0.1.26'='14a1c2b2a4a6476053150af220548f80a89648020f425613ddd5026e3b063a16'}
+  foreach ($version in $versions) {
+    $dir=Join-Path $downloads $version
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    gh release download "v$version" --repo OAO11/openAgent --dir $dir --pattern '*.exe' --pattern '*.sig' --pattern 'latest.json' --pattern 'SHA256SUMS.txt'
+    if ($LASTEXITCODE -ne 0) { throw 'Release download failed' }
+    $setup=Join-Path $dir "openAgent-v$version-Windows-x64-Setup.exe"
+    Check "published installer hash $version" ((Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLower() -eq $expected[$version]) $expected[$version]
+    & node scripts/release/verify-updater-artifact.mjs $setup crates/agent-gui/src-tauri/updater-public-key.txt
+    if ($LASTEXITCODE -ne 0) { throw 'Updater signature verification failed' }
+  }
+  $old=Join-Path $downloads '0.1.25/openAgent-v0.1.25-Windows-x64-Setup.exe'
+  $new=Join-Path $downloads '0.1.26/openAgent-v0.1.26-Windows-x64-Setup.exe'
+  Check 'fresh install 0.1.25' ((Run-Installer $old "/S /D=$installRoot") -eq 0) $null
+  Check-Installation '0.1.25'
+  Start-App 'seed'
+  $sentinel=Join-Path $installRoot 'data/acceptance-sentinel.txt'
+  'preserve actual installed application data' | Set-Content -LiteralPath $sentinel -Encoding utf8
+  $sentinelHash=(Get-FileHash -LiteralPath $sentinel).Hash
+  $blocked=Run-Installer $new "/S /UPDATE /D=$installRoot"
+  Check 'upgrade refuses a running app without terminating it' ($blocked -ne 0 -and !$script:appProcess.HasExited) @{exitCode=$blocked;pid=$script:appProcess.Id}
+  Check-Installation '0.1.25'
+  Stop-App
+  Check 'upgrade 0.1.25 to 0.1.26' ((Run-Installer $new "/S /UPDATE /D=$installRoot") -eq 0) $null
+  Check-Installation '0.1.26'
+  Check 'data file survives upgrade' ((Get-FileHash -LiteralPath $sentinel).Hash -eq $sentinelHash) $null
+  Start-App 'upgraded'
+  Stop-App
+  $uninstaller=Join-Path $installRoot 'uninstall.exe'
+  Check 'default uninstall succeeds' ((Run-Installer $uninstaller "/S _?=$installRoot") -eq 0) $null
+  Check 'default uninstall retains data and removes executable' ((Test-Path -LiteralPath $sentinel) -and !(Test-Path -LiteralPath (Join-Path $installRoot 'openAgent.exe'))) $null
+  Check 'uninstall removes product registry' (!(Test-Path -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\openAgent')) $null
+  Check 'reinstall 0.1.26 with retained data' ((Run-Installer $new "/S /D=$installRoot") -eq 0) $null
+  Check-Installation '0.1.26'
+  Start-App 'reinstalled'
+  Stop-App
+  Check 'explicit data removal uninstall succeeds' ((Run-Installer $uninstaller "/S /DELETEAPPDATA _?=$installRoot") -eq 0) $null
+  Check 'explicit uninstall removes installation data' (!(Test-Path -LiteralPath (Join-Path $installRoot 'data'))) $null
+  Check 'explicit uninstall removes application and registration' (!(Test-Path -LiteralPath (Join-Path $installRoot 'openAgent.exe')) -and !(Test-Path -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\openAgent')) $null
+} catch {
+  $_ | Out-String | Set-Content -LiteralPath (Join-Path $evidence 'failure.txt') -Encoding utf8
+  throw
+} finally {
+  if ($script:appProcess -and !$script:appProcess.HasExited) { $script:appProcess.Kill($true) }
+  $script:results | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $evidence 'results.json') -Encoding utf8
+}
