@@ -48,9 +48,10 @@ function Save-StartupDiagnostics([string]$phase) {
 }
 function Start-App([string]$mode) {
   $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--remote-debugging-port=19326'
-  # The released loader did not propagate the environment override; scope the
-  # documented WebView2 policy override to this executable on the ephemeral VM.
-  $policy='HKCU:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+  # Elevated Windows runners ignore environment and HKCU WebView2 overrides.
+  # Use the documented HKLM override scoped to the acceptance executable.
+  # https://learn.microsoft.com/microsoft-edge/webview2/concepts/security
+  $policy='HKLM:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
   New-Item -Path $policy -Force | Out-Null
   New-ItemProperty -LiteralPath $policy -Name 'openAgent.exe' -Value '--remote-debugging-port=19326' -PropertyType String -Force | Out-Null
   $script:appProcess=Start-Process -FilePath (Join-Path $installRoot 'openAgent.exe') -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $evidence "app-$mode-stdout.log") -RedirectStandardError (Join-Path $evidence "app-$mode-stderr.log")
@@ -121,5 +122,6 @@ try {
   throw
 } finally {
   if ($script:appProcess -and !$script:appProcess.HasExited) { $script:appProcess.Kill($true) }
+  Remove-ItemProperty -LiteralPath 'HKLM:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments' -Name 'openAgent.exe' -ErrorAction SilentlyContinue
   $script:results | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $evidence 'results.json') -Encoding utf8
 }
