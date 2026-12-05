@@ -7,12 +7,13 @@ const {chromium}=require('playwright-core');
 const [mode,directory,installRoot]=process.argv.slice(2);
 const endpoint='http://127.0.0.1:19326';
 let browser;
+let lastConnectionError;
 try {
  const deadline=Date.now()+90000;
  while(Date.now()<deadline){
-  try {browser=await chromium.connectOverCDP(endpoint,{timeout:2000});break;}catch{await new Promise(r=>setTimeout(r,500));}
+  try {browser=await chromium.connectOverCDP(endpoint,{timeout:2000});break;}catch(error){lastConnectionError=error.message;await new Promise(r=>setTimeout(r,500));}
  }
- assert.ok(browser,'Installed WebView2 exposes the test CDP endpoint');
+ assert.ok(browser,'Installed WebView2 exposes the test CDP endpoint: '+lastConnectionError);
  let page;
  while(Date.now()<deadline){
   for(const p of browser.contexts().flatMap(c=>c.pages())){

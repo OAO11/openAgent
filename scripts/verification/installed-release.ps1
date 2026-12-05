@@ -34,11 +34,26 @@ function Check-Installation([string]$version) {
   }
   Check "shortcut targets $version" ($links.Count -gt 0 -and @($links | Where-Object { $_.target -ne (Join-Path $installRoot 'openAgent.exe') }).Count -eq 0) $links
 }
+function Save-StartupDiagnostics([string]$phase) {
+  $processes = @(Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(openAgent|msedgewebview2|k-brain|hypervbrain).*\.exe$' } | Select-Object Name,ProcessId,ParentProcessId,ExecutablePath,CommandLine)
+  $windows = @(Get-Process | Where-Object { $_.ProcessName -match 'openAgent|msedgewebview2' } | Select-Object Id,ProcessName,MainWindowHandle,MainWindowTitle,Responding)
+  $runtime = @()
+  foreach ($base in @('HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients','HKCU:\SOFTWARE\Microsoft\EdgeUpdate\Clients')) {
+    if (Test-Path -LiteralPath $base) { $runtime += @(Get-ChildItem -LiteralPath $base | Get-ItemProperty | Select-Object name,pv,location) }
+  }
+  $app = if ($script:appProcess) { @{pid=$script:appProcess.Id;hasExited=$script:appProcess.HasExited;exitCode=if ($script:appProcess.HasExited) {$script:appProcess.ExitCode} else {$null}} } else {$null}
+  $events = @(Get-WinEvent -FilterHashtable @{LogName='Application';StartTime=(Get-Date).AddMinutes(-10);Level=2} -MaxEvents 15 -ErrorAction SilentlyContinue | Select-Object TimeCreated,ProviderName,Message)
+  $files = @(Get-ChildItem -LiteralPath $installRoot -File -Recurse -ErrorAction SilentlyContinue | Select-Object FullName,Length)
+  @{phase=$phase;app=$app;processes=$processes;windows=$windows;runtime=$runtime;events=$events;files=$files} | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $evidence "diagnostics-$phase.json") -Encoding utf8
+}
 function Start-App([string]$mode) {
   $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--remote-debugging-port=19326'
-  $script:appProcess=Start-Process -FilePath (Join-Path $installRoot 'openAgent.exe') -WindowStyle Hidden -PassThru
+  $script:appProcess=Start-Process -FilePath (Join-Path $installRoot 'openAgent.exe') -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $evidence "app-$mode-stdout.log") -RedirectStandardError (Join-Path $evidence "app-$mode-stderr.log")
+  Save-StartupDiagnostics "$mode-before"
   & node scripts/verification/installed-ui.mjs $mode $evidence $installRoot
-  Check "real app startup $mode" ($LASTEXITCODE -eq 0 -and !$script:appProcess.HasExited) @{pid=$script:appProcess.Id}
+  $uiExitCode=$LASTEXITCODE
+  Save-StartupDiagnostics "$mode-after"
+  Check "real app startup $mode" ($uiExitCode -eq 0 -and !$script:appProcess.HasExited) @{pid=$script:appProcess.Id}
 }
 function Stop-App {
   & node scripts/verification/installed-ui.mjs exit $evidence $installRoot
@@ -95,7 +110,9 @@ try {
   Check 'explicit uninstall removes installation data' (!(Test-Path -LiteralPath (Join-Path $installRoot 'data'))) $null
   Check 'explicit uninstall removes application and registration' (!(Test-Path -LiteralPath (Join-Path $installRoot 'openAgent.exe')) -and !(Test-Path -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\openAgent')) $null
 } catch {
-  $_ | Out-String | Set-Content -LiteralPath (Join-Path $evidence 'failure.txt') -Encoding utf8
+  $failure=$_
+  try { Save-StartupDiagnostics 'failure' } catch { Write-Warning "Diagnostic collection failed: $_" }
+  $failure | Out-String | Set-Content -LiteralPath (Join-Path $evidence 'failure.txt') -Encoding utf8
   throw
 } finally {
   if ($script:appProcess -and !$script:appProcess.HasExited) { $script:appProcess.Kill($true) }
