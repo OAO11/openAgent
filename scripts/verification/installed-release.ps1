@@ -48,6 +48,11 @@ function Save-StartupDiagnostics([string]$phase) {
 }
 function Start-App([string]$mode) {
   $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--remote-debugging-port=19326'
+  # The released loader did not propagate the environment override; scope the
+  # documented WebView2 policy override to this executable on the ephemeral VM.
+  $policy='HKCU:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+  New-Item -Path $policy -Force | Out-Null
+  New-ItemProperty -LiteralPath $policy -Name 'openAgent.exe' -Value '--remote-debugging-port=19326' -PropertyType String -Force | Out-Null
   $script:appProcess=Start-Process -FilePath (Join-Path $installRoot 'openAgent.exe') -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $evidence "app-$mode-stdout.log") -RedirectStandardError (Join-Path $evidence "app-$mode-stderr.log")
   Save-StartupDiagnostics "$mode-before"
   & node scripts/verification/installed-ui.mjs $mode $evidence $installRoot
