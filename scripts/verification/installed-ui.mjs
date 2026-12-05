@@ -32,7 +32,7 @@ try {
  assert.equal(resolve(data.current).toLowerCase(),resolve(installRoot,'data').toLowerCase());
  assert.equal(data.installLocal,true);
  assert.equal(data.envOverride,null);
- const key='openagent:release-acceptance:v0.1.26';
+ const key='openagent:release-acceptance:persistence';
  if(mode==='seed'){
   await page.evaluate(async({key})=>{
    const value=await window.__TAURI__.core.invoke('settings_load_all');

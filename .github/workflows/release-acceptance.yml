@@ -1,10 +1,23 @@
 name: Release installation acceptance
 on:
-  push:
-    branches: [verify/v0.1.26-20261205]
-    paths:
-      - .github/workflows/release-acceptance.yml
-      - scripts/verification/**
+  workflow_dispatch:
+    inputs:
+      old_version:
+        description: Installed release version without v
+        required: true
+        type: string
+      new_version:
+        description: Upgrade target release version without v
+        required: true
+        type: string
+      old_sha256:
+        description: Expected SHA-256 of the old published Setup
+        required: true
+        type: string
+      new_sha256:
+        description: Expected SHA-256 of the new published Setup
+        required: true
+        type: string
 permissions:
   contents: read
 jobs:
@@ -29,7 +42,11 @@ jobs:
       - name: Install, upgrade, preserve data, and uninstall actual release packages
         env:
           GH_TOKEN: ${{ github.token }}
-        run: ./scripts/verification/installed-release.ps1
+          ACCEPTANCE_OLD_VERSION: ${{ inputs.old_version }}
+          ACCEPTANCE_NEW_VERSION: ${{ inputs.new_version }}
+          ACCEPTANCE_OLD_SHA256: ${{ inputs.old_sha256 }}
+          ACCEPTANCE_NEW_SHA256: ${{ inputs.new_sha256 }}
+        run: ./scripts/verification/installed-release.ps1 -OldVersion $env:ACCEPTANCE_OLD_VERSION -NewVersion $env:ACCEPTANCE_NEW_VERSION -OldSha256 $env:ACCEPTANCE_OLD_SHA256 -NewSha256 $env:ACCEPTANCE_NEW_SHA256
       - name: Upload acceptance evidence
         if: always()
         uses: actions/upload-artifact@v7

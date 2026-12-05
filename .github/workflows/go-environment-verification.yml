@@ -1,7 +1,8 @@
 name: Windows Go environment verification
 on:
+  workflow_dispatch:
   push:
-    branches: [verify/v0.1.26-20261205]
+    branches: [main, verify/v0.1.26-20261205]
     paths:
       - .github/workflows/go-environment-verification.yml
       - scripts/release/verify-windows-go-environment.mjs

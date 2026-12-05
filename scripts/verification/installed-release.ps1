@@ -1,5 +1,16 @@
+param(
+  [ValidatePattern('^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$')]
+  [string]$OldVersion = '0.1.25',
+  [ValidatePattern('^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$')]
+  [string]$NewVersion = '0.1.26',
+  [ValidatePattern('^[0-9a-fA-F]{64}$')]
+  [string]$OldSha256 = '91df2bb44e6af3acf680a53c06d8043df0e5c3797864b6e755fd4cd636253c99',
+  [ValidatePattern('^[0-9a-fA-F]{64}$')]
+  [string]$NewSha256 = '14a1c2b2a4a6476053150af220548f80a89648020f425613ddd5026e3b063a16'
+)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows') { throw 'This destructive acceptance fixture is restricted to an ephemeral Windows Actions runner' }
+if ([version]$NewVersion -le [version]$OldVersion) { throw 'The upgrade target must be newer than the installed version' }
 $root = Join-Path $env:RUNNER_TEMP 'openagent-acceptance'
 $evidence = Join-Path $root 'evidence'
 $installRoot = Join-Path $root 'installed app'
@@ -75,8 +86,10 @@ function Stop-App {
 }
 try {
   Check 'clean runner has no existing installation' (!(Test-Path -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\openAgent')) $null
-  $versions=@('0.1.25','0.1.26')
-  $expected=@{'0.1.25'='91df2bb44e6af3acf680a53c06d8043df0e5c3797864b6e755fd4cd636253c99';'0.1.26'='14a1c2b2a4a6476053150af220548f80a89648020f425613ddd5026e3b063a16'}
+  $versions=@($OldVersion,$NewVersion)
+  $expected=@{}
+  $expected[$OldVersion]=$OldSha256.ToLowerInvariant()
+  $expected[$NewVersion]=$NewSha256.ToLowerInvariant()
   foreach ($version in $versions) {
     $dir=Join-Path $downloads $version
     New-Item -ItemType Directory -Force $dir | Out-Null
@@ -87,20 +100,20 @@ try {
     & node scripts/release/verify-updater-artifact.mjs $setup crates/agent-gui/src-tauri/updater-public-key.txt
     if ($LASTEXITCODE -ne 0) { throw 'Updater signature verification failed' }
   }
-  $old=Join-Path $downloads '0.1.25/openAgent-v0.1.25-Windows-x64-Setup.exe'
-  $new=Join-Path $downloads '0.1.26/openAgent-v0.1.26-Windows-x64-Setup.exe'
-  Check 'fresh install 0.1.25' ((Run-Installer $old "/S /D=$installRoot") -eq 0) $null
-  Check-Installation '0.1.25'
+  $old=Join-Path $downloads "$OldVersion/openAgent-v$OldVersion-Windows-x64-Setup.exe"
+  $new=Join-Path $downloads "$NewVersion/openAgent-v$NewVersion-Windows-x64-Setup.exe"
+  Check "fresh install $OldVersion" ((Run-Installer $old "/S /D=$installRoot") -eq 0) $null
+  Check-Installation $OldVersion
   Start-App 'seed'
   $sentinel=Join-Path $installRoot 'data/acceptance-sentinel.txt'
   'preserve actual installed application data' | Set-Content -LiteralPath $sentinel -Encoding utf8
   $sentinelHash=(Get-FileHash -LiteralPath $sentinel).Hash
   $blocked=Run-Installer $new "/S /UPDATE /D=$installRoot"
   Check 'upgrade refuses a running app without terminating it' ($blocked -ne 0 -and !$script:appProcess.HasExited) @{exitCode=$blocked;pid=$script:appProcess.Id}
-  Check-Installation '0.1.25'
+  Check-Installation $OldVersion
   Stop-App
-  Check 'upgrade 0.1.25 to 0.1.26' ((Run-Installer $new "/S /UPDATE /D=$installRoot") -eq 0) $null
-  Check-Installation '0.1.26'
+  Check "upgrade $OldVersion to $NewVersion" ((Run-Installer $new "/S /UPDATE /D=$installRoot") -eq 0) $null
+  Check-Installation $NewVersion
   Check 'data file survives upgrade' ((Get-FileHash -LiteralPath $sentinel).Hash -eq $sentinelHash) $null
   Start-App 'upgraded'
   Stop-App
@@ -108,8 +121,8 @@ try {
   Check 'default uninstall succeeds' ((Run-Installer $uninstaller "/S _?=$installRoot") -eq 0) $null
   Check 'default uninstall retains data and removes executable' ((Test-Path -LiteralPath $sentinel) -and !(Test-Path -LiteralPath (Join-Path $installRoot 'openAgent.exe'))) $null
   Check 'uninstall removes product registry' (!(Test-Path -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\openAgent')) $null
-  Check 'reinstall 0.1.26 with retained data' ((Run-Installer $new "/S /D=$installRoot") -eq 0) $null
-  Check-Installation '0.1.26'
+  Check "reinstall $NewVersion with retained data" ((Run-Installer $new "/S /D=$installRoot") -eq 0) $null
+  Check-Installation $NewVersion
   Start-App 'reinstalled'
   Stop-App
   Check 'explicit data removal uninstall succeeds' ((Run-Installer $uninstaller "/S /DELETEAPPDATA _?=$installRoot") -eq 0) $null
