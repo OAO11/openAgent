@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "repository": "https://github.com/Stack-Cairn/K-brain",
-  "sourceRevision": "a7073afadd78e9d03dcf39d1441e0eeaf0656777",
+  "sourceRevision": "acdf3ac7bb888646532c31b799b6b551218a10ba",
   "protocol": "kbrain.agent.v1",
   "requiredBackendFlags": [
     "-parent-stdio",
@@ -22,22 +22,22 @@
   },
   "downloads": {
     "x86_64-pc-windows-msvc": {
-      "sourceRevision": "a7073afadd78e9d03dcf39d1441e0eeaf0656777",
+      "sourceRevision": "acdf3ac7bb888646532c31b799b6b551218a10ba",
       "assets": {
         "backend": "k-brain-windows-x64.exe",
         "computer": "k-brain-computer-windows-x64.exe"
       },
       "sha256": {
-        "backend": "17e59d444dc89cd0c5952f25b1d37da03cf21000187e5ca6bd8d4c8f87b3d00d",
-        "computer": "c3ff4551e9af83777d7478184497f09dfd74d146755467a53ddf30935d6bd515"
+        "backend": "60d2e6cfa442ab5da90d5c42677240e27fe1e1f4768070d9c5cc059cd8d3b544",
+        "computer": "d4a5f2e43a08f82ddfaba2ced878ee5c74084d3577972f7e1160954578d786fe"
       },
       "urls": {
-        "backend": "https://github.com/Stack-Cairn/K-brain/releases/download/v0.107.53/k-brain-windows-x64.exe",
-        "computer": "https://github.com/Stack-Cairn/K-brain/releases/download/v0.107.53/k-brain-computer-windows-x64.exe"
+        "backend": "https://github.com/Stack-Cairn/K-brain/releases/download/v0.107.54/k-brain-windows-x64.exe",
+        "computer": "https://github.com/Stack-Cairn/K-brain/releases/download/v0.107.54/k-brain-computer-windows-x64.exe"
       }
     }
   },
-  "releaseTag": "v0.107.53",
+  "releaseTag": "v0.107.54",
   "patches": [
     {
       "file": "openagent-roles.patch",
