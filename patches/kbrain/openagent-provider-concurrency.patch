@@ -1,0 +1,812 @@
+diff --git a/cmd/kn/backend.go b/cmd/kn/backend.go
+index 57daa76..528ff47 100644
+--- a/cmd/kn/backend.go
++++ b/cmd/kn/backend.go
+@@ -133,6 +133,7 @@ func backendCLI(args []string) error {
+ 	}
+ 
+ 	factory := func(ctx context.Context, cwd string, selected protocol.ModelRef) (*agent.Agent, error) {
++		ctx = settings.WithProviderRequestLimits(ctx)
+ 		current := settings.Snapshot()
+ 		modelName := selected.Model
+ 		provider := selected.Provider
+@@ -156,7 +157,7 @@ func backendCLI(args []string) error {
+ 		}
+ 		ag := agent.New(route.Client, route.APIModel, route.MaxOutput, resolvedPrompt, agent.WithExperimental(current.Experimental), agent.WithSystemPromptResolver(resolvePrompt), agent.WithTurnTimeContext(), agent.WithOutputLimitContinuation(), withToolAvailability(current), agent.WithRequiredSubagentRole(promptStore.RequiresSubagentRole()))
+ 		ag.ResolveModel = func(model, provider string) (agent.SubModel, error) {
+-			return routing.SubModelForContext(context.Background(), settings.Snapshot(), model, provider)
++			return routing.SubModelForContext(settings.WithProviderRequestLimits(context.Background()), settings.Snapshot(), model, provider)
+ 		}
+ 		ag.ResolveRole = func(id string) (agent.SubagentRole, error) {
+ 			item, err := promptStore.EnabledSubagentRole(id)
+@@ -184,7 +185,7 @@ func backendCLI(args []string) error {
+ 			if name == "" {
+ 				name = selected.Model
+ 			}
+-			route, routeErr := routing.ResolveFailoverRouteContext(resolveCtx, settings.Snapshot(), name, selected.Provider, false)
++			route, routeErr := routing.ResolveFailoverRouteContext(settings.WithProviderRequestLimits(resolveCtx), settings.Snapshot(), name, selected.Provider, false)
+ 			if routeErr != nil {
+ 				return nil, "", routeErr
+ 			}
+diff --git a/internal/ai/gemini.go b/internal/ai/gemini.go
+index 613d9f1..6b00b12 100644
+--- a/internal/ai/gemini.go
++++ b/internal/ai/gemini.go
+@@ -29,15 +29,16 @@ var geminiThinkingLevelModel = regexp.MustCompile(`gemini-(?:[3-9]|\d{2,})(?:[.-
+ // Gemini implements Google's native generateContent API while exposing the
+ // same provider-neutral Client interface as the other adapters.
+ type Gemini struct {
+-	BaseURL    string
+-	APIKey     string
+-	IsFullURL  bool
+-	ModelsURL  string
+-	Headers    http.Header
+-	HTTP       *http.Client
+-	MaxRetries int
+-	StreamIdle time.Duration
+-	OnRetry    func(RetryEvent)
++	BaseURL            string
++	APIKey             string
++	IsFullURL          bool
++	ModelsURL          string
++	Headers            http.Header
++	HTTP               *http.Client
++	MaxRetries         int
++	modelRequestPermit ModelRequestPermit
++	StreamIdle         time.Duration
++	OnRetry            func(RetryEvent)
+ 
+ 	mu         sync.Mutex
+ 	usedIDs    map[string]bool
+@@ -61,10 +62,11 @@ func (c *Gemini) Clone() Client {
+ 	defer c.mu.Unlock()
+ 	cp := Gemini{
+ 		BaseURL: c.BaseURL, APIKey: c.APIKey, IsFullURL: c.IsFullURL, ModelsURL: c.ModelsURL, Headers: c.Headers.Clone(),
+-		HTTP:       c.HTTP,
+-		MaxRetries: c.MaxRetries,
+-		StreamIdle: c.StreamIdle,
+-		OnRetry:    c.OnRetry,
++		modelRequestPermit: c.modelRequestPermit,
++		HTTP:               c.HTTP,
++		MaxRetries:         c.MaxRetries,
++		StreamIdle:         c.StreamIdle,
++		OnRetry:            c.OnRetry,
+ 	}
+ 	cp.usedIDs = make(map[string]bool, len(c.usedIDs))
+ 	for id, used := range c.usedIDs {
+@@ -597,7 +599,7 @@ func (c *Gemini) do(ctx context.Context, req Request, stream bool) (*http.Respon
+ 		if stream {
+ 			reqHTTP.Header.Set("Accept", "text/event-stream")
+ 		}
+-		response, reqErr = c.HTTP.Do(reqHTTP)
++		response, reqErr = doModelRequest(c.HTTP, reqHTTP, c.modelRequestPermit)
+ 		if reqErr != nil {
+ 			return reqErr
+ 		}
+diff --git a/internal/ai/http.go b/internal/ai/http.go
+index ac4a373..1a2f7ea 100644
+--- a/internal/ai/http.go
++++ b/internal/ai/http.go
+@@ -73,7 +73,7 @@ func (c *OpenAI) send(ctx context.Context, endpoint string, body []byte, stream
+ 		hr.Header[name] = append([]string(nil), values...)
+ 	}
+ 	c.applyCacheHeaders(hr)
+-	return c.HTTP.Do(hr)
++	return doModelRequest(c.HTTP, hr, c.modelRequestPermit)
+ }
+ 
+ // ErrNoBaseURL is a request through a provider that has no API endpoint
+diff --git a/internal/ai/openagent_model_request.go b/internal/ai/openagent_model_request.go
+new file mode 100644
+index 0000000..337987b
+--- /dev/null
++++ b/internal/ai/openagent_model_request.go
+@@ -0,0 +1,60 @@
++package ai
++
++import (
++	"context"
++	"io"
++	"net/http"
++	"sync"
++)
++
++// ModelRequestPermit admits one outbound attempt and returns its release function.
++type ModelRequestPermit func(context.Context) (release func(), err error)
++
++func (c *OpenAI) SetModelRequestPermit(permit ModelRequestPermit) { c.modelRequestPermit = permit }
++func (c *Gemini) SetModelRequestPermit(permit ModelRequestPermit) { c.modelRequestPermit = permit }
++
++func doModelRequest(client *http.Client, req *http.Request, permit ModelRequestPermit) (*http.Response, error) {
++	ctx := req.Context()
++	var release func()
++	if permit != nil {
++		var err error
++		release, err = permit(ctx)
++		if err != nil {
++			return nil, err
++		}
++	}
++	// Start the upstream watchdog after waiting for local capacity. Neither the
++	// queue nor retry backoff holds a slot or counts as provider silence.
++	idle, _ := ctx.Value(idleStreamKey{}).(*idleStream)
++	if idle != nil {
++		idle.start()
++	}
++	if idle == nil && release == nil {
++		return client.Do(req)
++	}
++	done := sync.OnceFunc(func() {
++		if idle != nil {
++			idle.stop()
++		}
++		if release != nil {
++			release()
++		}
++	})
++	resp, err := client.Do(req)
++	if err != nil {
++		done()
++		return resp, err
++	}
++	resp.Body = &modelRequestBody{ReadCloser: resp.Body, done: done}
++	return resp, nil
++}
++
++type modelRequestBody struct {
++	io.ReadCloser
++	done func()
++}
++
++func (b *modelRequestBody) Close() error {
++	defer b.done()
++	return b.ReadCloser.Close()
++}
+diff --git a/internal/ai/openai.go b/internal/ai/openai.go
+index 8a75020..105c1cc 100644
+--- a/internal/ai/openai.go
++++ b/internal/ai/openai.go
+@@ -219,7 +219,8 @@ type OpenAI struct {
+ 	Headers   http.Header
+ 	HTTP      *http.Client
+ 
+-	MaxRetries int
++	MaxRetries         int
++	modelRequestPermit ModelRequestPermit
+ 
+ 	// StreamIdle bounds how long a streaming response may deliver no bytes
+ 	// before the connection is treated as stalled. Zero uses the package
+diff --git a/internal/ai/stream_idle.go b/internal/ai/stream_idle.go
+index a0bef83..f55dcfa 100644
+--- a/internal/ai/stream_idle.go
++++ b/internal/ai/stream_idle.go
+@@ -74,6 +74,8 @@ type idleStream struct {
+ 	fired atomic.Bool
+ }
+ 
++type idleStreamKey struct{}
++
+ // newIdleStream derives the context to issue the streaming request with and a
+ // guard whose wrap() must be placed around the response body. idle<=0 disables
+ // the watchdog: the parent context is returned unchanged and wrap is a
+@@ -84,11 +86,25 @@ func newIdleStream(ctx context.Context, idle time.Duration, provider string) (co
+ 	}
+ 	sctx, cancel := context.WithCancel(ctx)
+ 	s := &idleStream{parent: ctx, cancel: cancel, idle: idle, provider: provider}
+-	s.timer = time.AfterFunc(idle, func() {
+-		s.fired.Store(true)
+-		cancel()
++	return context.WithValue(sctx, idleStreamKey{}, s), s
++}
++
++func (s *idleStream) start() {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	if s.timer != nil {
++		return
++	}
++	var timer *time.Timer
++	timer = time.AfterFunc(s.idle, func() {
++		s.mu.Lock()
++		defer s.mu.Unlock()
++		if s.timer == timer {
++			s.fired.Store(true)
++			s.cancel()
++		}
+ 	})
+-	return sctx, s
++	s.timer = timer
+ }
+ 
+ // wrap returns a reader that resets the idle clock on progress and converts a
+@@ -97,6 +113,7 @@ func (s *idleStream) wrap(r io.Reader) io.Reader {
+ 	if s.idle <= 0 {
+ 		return r
+ 	}
++	s.start()
+ 	s.body = r
+ 	return s
+ }
+@@ -131,13 +148,17 @@ func (s *idleStream) close() {
+ 	if s.idle <= 0 {
+ 		return
+ 	}
++	s.stop()
++	s.cancel()
++}
++
++func (s *idleStream) stop() {
+ 	s.mu.Lock()
++	defer s.mu.Unlock()
+ 	if s.timer != nil {
+ 		s.timer.Stop()
+ 		s.timer = nil
+ 	}
+-	s.mu.Unlock()
+-	s.cancel()
+ }
+ 
+ // streamCallbacks are a streaming call's output callbacks.
+diff --git a/internal/backend/openagent_provider_request_settings_test.go b/internal/backend/openagent_provider_request_settings_test.go
+new file mode 100644
+index 0000000..1f07c0b
+--- /dev/null
++++ b/internal/backend/openagent_provider_request_settings_test.go
+@@ -0,0 +1,61 @@
++package backend
++
++import (
++	"encoding/json"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"testing"
++
++	"github.com/Stack-Cairn/K-brain/internal/config"
++)
++
++func TestOpenAgentProviderRequestLimitSettingsRoundTrip(t *testing.T) {
++	t.Setenv("LIVEAGENT_HOME", t.TempDir())
++	cfg := &config.Config{Providers: map[string]config.Provider{
++		"relay": {Name: "Relay", API: "openai-completions", BaseURL: "https://fixture.invalid/v1"},
++	}}
++	store := NewSettingsStore(cfg, (*config.Config).Save)
++	server := &Server{settings: store}
++	request := func(method, body string, wantStatus int) settingsProjection {
++		t.Helper()
++		out := httptest.NewRecorder()
++		server.ServeHTTP(out, httptest.NewRequest(method, "/v1/settings", strings.NewReader(body)))
++		if out.Code != wantStatus {
++			t.Fatalf("%s settings: status %d, want %d: %s", method, out.Code, wantStatus, out.Body)
++		}
++		var result settingsProjection
++		if wantStatus == http.StatusOK {
++			if err := json.Unmarshal(out.Body.Bytes(), &result); err != nil {
++				t.Fatal(err)
++			}
++		}
++		return result
++	}
++	put := func(value string, wantStatus int) settingsProjection {
++		t.Helper()
++		return request(http.MethodPut, `{"providers":[{"id":"relay","maxConcurrentRequests":`+value+`}]}`, wantStatus)
++	}
++	verify := func(result settingsProjection, want int64) {
++		t.Helper()
++		if len(result.Providers) != 1 || result.Providers[0].MaxConcurrentRequests != want {
++			t.Fatalf("settings projection: %+v, want concurrency %d", result.Providers, want)
++		}
++		loaded, err := config.Load()
++		if err != nil {
++			t.Fatal(err)
++		}
++		if got := loaded.Providers["relay"].MaxConcurrentRequests; got != want {
++			t.Fatalf("persisted concurrency %d, want %d", got, want)
++		}
++	}
++
++	verify(put("3", http.StatusOK), 3)
++	verify(request(http.MethodPut, `{"providers":[{"id":"relay","name":"Renamed"}]}`, http.StatusOK), 3)
++	for _, invalid := range []string{"-1", "1.5", `"2"`, "9007199254740992"} {
++		put(invalid, http.StatusBadRequest)
++	}
++	verify(request(http.MethodGet, "", http.StatusOK), 3)
++	verify(put("0", http.StatusOK), 0)
++	verify(request(http.MethodGet, "", http.StatusOK), 0)
++}
+diff --git a/internal/backend/settings.go b/internal/backend/settings.go
+index a3cb2ce..02cda64 100644
+--- a/internal/backend/settings.go
++++ b/internal/backend/settings.go
+@@ -18,14 +18,16 @@ import (
+ 	"github.com/Stack-Cairn/K-brain/internal/ai"
+ 	"github.com/Stack-Cairn/K-brain/internal/config"
+ 	"github.com/Stack-Cairn/K-brain/internal/protocol"
++	"github.com/Stack-Cairn/K-brain/internal/routing"
+ )
+ 
+ // SettingsStore publishes immutable snapshots only after persistence succeeds.
+ type SettingsStore struct {
+-	revision uint64
+-	mu       sync.RWMutex
+-	cfg      *config.Config
+-	save     func(*config.Config) error
++	revision              uint64
++	mu                    sync.RWMutex
++	cfg                   *config.Config
++	save                  func(*config.Config) error
++	providerRequestLimits routing.ProviderRequestLimits
+ 	// organizerPath is the config path whose memory organizer file holds the
+ 	// schedule saved through memoryOrganizer; empty means it cannot be saved.
+ 	organizerPath  string
+@@ -34,7 +36,13 @@ type SettingsStore struct {
+ }
+ 
+ func NewSettingsStore(cfg *config.Config, save func(*config.Config) error) *SettingsStore {
+-	return &SettingsStore{cfg: cfg.Snapshot(), save: save, revision: 1}
++	s := &SettingsStore{cfg: cfg.Snapshot(), save: save, revision: 1}
++	s.providerRequestLimits.Update(s.cfg.Providers)
++	return s
++}
++
++func (s *SettingsStore) WithProviderRequestLimits(ctx context.Context) context.Context {
++	return routing.WithProviderRequestLimits(ctx, &s.providerRequestLimits)
+ }
+ 
+ func (s *SettingsStore) Revision() uint64 {
+@@ -84,6 +92,7 @@ type settingsProvider struct {
+ 	// web search needs webSearch.available (capability web_search_fallback).
+ 	NativeWebSearchSupported bool            `json:"nativeWebSearchSupported"`
+ 	UseSystemProxy           bool            `json:"useSystemProxy,omitempty"`
++	MaxConcurrentRequests    int64           `json:"maxConcurrentRequests,omitempty"`
+ 	RetryPolicy              map[string]any  `json:"retryPolicy,omitempty"`
+ 	UsageQuery               map[string]any  `json:"usageQuery,omitempty"`
+ 	Metadata                 map[string]any  `json:"metadata,omitempty"`
+@@ -183,6 +192,7 @@ type settingsProviderUpdate struct {
+ 	// NativeWebSearchSupported is read-only; accepted so a GET payload can be PUT back.
+ 	NativeWebSearchSupported *bool                 `json:"nativeWebSearchSupported,omitempty"`
+ 	UseSystemProxy           *bool                 `json:"useSystemProxy,omitempty"`
++	MaxConcurrentRequests    *int64                `json:"maxConcurrentRequests,omitempty"`
+ 	RetryPolicy              map[string]any        `json:"retryPolicy,omitempty"`
+ 	UsageQuery               map[string]any        `json:"usageQuery,omitempty"`
+ 	Metadata                 map[string]any        `json:"metadata,omitempty"`
+@@ -226,6 +236,7 @@ func projectSettings(cfg *config.Config) settingsProjection {
+ 	for _, id := range cfg.OrderedProviderIDs() {
+ 		p := cfg.Providers[id]
+ 		pv := settingsProvider{Enabled: p.IsEnabled(), ID: id, Name: p.Name, Type: p.Type, API: p.API, BaseURL: publicBaseURL(p.BaseURL), IsFullURL: p.IsFullURL, ModelsURL: publicModelsURL(p.ModelsURL), APIKeyConfigured: p.APIKey != "", CustomHeaders: publicHeaders(p.CustomHeaders), ModelOrder: slices.Clone(p.ModelOrder), ActiveModels: slices.Clone(p.ActiveModels), RequestFormat: p.RequestFormat, Reasoning: p.Reasoning, PromptCachingEnabled: p.PromptCachingEnabled, PromptCacheHintMode: p.PromptCacheHintMode, PromptCacheRetention: p.PromptCacheRetention, NativeWebSearchEnabled: p.NativeWebSearchEnabled, UseSystemProxy: p.UseSystemProxy, RetryPolicy: p.RetryPolicy, UsageQuery: publicMetadata(p.UsageQuery), Metadata: publicMetadata(p.Metadata), Models: []settingsModel{}}
++		pv.MaxConcurrentRequests = p.MaxConcurrentRequests
+ 		pv.CacheCapabilities, pv.CacheSessionAffinity, pv.CacheControlFormat = p.CacheCapabilities, p.CacheSessionAffinity, p.CacheControlFormat
+ 		pv.NativeWebSearchSupported = ai.APISupportsNativeWebSearch(p.API, p.BaseURL)
+ 		for modelID, shared := range cfg.Models {
+@@ -345,6 +356,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
+ 			return
+ 		}
+ 		s.settings.cfg = next
++		s.settings.providerRequestLimits.Update(next.Providers)
+ 		s.settings.revision++
+ 	}
+ 	if organizerUpdate != nil {
+diff --git a/internal/backend/settings_provider.go b/internal/backend/settings_provider.go
+index 0d8f839..19b209e 100644
+--- a/internal/backend/settings_provider.go
++++ b/internal/backend/settings_provider.go
+@@ -275,6 +275,13 @@ func updateProvider(p config.Provider, in settingsProviderUpdate) (config.Provid
+ 	if in.UseSystemProxy != nil {
+ 		p.UseSystemProxy = *in.UseSystemProxy
+ 	}
++	if in.MaxConcurrentRequests != nil {
++		limit := *in.MaxConcurrentRequests
++		if limit < 0 || limit > (1<<53)-1 {
++			return p, fmt.Errorf("maxConcurrentRequests must be zero or a positive safe integer")
++		}
++		p.MaxConcurrentRequests = limit
++	}
+ 	if in.RetryPolicy != nil {
+ 		p.RetryPolicy = in.RetryPolicy
+ 		if _, err := routing.ParseProviderRuntimeSettings(p); err != nil {
+diff --git a/internal/backend/subagents.go b/internal/backend/subagents.go
+index a05b11b..e2a9356 100644
+--- a/internal/backend/subagents.go
++++ b/internal/backend/subagents.go
+@@ -572,14 +572,46 @@ func (s *Server) loadedRuntime(id string) *runtimeSession {
+ 	return rt
+ }
+ 
++// subagentJournalSnapshot takes the runtime liveness and journal together. A
++// terminal event is published under rt.mu before its task stops being live.
++// This lets the list use either the live task or its terminal event even when
++// the task completes during the read. The caller releases the runtime lease.
++func (s *Server) subagentJournalSnapshot(id string) ([]protocol.Event, map[string]bool, *runtimeSession, error) {
++	s.mu.Lock()
++	rt := s.sessions[id]
++	if rt == nil {
++		defer s.mu.Unlock()
++		events, err := s.coldTrajectorySnapshotLocked(id)
++		return events, nil, nil, err
++	}
++	rt.leases.Add(1)
++	s.mu.Unlock()
++
++	rt.mu.Lock()
++	defer rt.mu.Unlock()
++	if rt.deleted {
++		return nil, nil, rt, session.ErrNotFound
++	}
++	live := make(map[string]bool)
++	rt.subagentMu.Lock()
++	for task, sub := range rt.subagents {
++		if sub.running {
++			live[task] = true
++		}
++	}
++	rt.subagentMu.Unlock()
++	events, err := rt.allEventsLocked()
++	return events, live, rt, err
++}
++
+ func (s *Server) sessionSubagents(id string) ([]protocol.Event, []protocol.Subagent, *runtimeSession, error) {
+-	events, err := s.trajectorySnapshot(id)
++	stored, err := s.store.LoadTasks(id)
+ 	if err != nil {
+ 		return nil, nil, nil, err
+ 	}
+-	stored, err := s.store.LoadTasks(id)
++	events, live, rt, err := s.subagentJournalSnapshot(id)
+ 	if err != nil {
+-		return nil, nil, nil, err
++		return nil, nil, rt, err
+ 	}
+ 	list := foldSubagents(events, stored)
+ 	elsewhere := map[string]bool{}
+@@ -588,9 +620,8 @@ func (s *Server) sessionSubagents(id string) ([]protocol.Event, []protocol.Subag
+ 			elsewhere[task.ID] = true
+ 		}
+ 	}
+-	rt := s.loadedRuntime(id)
+ 	for i := range list {
+-		if (list[i].Status != string(agent.TaskRunning) && list[i].Status != string(agent.TaskQueued)) || (rt != nil && rt.subagentLive(list[i].ID)) {
++		if (list[i].Status != string(agent.TaskRunning) && list[i].Status != string(agent.TaskQueued)) || live[list[i].ID] {
+ 			continue
+ 		}
+ 		if elsewhere[list[i].ID] {
+diff --git a/internal/backend/trajectory.go b/internal/backend/trajectory.go
+index 07ad30d..c29642c 100644
+--- a/internal/backend/trajectory.go
++++ b/internal/backend/trajectory.go
+@@ -49,6 +49,10 @@ func (s *Server) trajectorySnapshot(id string) ([]protocol.Event, error) {
+ 	}
+ 	// Keep a newly created runtime from publishing while the cold journal is read.
+ 	defer s.mu.Unlock()
++	return s.coldTrajectorySnapshotLocked(id)
++}
++
++func (s *Server) coldTrajectorySnapshotLocked(id string) ([]protocol.Event, error) {
+ 	if _, _, err := s.store.Load(id); err != nil {
+ 		return nil, err
+ 	}
+diff --git a/internal/config/config.go b/internal/config/config.go
+index 77b7221..fa5d328 100644
+--- a/internal/config/config.go
++++ b/internal/config/config.go
+@@ -37,6 +37,7 @@ type Provider struct {
+ 	Metadata               map[string]any       `json:"metadata,omitempty"`
+ 	PromptCachingEnabled   *bool                `json:"promptCachingEnabled,omitempty"`
+ 	PromptCacheRetention   string               `json:"promptCacheRetention,omitempty"`
++	MaxConcurrentRequests  int64                `json:"maxConcurrentRequests,omitempty"`
+ 	RetryPolicy            map[string]any       `json:"retryPolicy,omitempty"`
+ 	UsageQuery             map[string]any       `json:"usageQuery,omitempty"`
+ 	CacheSessionAffinity   *bool                `json:"cacheSessionAffinity,omitempty"`
+diff --git a/internal/routing/client.go b/internal/routing/client.go
+index 175f6cb..125512a 100644
+--- a/internal/routing/client.go
++++ b/internal/routing/client.go
+@@ -60,6 +60,7 @@ func ClientForProviderContext(ctx context.Context, prov config.Provider, name st
+ 		return nil, fmt.Errorf("provider %q: %w", name, err)
+ 	}
+ 	configureCache(client, prov)
++	bindProviderRequestLimits(ctx, client, name)
+ 	return client, nil
+ }
+ 
+@@ -82,6 +83,7 @@ func ClientForProviderOptionalContext(ctx context.Context, prov config.Provider,
+ 		client.SetUseProxy(prov.UseSystemProxy)
+ 		client.MaxRetries = maxRetries
+ 		configureCache(client, prov)
++		bindProviderRequestLimits(ctx, client, name)
+ 		return client, nil
+ 	}
+ 	return ClientForProviderContext(ctx, prov, name, maxRetries)
+diff --git a/internal/routing/openagent_provider_requests.go b/internal/routing/openagent_provider_requests.go
+new file mode 100644
+index 0000000..89ebeeb
+--- /dev/null
++++ b/internal/routing/openagent_provider_requests.go
+@@ -0,0 +1,122 @@
++package routing
++
++import (
++	"container/list"
++	"context"
++	"sync"
++
++	"github.com/Stack-Cairn/K-brain/internal/ai"
++	"github.com/Stack-Cairn/K-brain/internal/config"
++)
++
++// ProviderRequestLimits belongs to one backend. Independently constructed
++// clients and clones use the same queue for each configured provider ID.
++type ProviderRequestLimits struct {
++	mu     sync.Mutex
++	limits map[string]int64
++	queues map[string]*providerRequestQueue
++}
++
++type providerRequestQueue struct {
++	active  int64
++	waiting list.List
++}
++
++type providerRequestLimitsKey struct{}
++
++func WithProviderRequestLimits(ctx context.Context, limits *ProviderRequestLimits) context.Context {
++	return context.WithValue(ctx, providerRequestLimitsKey{}, limits)
++}
++
++func bindProviderRequestLimits(ctx context.Context, client ai.Client, name string) {
++	limits, _ := ctx.Value(providerRequestLimitsKey{}).(*ProviderRequestLimits)
++	if limits == nil {
++		return
++	}
++	if adapter, ok := client.(interface{ SetModelRequestPermit(ai.ModelRequestPermit) }); ok {
++		adapter.SetModelRequestPermit(func(ctx context.Context) (func(), error) {
++			return limits.acquire(ctx, name)
++		})
++	}
++}
++
++// Update applies persisted settings to existing clients and queued requests.
++// Requests that already have a slot can finish when a limit is lowered.
++func (l *ProviderRequestLimits) Update(providers map[string]config.Provider) {
++	next := make(map[string]int64)
++	for id, p := range providers {
++		if p.MaxConcurrentRequests > 0 {
++			next[id] = p.MaxConcurrentRequests
++		}
++	}
++	l.mu.Lock()
++	defer l.mu.Unlock()
++	l.limits = next
++	for id, queue := range l.queues {
++		l.admit(id, queue)
++	}
++}
++
++func (l *ProviderRequestLimits) acquire(ctx context.Context, id string) (func(), error) {
++	if err := ctx.Err(); err != nil {
++		return nil, err
++	}
++	l.mu.Lock()
++	if l.queues == nil {
++		l.queues = make(map[string]*providerRequestQueue)
++	}
++	queue := l.queues[id]
++	if queue == nil {
++		queue = new(providerRequestQueue)
++		l.queues[id] = queue
++	}
++	release := func() {
++		l.mu.Lock()
++		defer l.mu.Unlock()
++		queue.active--
++		l.admit(id, queue)
++	}
++	if limit := l.limits[id]; (limit == 0 || queue.active < limit) && queue.waiting.Len() == 0 {
++		queue.active++
++		l.mu.Unlock()
++	} else {
++		ready := make(chan struct{})
++		entry := queue.waiting.PushBack(ready)
++		l.mu.Unlock()
++		select {
++		case <-ready:
++		case <-ctx.Done():
++			l.mu.Lock()
++			select {
++			case <-ready:
++				queue.active--
++			default:
++				queue.waiting.Remove(entry)
++			}
++			l.admit(id, queue)
++			l.mu.Unlock()
++			return nil, ctx.Err()
++		}
++	}
++	if err := ctx.Err(); err != nil {
++		release()
++		return nil, err
++	}
++	return release, nil
++}
++
++// admit runs with mu held. Reserve each slot before waking its waiter.
++func (l *ProviderRequestLimits) admit(id string, queue *providerRequestQueue) {
++	limit := l.limits[id]
++	for limit == 0 || queue.active < limit {
++		first := queue.waiting.Front()
++		if first == nil {
++			break
++		}
++		queue.active++
++		close(queue.waiting.Remove(first).(chan struct{}))
++	}
++	if queue.active == 0 && queue.waiting.Len() == 0 {
++		delete(l.queues, id)
++	}
++}
+diff --git a/internal/routing/openagent_provider_requests_test.go b/internal/routing/openagent_provider_requests_test.go
+new file mode 100644
+index 0000000..0aab174
+--- /dev/null
++++ b/internal/routing/openagent_provider_requests_test.go
+@@ -0,0 +1,160 @@
++package routing
++
++import (
++	"context"
++	"errors"
++	"net/http"
++	"net/http/httptest"
++	"testing"
++	"time"
++
++	"github.com/Stack-Cairn/K-brain/internal/ai"
++	"github.com/Stack-Cairn/K-brain/internal/config"
++)
++
++func TestOpenAgentProviderRequestsShareSlotsAcrossModelsAndClients(t *testing.T) {
++	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
++	defer cancel()
++	requests := make(chan string, 8)
++	finish := make(chan struct{})
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		w.Header().Set("Content-Type", "text/event-stream")
++		w.WriteHeader(200)
++		w.(http.Flusher).Flush()
++		requests <- r.Header.Get("Authorization")
++		select {
++		case <-finish:
++			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"))
++		case <-r.Context().Done():
++		}
++	}))
++	defer server.Close()
++	defer cancel()
++	providers := map[string]config.Provider{
++		"a": {BaseURL: server.URL, APIKey: "a", MaxConcurrentRequests: 1},
++		"b": {BaseURL: server.URL, APIKey: "b", MaxConcurrentRequests: 1},
++	}
++	limits := new(ProviderRequestLimits)
++	limits.Update(providers)
++	makeClient := func(id string) ai.Client {
++		t.Helper()
++		client, err := ClientForProviderContext(WithProviderRequestLimits(ctx, limits), providers[id], id, 1)
++		if err != nil {
++			t.Fatal(err)
++		}
++		return client
++	}
++	first, second, other := makeClient("a"), makeClient("a").Clone(), makeClient("b")
++	firstCtx, stopFirst := context.WithCancel(ctx)
++	defer stopFirst()
++	waitingCtx, stopWaiting := context.WithCancel(ctx)
++	defer stopWaiting()
++	start := func(runCtx context.Context, client ai.Client, model string) <-chan error {
++		result := make(chan error, 1)
++		go func() {
++			_, _, err := client.Stream(runCtx, ai.Request{Model: model}, nil, nil, nil)
++			result <- err
++		}()
++		return result
++	}
++	next := func(want string) {
++		t.Helper()
++		select {
++		case got := <-requests:
++			if got != "Bearer "+want {
++				t.Fatalf("outbound request %q, want %q", got, want)
++			}
++		case <-ctx.Done():
++			t.Fatal(ctx.Err())
++		}
++	}
++	resultFirst := start(firstCtx, first, "first-model")
++	next("a")
++	resultWaiting := start(waitingCtx, second, "different-model")
++	resultOther := start(ctx, other, "first-model")
++	next("b")
++	stopWaiting()
++	if err := <-resultWaiting; !errors.Is(err, context.Canceled) {
++		t.Fatalf("waiting cancellation: %v", err)
++	}
++	replacement := start(ctx, second, "different-model")
++	stopFirst()
++	if err := <-resultFirst; !errors.Is(err, context.Canceled) {
++		t.Fatalf("stream cancellation: %v", err)
++	}
++	next("a")
++	close(finish)
++	for _, result := range []<-chan error{replacement, resultOther} {
++		if err := <-result; err != nil {
++			t.Fatal(err)
++		}
++	}
++}
++
++func TestOpenAgentProviderRequestsApplyLiveLimitAndKeepQueueOrder(t *testing.T) {
++	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
++	defer cancel()
++	limits := new(ProviderRequestLimits)
++	update := func(limit int64) {
++		limits.Update(map[string]config.Provider{"relay": {MaxConcurrentRequests: limit}})
++	}
++	acquire := func() func() {
++		t.Helper()
++		release, err := limits.acquire(ctx, "relay")
++		if err != nil {
++			t.Fatal(err)
++		}
++		return release
++	}
++	// Track requests while unlimited so applying a limit takes existing
++	// requests into account without closing any of them.
++	first, second := acquire(), acquire()
++	update(1)
++	queue := func(expectedWaiting int) <-chan func() {
++		t.Helper()
++		ready := make(chan func(), 1)
++		go func() {
++			release, _ := limits.acquire(ctx, "relay")
++			ready <- release
++		}()
++		for {
++			limits.mu.Lock()
++			waiting := limits.queues["relay"].waiting.Len()
++			limits.mu.Unlock()
++			if waiting == expectedWaiting {
++				return ready
++			}
++			select {
++			case <-ctx.Done():
++				t.Fatalf("expected %d waiters, got %d", expectedWaiting, waiting)
++			case <-time.After(time.Millisecond):
++			}
++		}
++	}
++	waitingFirst, waitingSecond := queue(1), queue(2)
++	first()
++	limits.mu.Lock()
++	waiting := limits.queues["relay"].waiting.Len()
++	limits.mu.Unlock()
++	if waiting != 2 {
++		t.Fatalf("admitted a request with the one slot still occupied, waiting %d", waiting)
++	}
++	second()
++	next := func(ready <-chan func()) func() {
++		t.Helper()
++		select {
++		case release := <-ready:
++			if release != nil {
++				return release
++			}
++		case <-ctx.Done():
++		}
++		t.Fatal("queued request did not acquire a slot")
++		return nil
++	}
++	releaseFirst := next(waitingFirst)
++	update(0)
++	releaseSecond := next(waitingSecond)
++	releaseFirst()
++	releaseSecond()
++}

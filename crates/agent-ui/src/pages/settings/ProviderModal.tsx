@@ -185,6 +185,14 @@ function useProviderModalController({
     setBaseUrlValidationSubmitted(false);
   };
   const baseUrlInvalid = baseUrlValidationSubmitted && !isAcceptedProviderBaseUrl(baseUrl);
+  const [maxConcurrentRequestsInput, setMaxConcurrentRequestsState] = useState(() =>
+    initialData?.maxConcurrentRequests ? String(initialData.maxConcurrentRequests) : "",
+  );
+  const [maxConcurrentRequestsInvalid, setMaxConcurrentRequestsInvalid] = useState(false);
+  function setMaxConcurrentRequestsInput(value: string) {
+    setMaxConcurrentRequestsState(value);
+    setMaxConcurrentRequestsInvalid(false);
+  }
   const [isFullUrl, setIsFullUrl] = useState(initialData?.isFullUrl ?? false);
   const [modelsUrl, setModelsUrl] = useState(
     providerType === "gemini" ? "" : (initialData?.modelsUrl ?? ""),
@@ -895,6 +903,19 @@ function useProviderModalController({
       requestAnimationFrame(() => document.getElementById("modal-baseurl")?.focus());
       return;
     }
+    const concurrencyText = maxConcurrentRequestsInput.trim();
+    const maxConcurrentRequests = Number(concurrencyText);
+    if (
+      concurrencyText &&
+      (!/^\d+$/.test(concurrencyText) ||
+        !Number.isSafeInteger(maxConcurrentRequests) ||
+        maxConcurrentRequests < 1)
+    ) {
+      setMaxConcurrentRequestsInvalid(true);
+      setActivePanel("general");
+      requestAnimationFrame(() => document.getElementById("modal-provider-concurrency")?.focus());
+      return;
+    }
     const nextModels = modelsWithEditingDraft();
     if (!nextModels) return;
     const invalidHeaderIndex = customHeaders.findIndex(
@@ -958,6 +979,8 @@ function useProviderModalController({
           : undefined,
       nativeWebSearchEnabled: initialData?.nativeWebSearchEnabled ?? true,
       useSystemProxy,
+      maxConcurrentRequests:
+        maxConcurrentRequests || (initialData?.maxConcurrentRequests ? 0 : undefined),
       retryPolicy: serializeStreamRetryPolicy(),
       usageQuery: serializeUsageQueryDraft(usageQuery, providerCredentialsRedacted),
     });
@@ -1153,6 +1176,9 @@ function useProviderModalController({
     headerValidationSubmitted,
     headerValueRefs,
     baseUrlInvalid,
+    maxConcurrentRequestsInput,
+    maxConcurrentRequestsInvalid,
+    setMaxConcurrentRequestsInput,
     dialogOpen,
     isEditing,
     isFullUrl,

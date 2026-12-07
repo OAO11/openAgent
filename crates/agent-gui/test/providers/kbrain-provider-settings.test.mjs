@@ -128,6 +128,7 @@ test("provider settings use real HTTP for load, batch save, reload, and explicit
       customProviders: loaded.customProviders.map((provider) => ({
         ...provider,
         name: "Imported provider",
+        maxConcurrentRequests: 2,
         models: [
           ...provider.models,
           { id: "imported-model", contextWindow: 65536, maxOutputToken: 1024 },
@@ -140,6 +141,7 @@ test("provider settings use real HTTP for load, batch save, reload, and explicit
     const put = fixture.requests.find((request) => request.method === "PUT");
     assert.ok(put);
     assert.equal(put.body.providers[0].name, "Imported provider");
+    assert.equal(put.body.providers[0].maxConcurrentRequests, 2);
     assert.equal(put.body.providers[0].api, "google-generative-ai");
     assert.equal(Object.hasOwn(put.body.providers[0], "apiKey"), false);
     assert.deepEqual(put.body.providers[0].models.at(-1), {
@@ -151,6 +153,7 @@ test("provider settings use real HTTP for load, batch save, reload, and explicit
 
     const reloaded = await settingsStorage.loadPersistedSettings();
     assert.equal(reloaded.customProviders[0].name, "Imported provider");
+    assert.equal(reloaded.customProviders[0].maxConcurrentRequests, 2);
     assert.equal(reloaded.selectedModel.model, "imported-model");
 
     await settingsStorage.persistSettings(reloaded, {
@@ -158,10 +161,12 @@ test("provider settings use real HTTP for load, batch save, reload, and explicit
       customProviders: reloaded.customProviders.map((provider) => ({
         ...provider,
         apiKeyConfigured: false,
+        maxConcurrentRequests: 0,
       })),
     });
     const clearPut = fixture.requests.at(-1);
     assert.equal(clearPut.body.providers[0].clearApiKey, true);
+    assert.equal(clearPut.body.providers[0].maxConcurrentRequests, 0);
     assert.equal(Object.hasOwn(clearPut.body.providers[0], "apiKey"), false);
   } finally {
     runtime.clearKBrainRuntimeConnection();

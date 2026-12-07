@@ -301,6 +301,11 @@ export const SETTINGS_EN_US = {
     "The app proxy is disabled. Configure and enable it in System Settings; requests currently connect directly.",
   "settings.providerProxyDirectHint":
     "Connecting directly without the app proxy. Enable this option to retry if the connection fails.",
+  "settings.providerMaxConcurrentRequests": "Maximum concurrent requests",
+  "settings.providerConcurrentRequestsUnlimited": "Unlimited",
+  "settings.providerConcurrentRequestsDesc":
+    "Chats and subagents using this provider share the limit. Extra requests wait for a slot. Leave blank for unlimited requests.",
+  "settings.providerConcurrentRequestsInvalid": "Enter a positive whole number or leave the field blank.",
   "settings.providerStreamRetry": "Stream retry",
   "settings.providerStreamRetryDesc":
     "How many times to reconnect automatically when the connection drops before any content arrives.",

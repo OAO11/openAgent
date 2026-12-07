@@ -140,6 +140,9 @@ export function ProviderModalView({ viewModel }: { viewModel: ProviderModalViewM
     headerValidationSubmitted,
     headerValueRefs,
     baseUrlInvalid,
+    maxConcurrentRequestsInput,
+    maxConcurrentRequestsInvalid,
+    setMaxConcurrentRequestsInput,
     dialogOpen,
     isEditing,
     isFullUrl,
@@ -369,6 +372,29 @@ export function ProviderModalView({ viewModel }: { viewModel: ProviderModalViewM
                   </div>
                 </div>
                 <ProviderCredentialRow viewModel={viewModel} />
+                <FormField>
+                  <FormFieldLabel htmlFor="modal-provider-concurrency">
+                    {t("settings.providerMaxConcurrentRequests")}
+                  </FormFieldLabel>
+                  <Input
+                    variant="plain"
+                    id="modal-provider-concurrency"
+                    className="h-10 shadow-none sm:max-w-48"
+                    inputMode="numeric"
+                    placeholder={t("settings.providerConcurrentRequestsUnlimited")}
+                    value={maxConcurrentRequestsInput}
+                    aria-invalid={maxConcurrentRequestsInvalid || undefined}
+                    aria-describedby="modal-provider-concurrency-help"
+                    onChange={(event) => setMaxConcurrentRequestsInput(event.currentTarget.value)}
+                  />
+                  <FormFieldDescription id="modal-provider-concurrency-help">
+                    {t(
+                      maxConcurrentRequestsInvalid
+                        ? "settings.providerConcurrentRequestsInvalid"
+                        : "settings.providerConcurrentRequestsDesc",
+                    )}
+                  </FormFieldDescription>
+                </FormField>
                 <div className="flex items-center gap-3 rounded-xl bg-settings-tile px-3 py-2">
                   <div className="min-w-0 flex-1">
                     <label htmlFor="modal-use-app-proxy" className="text-sm font-medium">

@@ -701,6 +701,8 @@ export type CustomProvider = {
    */
   nativeWebSearchSupported?: boolean;
   useSystemProxy: boolean;
+  /** 模型请求并发上限。缺省或 0 表示不限。 */
+  maxConcurrentRequests?: number;
   /** 流内重试策略；缺省 = 全局默认行为（等价于 mode:"default"）。 */
   retryPolicy?: ProviderRetryPolicy;
   usageQuery: UsageQueryConfig;

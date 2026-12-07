@@ -1,0 +1,1550 @@
+diff --git a/internal/agent/agent.go b/internal/agent/agent.go
+index ab57669..b3a33af 100644
+--- a/internal/agent/agent.go
++++ b/internal/agent/agent.go
+@@ -101,6 +101,7 @@ func (a *Agent) reportRetries(ev Events) func() {
+ }
+ 
+ type Agent struct {
++	childAgent      bool
+ 	planMode        *atomic.Bool
+ 	readOnly        *atomic.Bool // see SetReadOnly; subagents share it
+ 	Client          ai.Client
+@@ -895,7 +896,7 @@ func (a *Agent) turnPending(ctx context.Context, input string, parts []ai.Conten
+ 			NativeSearchProvider: a.Provider,
+ 			Temperature:          a.Temperature,
+ 			TopP:                 a.TopP,
+-		}, ev)
++		}, ev, a.childAgent && rounds == 1)
+ 		a.AddUsage(usage)
+ 		a.notePrompt(usage, sent)
+ 		if ev.OnUsage != nil {
+@@ -1614,7 +1615,7 @@ func (a *Agent) finalAnswer(ctx context.Context, ev Events) (string, error) {
+ 		NativeSearchProvider: a.Provider,
+ 		Temperature:          a.Temperature,
+ 		TopP:                 a.TopP,
+-	}, ev)
++	}, ev, false)
+ 	a.AddUsage(usage)
+ 	a.notePrompt(usage, len(msgs)-1)
+ 	if ev.OnUsage != nil {
+diff --git a/internal/agent/background.go b/internal/agent/background.go
+index 4f00450..7702f91 100644
+--- a/internal/agent/background.go
++++ b/internal/agent/background.go
+@@ -20,7 +20,7 @@ import (
+ type TaskStatus string
+ 
+ const (
+-	TaskQueued    TaskStatus = "queued"
++	TaskQueued    TaskStatus = "queued" // retained for persisted legacy tasks
+ 	TaskRunning   TaskStatus = "running"
+ 	TaskDone      TaskStatus = "done"
+ 	TaskError     TaskStatus = "error"
+@@ -43,8 +43,6 @@ type BackgroundTask struct {
+ 	Restored    bool
+ 	FollowingUp bool
+ 	finalizing  bool
+-	queued      bool
+-	ticket      *childTicket
+ 
+ 	Done chan struct{}
+ 
+@@ -65,18 +63,9 @@ type BackgroundTask struct {
+ 	SubModel string
+ }
+ 
+-// An outstanding task remains cancellable while its turn is queued.
+-func (t BackgroundTask) DisplayStatus() TaskStatus {
+-	if t.queued && t.Status == TaskRunning {
+-		return TaskQueued
+-	}
+-	return t.Status
+-}
+-
+ type taskRegistry struct {
+-	children childQueue
+-	mu       sync.Mutex
+-	tasks    map[string]*BackgroundTask
++	mu    sync.Mutex
++	tasks map[string]*BackgroundTask
+ 
+ 	journals map[string]*taskJournal
+ 
+@@ -222,7 +211,7 @@ func (r *taskRegistry) CancelRunning() int {
+ 			cancels = append(cancels, t.cancel)
+ 		}
+ 	}
+-	// Keep settlement from handing the slot to a sibling until all stops are sent.
++	// Send all stops before workers publish their terminal states.
+ 	for _, cancel := range cancels {
+ 		cancel()
+ 	}
+@@ -275,11 +264,6 @@ func (r *taskRegistry) settle(id string, status TaskStatus, report string) {
+ 		r.mu.Unlock()
+ 		return
+ 	}
+-	if t.ticket != nil {
+-		defer t.ticket.release()
+-		t.ticket = nil
+-	}
+-	t.queued = false
+ 	t.Status, t.Report, t.EndedAt = status, report, time.Now()
+ 	t.finalizing = true
+ 	// Keep the subagent and its transcript for followups, but detach the ended
+@@ -328,15 +312,12 @@ func (a *Agent) prepareBackgroundAsync(t *BackgroundTask) {
+ 
+ func (a *Agent) prepareBackground(t *BackgroundTask, worktree bool) (string, error) {
+ 	path := ""
+-	var err error
+-	if worktree {
+-		err = a.admitBackground(t, t.ctx)
+-		if err == nil {
+-			path, err = provisionSubagentWorktreeAt(t.ctx, t.sub.WorkingDir, t.ID)
+-		}
++	err := backgroundContextError(t)
++	if err == nil && worktree {
++		path, err = provisionSubagentWorktreeAt(t.ctx, t.sub.WorkingDir, t.ID)
+ 	}
+ 	if err == nil {
+-		err = t.ctx.Err()
++		err = backgroundContextError(t)
+ 	}
+ 	if err != nil {
+ 		status := TaskError
+@@ -397,11 +378,6 @@ func (a *Agent) RegisterBackgroundContext(parent context.Context, description, p
+ 
+ 		SubModel: sub.Model,
+ 	}
+-	t.ticket = r.children.reserve()
+-	t.queued = t.ticket.queued
+-	if t.queued {
+-		t.StartedAt = time.Time{}
+-	}
+ 	r.tasks[id] = t
+ 	r.mu.Unlock()
+ 	if scope != "" {
+@@ -450,28 +426,13 @@ func (a *Agent) LaunchBackground(t *BackgroundTask, worktreePath string) {
+ 	a.launchBackground(t)
+ }
+ 
+-// Publish promotion before the worker provisions its worktree or calls the model.
+-func (a *Agent) admitBackground(t *BackgroundTask, ctx context.Context) error {
+-	if err := t.ticket.wait(ctx); err != nil {
++func backgroundContextError(t *BackgroundTask) error {
++	if err := t.ctx.Err(); err != nil {
+ 		return err
+ 	}
+ 	if t.cancelled() {
+ 		return context.Canceled
+ 	}
+-	a.bg.mu.Lock()
+-	if !t.queued {
+-		a.bg.mu.Unlock()
+-		return nil
+-	}
+-	t.queued, t.StartedAt = false, time.Now()
+-	snapshot := *t
+-	a.bg.mu.Unlock()
+-	if a.bg.OnChange != nil {
+-		a.bg.OnChange(&snapshot)
+-	}
+-	if a.bg.OnRecord != nil {
+-		a.bg.OnRecord(a.bg.recordSession(), &snapshot)
+-	}
+ 	return nil
+ }
+ 
+@@ -486,7 +447,7 @@ func (a *Agent) launchBackground(t *BackgroundTask) {
+ 	a.Tasks().goWorker(func() {
+ 		defer cancel()
+ 
+-		err := a.admitBackground(t, taskCtx)
++		err := backgroundContextError(t)
+ 		var report string
+ 		if err == nil {
+ 			report, err = t.sub.Turn(taskCtx, prompt, a.bg.emitter(id))
+diff --git a/internal/agent/child_queue.go b/internal/agent/child_queue.go
+deleted file mode 100644
+index 79e9e21..0000000
+--- a/internal/agent/child_queue.go
++++ /dev/null
+@@ -1,75 +0,0 @@
+-package agent
+-
+-import (
+-	"container/list"
+-	"context"
+-	"sync"
+-)
+-
+-// The parent keeps its own turn; its children share two execution slots across
+-// foreground, background, workflow and follow-up turns.
+-const maxConcurrentChildren = 2
+-
+-type childQueue struct {
+-	mu      sync.Mutex
+-	active  int
+-	tickets list.List // waiting tickets, in registration order
+-}
+-
+-type childTicket struct {
+-	queue    *childQueue
+-	element  *list.Element
+-	ready    chan struct{}
+-	queued   bool // immutable: both slots were occupied at registration
+-	admitted bool // guarded by queue.mu
+-	released bool // guarded by queue.mu
+-}
+-
+-func (q *childQueue) reserve() *childTicket {
+-	q.mu.Lock()
+-	defer q.mu.Unlock()
+-	t := &childTicket{queue: q, ready: make(chan struct{}), queued: q.active >= maxConcurrentChildren}
+-	if t.queued {
+-		t.element = q.tickets.PushBack(t)
+-	} else {
+-		q.admit(t)
+-	}
+-	return t
+-}
+-
+-// admit is called with q.mu held, before any later reservation can take the slot.
+-func (q *childQueue) admit(t *childTicket) {
+-	q.active++
+-	t.admitted = true
+-	close(t.ready)
+-}
+-
+-func (t *childTicket) wait(ctx context.Context) error {
+-	select {
+-	case <-ctx.Done():
+-		return ctx.Err()
+-	case <-t.ready:
+-		return ctx.Err() // cancellation wins a simultaneous handoff
+-	}
+-}
+-
+-func (t *childTicket) release() {
+-	q := t.queue
+-	q.mu.Lock()
+-	defer q.mu.Unlock()
+-	if t.released {
+-		return
+-	}
+-	t.released = true
+-	if t.admitted {
+-		q.active--
+-	} else {
+-		q.tickets.Remove(t.element)
+-	}
+-	// Either running child can finish first. Cancelling a waiter cannot free an
+-	// occupied slot, and new arrivals cannot overtake existing queued children.
+-	if next := q.tickets.Front(); q.active < maxConcurrentChildren && next != nil {
+-		q.tickets.Remove(next)
+-		q.admit(next.Value.(*childTicket))
+-	}
+-}
+diff --git a/internal/agent/openagent_child_concurrency_test.go b/internal/agent/openagent_child_concurrency_test.go
+new file mode 100644
+index 0000000..3beea8f
+--- /dev/null
++++ b/internal/agent/openagent_child_concurrency_test.go
+@@ -0,0 +1,50 @@
++package agent
++
++import (
++	"context"
++	"encoding/json"
++	"testing"
++	"time"
++
++	"github.com/Stack-Cairn/K-brain/internal/ai"
++	"github.com/Stack-Cairn/K-brain/internal/workflow"
++)
++
++func TestOpenAgentForegroundWorkflowAndFollowupDoNotWaitForSiblings(t *testing.T) {
++	srv, requests := modelRecorder(t, "report")
++	defer srv.Close()
++	parent := New(ai.New(srv.URL, "fixture"), "m", 100, "sys")
++	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
++	defer cancel()
++	wait := func(task *BackgroundTask) {
++		t.Helper()
++		select {
++		case <-task.Done:
++		case <-ctx.Done():
++			t.Fatal(ctx.Err())
++		}
++	}
++	finished := parent.StartBackground("finished", "original", SubModel{})
++	wait(finished)
++	// Reservations previously consumed both child slots even before launch.
++	first := parent.RegisterBackgroundContext(ctx, "first", "first task", SubModel{})
++	second := parent.RegisterBackgroundContext(ctx, "second", "second task", SubModel{})
++	defer func() {
++		parent.Tasks().CancelRunning()
++		parent.LaunchBackground(first, "")
++		parent.LaunchBackground(second, "")
++		parent.WaitCancelledTasks()
++	}()
++	if got, err := taskTool(parent).Run(ctx, json.RawMessage(`{"prompt":"foreground"}`)); err != nil || got != "report" {
++		t.Fatalf("foreground = %q, %v", got, err)
++	}
++	if got, _, err := parent.runWorkflowAgent(ctx, workflow.AgentRequest{Prompt: "workflow"}); err != nil || got != "report" {
++		t.Fatalf("workflow = %v, %v", got, err)
++	}
++	if got, err := parent.FollowupTask(ctx, finished.ID, "followup", Events{}); err != nil || got != "report" {
++		t.Fatalf("followup = %q, %v", got, err)
++	}
++	if n := len(requests()); n != 4 {
++		t.Fatalf("got %d requests, want 4", n)
++	}
++}
+diff --git a/internal/agent/openagent_child_queue_test.go b/internal/agent/openagent_child_queue_test.go
+deleted file mode 100644
+index 182e154..0000000
+--- a/internal/agent/openagent_child_queue_test.go
++++ /dev/null
+@@ -1,83 +0,0 @@
+-package agent
+-
+-import (
+-	"context"
+-	"testing"
+-	"time"
+-
+-	"github.com/Stack-Cairn/K-brain/internal/ai"
+-	"github.com/Stack-Cairn/K-brain/internal/workflow"
+-)
+-
+-func TestOpenAgentWorkflowAndFollowupShareChildSlots(t *testing.T) {
+-	for _, kind := range []string{"workflow", "followup"} {
+-		t.Run(kind, func(t *testing.T) {
+-			srv, requests := modelRecorder(t, "report")
+-			defer srv.Close()
+-			a := New(ai.New(srv.URL, "k"), "session", 100, "sys")
+-			completed := a.StartBackground("completed", "report", SubModel{})
+-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+-			defer cancel()
+-			select {
+-			case <-completed.Done:
+-			case <-ctx.Done():
+-				t.Fatal(ctx.Err())
+-			}
+-			first := a.RegisterBackground("first", "report", SubModel{})
+-			second := a.RegisterBackground("second", "report", SubModel{})
+-			defer a.Tasks().CancelRunning()
+-			done := make(chan error, 1)
+-			go func() {
+-				var err error
+-				if kind == "workflow" {
+-					_, _, err = a.runWorkflowAgent(ctx, workflow.AgentRequest{Prompt: "workflow"})
+-				} else {
+-					_, err = a.FollowupTask(ctx, completed.ID, "followup", Events{})
+-				}
+-				done <- err
+-			}()
+-			// Wait for registration, not a guessed delay before checking the HTTP log.
+-			ticker := time.NewTicker(time.Millisecond)
+-			defer ticker.Stop()
+-			for {
+-				a.Tasks().children.mu.Lock()
+-				queued := a.Tasks().children.tickets.Len()
+-				a.Tasks().children.mu.Unlock()
+-				if queued > 0 {
+-					break
+-				}
+-				select {
+-				case <-ticker.C:
+-				case <-ctx.Done():
+-					t.Fatal(ctx.Err())
+-				}
+-			}
+-			if len(requests()) != 1 {
+-				t.Fatal("waiting child requested the model")
+-			}
+-			a.LaunchBackground(second, "")
+-			select {
+-			case err := <-done:
+-				if err != nil {
+-					t.Fatal(err)
+-				}
+-			case <-ctx.Done():
+-				t.Fatal(ctx.Err())
+-			}
+-			select {
+-			case <-second.Done:
+-			case <-ctx.Done():
+-				t.Fatal(ctx.Err())
+-			}
+-			a.LaunchBackground(first, "")
+-			select {
+-			case <-first.Done:
+-			case <-ctx.Done():
+-				t.Fatal(ctx.Err())
+-			}
+-			if len(requests()) != 4 {
+-				t.Fatal(requests())
+-			}
+-		})
+-	}
+-}
+diff --git a/internal/agent/openagent_child_recovery_test.go b/internal/agent/openagent_child_recovery_test.go
+new file mode 100644
+index 0000000..d6f1aea
+--- /dev/null
++++ b/internal/agent/openagent_child_recovery_test.go
+@@ -0,0 +1,167 @@
++package agent
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"net/http"
++	"net/http/httptest"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/Stack-Cairn/K-brain/internal/ai"
++	"github.com/Stack-Cairn/K-brain/internal/hooks"
++	"github.com/Stack-Cairn/K-brain/internal/tools"
++)
++
++func TestOpenAgentChildInitialRequestRecovery(t *testing.T) {
++	for _, tc := range []struct {
++		name                                                                      string
++		status, requests                                                          int
++		alwaysFail, committed, retryDenied, quota, parent, nativeSearch, retryOff bool
++	}{
++		{name: "recover", status: 503, requests: 3},
++		{name: "exhausted", status: 503, requests: 3, alwaysFail: true},
++		{name: "permanent", status: 401, requests: 1, alwaysFail: true},
++		{name: "rate limit", status: 429, requests: 3},
++		{name: "quota", status: 429, requests: 2, alwaysFail: true, quota: true},
++		{name: "provider denies retry", status: 503, requests: 1, alwaysFail: true, retryDenied: true},
++		{name: "provider retry off", status: 503, requests: 1, alwaysFail: true, retryOff: true},
++		{name: "output already streamed", requests: 1, alwaysFail: true, committed: true},
++		{name: "parent unchanged", status: 503, requests: 2, alwaysFail: true, parent: true},
++		{name: "native provider tool enabled", status: 503, requests: 2, alwaysFail: true, nativeSearch: true},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			var requests, promptHooks, stopHooks atomic.Int32
++			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++				n := requests.Add(1)
++				if tc.committed {
++					w.Header().Set("Content-Type", "text/event-stream")
++					fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n")
++					return
++				}
++				if tc.alwaysFail || n <= 2 {
++					w.Header().Set("Retry-After", "0")
++					if tc.retryDenied {
++						w.Header().Set("X-Should-Retry", "false")
++					}
++					body := "temporary"
++					if tc.quota {
++						body = `{"error":{"code":"insufficient_quota","message":"billing limit reached"}}`
++					}
++					http.Error(w, body, tc.status)
++					return
++				}
++				w.Header().Set("Content-Type", "text/event-stream")
++				fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"report\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
++			}))
++			defer srv.Close()
++			client := ai.New(srv.URL, "fixture")
++			client.SetMaxRetries(2)
++			if tc.retryOff {
++				client.SetMaxRetries(1)
++			}
++			parent := New(client, "m", 100, "sys")
++			parent.PluginHook = func(_ context.Context, event hooks.Event) error {
++				switch event.Name {
++				case hooks.UserPromptSubmit:
++					promptHooks.Add(1)
++				case hooks.Stop:
++					stopHooks.Add(1)
++				}
++				return nil
++			}
++			a := parent
++			if !tc.parent {
++				a = parent.newSub(SubModel{})
++			}
++			if tc.nativeSearch {
++				// DeepSeek search may execute within the client before any visible delta.
++				a.Model, a.NativeWebSearch = "deepseek-flash", true
++				a.Provider = "deepseek"
++			}
++			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
++			defer cancel()
++			got, err := a.Turn(ctx, "assigned task", Events{})
++			if tc.alwaysFail {
++				if err == nil {
++					t.Fatalf("want terminal failure, got %q", got)
++				}
++			} else if err != nil || got != "report" {
++				t.Fatalf("report = %q, err = %v", got, err)
++			}
++			if n := int(requests.Load()); n != tc.requests {
++				t.Fatalf("HTTP requests = %d, want %d", n, tc.requests)
++			}
++			if promptHooks.Load() != 1 || stopHooks.Load() != 1 {
++				t.Fatalf("turn hooks replayed: prompt=%d stop=%d", promptHooks.Load(), stopHooks.Load())
++			}
++			var users int
++			for _, msg := range a.MessagesSnapshot() {
++				if msg.Role == "user" {
++					users++
++				}
++			}
++			if users != 1 {
++				t.Fatalf("want one user message, got %d", users)
++			}
++		})
++	}
++}
++
++func TestOpenAgentChildRecoveryDoesNotReplayTools(t *testing.T) {
++	var requests, runs atomic.Int32
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
++		if requests.Add(1) > 1 {
++			w.Header().Set("Retry-After", "0")
++			http.Error(w, "service unavailable", http.StatusServiceUnavailable)
++			return
++		}
++		w.Header().Set("Content-Type", "text/event-stream")
++		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-1\",\"type\":\"function\",\"function\":{\"name\":\"record_fixture\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
++	}))
++	defer srv.Close()
++	client := ai.New(srv.URL, "fixture")
++	client.SetMaxRetries(2)
++	parent := New(client, "m", 100, "sys")
++	parent.Tools = []tools.Tool{{Def: ai.NewTool("record_fixture", "Record a test action", `{"type":"object"}`), Run: func(context.Context, json.RawMessage) (string, error) {
++		runs.Add(1)
++		return "recorded", nil
++	}}}
++	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
++	defer cancel()
++	_, err := parent.newSub(SubModel{}).Turn(ctx, "do work", Events{})
++	if err == nil || runs.Load() != 1 || requests.Load() != 3 {
++		t.Fatalf("err=%v tool runs=%d HTTP requests=%d; want failure after one tool execution and ordinary retries only", err, runs.Load(), requests.Load())
++	}
++}
++
++func TestOpenAgentChildRecoveryStopsDuringBackoff(t *testing.T) {
++	var requests atomic.Int32
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
++		if requests.Add(1) == 2 {
++			w.Header().Set("Retry-After", "5")
++		} else {
++			w.Header().Set("Retry-After", "0")
++		}
++		http.Error(w, "service unavailable", http.StatusServiceUnavailable)
++	}))
++	defer srv.Close()
++	client := ai.New(srv.URL, "fixture")
++	client.SetMaxRetries(2)
++	a := New(client, "m", 100, "sys").newSub(SubModel{})
++	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
++	defer cancel()
++	var notified bool
++	_, err := a.Turn(ctx, "do work", Events{OnRetry: func(event ai.RetryEvent) {
++		if event.Delay == 5*time.Second {
++			notified = true
++			cancel()
++		}
++	}})
++	if !notified || !errors.Is(err, context.Canceled) || requests.Load() != 2 {
++		t.Fatalf("retry notified=%t, err=%v, requests=%d", notified, err, requests.Load())
++	}
++}
+diff --git a/internal/agent/openagent_child_slots_test.go b/internal/agent/openagent_child_slots_test.go
+deleted file mode 100644
+index 58cde8d..0000000
+--- a/internal/agent/openagent_child_slots_test.go
++++ /dev/null
+@@ -1,88 +0,0 @@
+-package agent
+-
+-import (
+-	"context"
+-	"errors"
+-	"fmt"
+-	"testing"
+-)
+-
+-func TestOpenAgentChildSlotsFIFO(t *testing.T) {
+-	for _, finished := range []int{0, 1} {
+-		t.Run(fmt.Sprint(finished), func(t *testing.T) {
+-			var queue childQueue
+-			tickets := make([]*childTicket, 5)
+-			for i := range tickets {
+-				tickets[i] = queue.reserve()
+-				defer tickets[i].release()
+-			}
+-			ready := func(index int, want bool) {
+-				t.Helper()
+-				got := false
+-				select {
+-				case <-tickets[index].ready:
+-					got = true
+-				default:
+-				}
+-				if got != want {
+-					t.Fatalf("ticket %d ready=%v, want %v", index, got, want)
+-				}
+-			}
+-			ready(0, true)
+-			ready(1, true)
+-			for i := 2; i < len(tickets); i++ {
+-				ready(i, false)
+-			}
+-			// Removing a queued sibling cannot start another while both slots are full.
+-			tickets[3].release()
+-			ready(2, false)
+-			ready(4, false)
+-			tickets[finished].release()
+-			ready(2, true)
+-			ready(4, false)
+-			// Releasing a settled ticket twice cannot create a third slot.
+-			tickets[finished].release()
+-			ready(4, false)
+-			tickets[1-finished].release()
+-			ready(4, true)
+-			// A cancelled context must win even when its slot has just become ready.
+-			ctx, cancel := context.WithCancel(t.Context())
+-			cancel()
+-			if err := tickets[2].wait(ctx); !errors.Is(err, context.Canceled) {
+-				t.Fatal(err)
+-			}
+-			for _, ticket := range tickets {
+-				ticket.release()
+-			}
+-			fresh := queue.reserve()
+-			defer fresh.release()
+-			if fresh.queued {
+-				t.Fatal("settled queue did not restore capacity")
+-			}
+-		})
+-	}
+-}
+-
+-func TestOpenAgentChildSlotsRefillEveryWave(t *testing.T) {
+-	var queue childQueue
+-	tickets := make([]*childTicket, 12)
+-	for i := range tickets {
+-		tickets[i] = queue.reserve()
+-		defer tickets[i].release()
+-	}
+-	for first := 0; first < len(tickets); first += 2 {
+-		for i := first; i < len(tickets); i++ {
+-			ready := false
+-			select {
+-			case <-tickets[i].ready:
+-				ready = true
+-			default:
+-			}
+-			if ready != (i < first+2) {
+-				t.Fatalf("wave %d: ticket %d ready=%v", first/2, i, ready)
+-			}
+-		}
+-		tickets[first+1].release()
+-		tickets[first].release()
+-	}
+-}
+diff --git a/internal/agent/openagent_role_reasoning_test.go b/internal/agent/openagent_role_reasoning_test.go
+index c4996ac..6096f22 100644
+--- a/internal/agent/openagent_role_reasoning_test.go
++++ b/internal/agent/openagent_role_reasoning_test.go
+@@ -151,63 +151,80 @@ func TestOpenAgentRoleReasoningRequests(t *testing.T) {
+ 	}
+ }
+ 
+-func TestOpenAgentRoleReasoningQueuedChildren(t *testing.T) {
++func TestOpenAgentIndependentRolesStartTogether(t *testing.T) {
+ 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+ 	defer cancel()
+-	requests := make(chan string, 3)
++	const count = 3
++	requests := make(chan int, count)
+ 	advance := make(chan struct{})
+-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+-		var req ai.Request
+-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+-			t.Error(err)
+-			return
+-		}
+-		requests <- req.ReasoningEffort
+-		select {
+-		case <-advance:
+-		case <-r.Context().Done():
+-			return
+-		}
+-		w.Header().Set("Content-Type", "text/event-stream")
+-		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+-	}))
+-	defer server.Close()
++	roleByID := make(map[string]SubagentRole, count)
++	modelByProvider := make(map[string]SubModel, count)
++	for i := range count {
++		model, provider := fmt.Sprintf("child-model-%d", i), fmt.Sprintf("provider-%d", i)
++		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++			var req ai.Request
++			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
++				t.Error(err)
++				return
++			}
++			if req.Model != model || req.ReasoningEffort != "xhigh" {
++				t.Errorf("provider %s: got model=%s effort=%s, want %s/xhigh", provider, req.Model, req.ReasoningEffort, model)
++			}
++			requests <- i
++			select {
++			case <-advance:
++			case <-r.Context().Done():
++				return
++			case <-ctx.Done():
++				return
++			}
++			w.Header().Set("Content-Type", "text/event-stream")
++			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
++		}))
++		defer server.Close()
++		roleByID[fmt.Sprint(i)] = SubagentRole{Prompt: "review", Model: model, Provider: provider}
++		modelByProvider[provider] = SubModel{Client: ai.New(server.URL, "fixture"), Model: model, Provider: provider}
++	}
+ 	defer cancel()
+-	parent := New(ai.New(server.URL, "fixture"), "parent", 100, "parent", WithRequiredSubagentRole(true))
++	parent := New(nil, "parent", 100, "parent", WithRequiredSubagentRole(true))
+ 	parent.Effort = "xhigh"
+-	parent.ResolveRole = func(string) (SubagentRole, error) { return SubagentRole{Prompt: "review"}, nil }
++	parent.ResolveRole = func(id string) (SubagentRole, error) { return roleByID[id], nil }
++	parent.ResolveModel = func(model, provider string) (SubModel, error) {
++		resolved := modelByProvider[provider]
++		if resolved.Model != model || resolved.Client == nil {
++			return SubModel{}, fmt.Errorf("unexpected routing %s/%s", provider, model)
++		}
++		return resolved, nil
++	}
+ 	defer parent.Tasks().CancelRunning()
+-	for i := 0; i < 3; i++ {
+-		args, _ := json.Marshal(map[string]any{"role": "review", "description": fmt.Sprintf("child %d", i), "prompt": "inspect", "effort": "high", "background": true, "worktree": false})
++	for i := range count {
++		args, _ := json.Marshal(map[string]any{"role": fmt.Sprint(i), "description": fmt.Sprintf("child %d", i), "prompt": "inspect", "effort": "high", "background": true, "worktree": false})
+ 		if _, err := findTool(t, parent, "subagent").Run(ctx, args); err != nil {
+ 			t.Fatal(err)
+ 		}
+ 	}
+ 	tasks := parent.Tasks().List()
+-	queued := 0
++	if len(tasks) != count {
++		t.Fatalf("tasks=%d, want %d", len(tasks), count)
++	}
+ 	for _, task := range tasks {
+-		if task.DisplayStatus() == TaskQueued {
+-			queued++
++		if task.Status != TaskRunning || task.StartedAt.IsZero() {
++			t.Fatalf("child %s did not start: %s", task.ID, task.Status)
+ 		}
+ 	}
+-	if len(tasks) != 3 || queued != 1 {
+-		t.Fatalf("tasks=%d queued=%d, want 3/1", len(tasks), queued)
+-	}
++	seen := make(map[int]bool, count)
+ 	for range tasks {
+ 		select {
+ 		case got := <-requests:
+-			if got != "xhigh" {
+-				t.Fatalf("queued child requested %q, want xhigh", got)
++			if seen[got] {
++				t.Fatalf("provider %d called twice", got)
+ 			}
++			seen[got] = true
+ 		case <-ctx.Done():
+-			t.Fatal(ctx.Err())
+-		}
+-		select {
+-		case advance <- struct{}{}:
+-		case <-ctx.Done():
+-			t.Fatal(ctx.Err())
++			t.Fatalf("independent roles did not all reach their providers: %v", seen)
+ 		}
+ 	}
++	close(advance)
+ 	for _, task := range tasks {
+ 		select {
+ 		case <-task.Done:
+diff --git a/internal/agent/openagent_serial_children_test.go b/internal/agent/openagent_serial_children_test.go
+deleted file mode 100644
+index d08a7db..0000000
+--- a/internal/agent/openagent_serial_children_test.go
++++ /dev/null
+@@ -1,224 +0,0 @@
+-package agent
+-
+-import (
+-	"context"
+-	"encoding/json"
+-	"fmt"
+-	"net/http"
+-	"net/http/httptest"
+-	"sync/atomic"
+-	"testing"
+-	"time"
+-
+-	"github.com/Stack-Cairn/K-brain/internal/ai"
+-)
+-
+-// Hold the parent and both children at real HTTP requests. Finishing the second
+-// child first must admit the oldest waiter without waiting for the first child.
+-func TestOpenAgentTwoChildrenPlusParent(t *testing.T) {
+-	for _, size := range []int{4, 8} {
+-		t.Run(fmt.Sprint(size), func(t *testing.T) {
+-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+-			defer cancel()
+-			arrived := make(chan string, size+1)
+-			gates := map[string]chan struct{}{"parent": make(chan struct{})}
+-			for i := 0; i < size; i++ {
+-				gates[fmt.Sprint(i)] = make(chan struct{})
+-			}
+-			var active, peak, children, childPeak atomic.Int32
+-			recordPeak := func(peak *atomic.Int32, n int32) {
+-				for prev := peak.Load(); n > prev && !peak.CompareAndSwap(prev, n); prev = peak.Load() {
+-				}
+-			}
+-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+-				var req ai.Request
+-				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+-					t.Error(err)
+-					return
+-				}
+-				recordPeak(&peak, active.Add(1))
+-				if req.Model != "parent" {
+-					recordPeak(&childPeak, children.Add(1))
+-				}
+-				arrived <- req.Model
+-				select {
+-				case <-gates[req.Model]:
+-				case <-r.Context().Done():
+-				case <-ctx.Done():
+-				}
+-				active.Add(-1)
+-				if req.Model != "parent" {
+-					children.Add(-1)
+-				}
+-				w.Header().Set("Content-Type", "text/event-stream")
+-				fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+-			}))
+-			defer srv.Close()
+-			defer cancel()
+-			a := New(ai.New(srv.URL, "k"), "parent", 100, "sys")
+-			defer a.Tasks().CancelRunning()
+-			next := func() string {
+-				t.Helper()
+-				select {
+-				case model := <-arrived:
+-					return model
+-				case <-ctx.Done():
+-					t.Fatal(ctx.Err())
+-					return ""
+-				}
+-			}
+-			wait := func(done <-chan struct{}) {
+-				t.Helper()
+-				select {
+-				case <-done:
+-				case <-ctx.Done():
+-					t.Fatal(ctx.Err())
+-				}
+-			}
+-			parentDone := make(chan error, 1)
+-			go func() { _, err := a.Turn(ctx, "parent work", Events{}); parentDone <- err }()
+-			if model := next(); model != "parent" {
+-				t.Fatal(model)
+-			}
+-			tasks := make([]*BackgroundTask, 0, size)
+-			for i := 0; i < size; i++ {
+-				model := fmt.Sprint(i)
+-				task := a.StartBackground(model, "report", SubModel{Client: a.Client, Model: model})
+-				tasks = append(tasks, task)
+-				snap, _ := a.Tasks().Get(task.ID)
+-				want := TaskRunning
+-				if i >= 2 {
+-					want = TaskQueued
+-				}
+-				if snap.DisplayStatus() != want {
+-					t.Fatalf("child %d status %s, want %s", i, snap.DisplayStatus(), want)
+-				}
+-			}
+-			firstTwo := map[string]bool{next(): true, next(): true}
+-			if !firstTwo["0"] || !firstTwo["1"] {
+-				t.Fatal(firstTwo)
+-			}
+-			if !a.Tasks().Cancel(tasks[2].ID) {
+-				t.Fatal("cancel rejected")
+-			}
+-			wait(tasks[2].Done)
+-			close(gates["1"])
+-			for i := 3; i < size; i++ {
+-				if model := next(); model != fmt.Sprint(i) {
+-					t.Fatalf("got %s, want %d", model, i)
+-				}
+-				close(gates[fmt.Sprint(i)])
+-			}
+-			close(gates["0"])
+-			for _, task := range tasks {
+-				wait(task.Done)
+-			}
+-			close(gates["parent"])
+-			select {
+-			case err := <-parentDone:
+-				if err != nil {
+-					t.Fatal(err)
+-				}
+-			case <-ctx.Done():
+-				t.Fatal(ctx.Err())
+-			}
+-			if childPeak.Load() != 2 || peak.Load() != 3 {
+-				t.Fatalf("HTTP peak: children=%d, total=%d", childPeak.Load(), peak.Load())
+-			}
+-			// The parent may request its final summary after receiving child reports.
+-			for len(arrived) > 0 {
+-				if model := <-arrived; model != "parent" {
+-					t.Fatalf("unexpected child request %s", model)
+-				}
+-			}
+-		})
+-	}
+-}
+-
+-type queuedChildObserver struct {
+-	started  chan func()
+-	promoted chan struct{}
+-}
+-
+-func (o *queuedChildObserver) ChildStart(_ context.Context, info ChildInfo, stop func()) {
+-	if info.Queued {
+-		o.started <- stop
+-	}
+-}
+-func (o *queuedChildObserver) ChildRunning(ChildInfo)                         { close(o.promoted) }
+-func (*queuedChildObserver) ChildEnd(context.Context, ChildInfo, ChildResult) {}
+-func (*queuedChildObserver) ChildEvents(string) Events                        { return Events{} }
+-
+-func TestOpenAgentForegroundQueuesBehindBackground(t *testing.T) {
+-	for _, stopWaiting := range []bool{false, true} {
+-		t.Run(fmt.Sprint(stopWaiting), func(t *testing.T) {
+-			srv, requests := modelRecorder(t, "report")
+-			defer srv.Close()
+-			a := New(ai.New(srv.URL, "k"), "session", 100, "sys")
+-			first := a.RegisterBackground("first", "report", SubModel{})
+-			second := a.RegisterBackground("second", "report", SubModel{})
+-			defer a.Tasks().CancelRunning()
+-			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+-			defer cancel()
+-			obs := &queuedChildObserver{started: make(chan func(), 1), promoted: make(chan struct{})}
+-			ctx = context.WithValue(ctx, requestObserverKey{}, obs)
+-			done := make(chan error, 1)
+-			go func() { _, err := taskTool(a).Run(ctx, json.RawMessage(`{"prompt":"foreground"}`)); done <- err }()
+-			select {
+-			case stop := <-obs.started:
+-				if stopWaiting {
+-					stop()
+-				}
+-			case <-ctx.Done():
+-				t.Fatal("foreground never registered")
+-			}
+-			if len(requests()) != 0 {
+-				t.Fatal("waiting child requested the model")
+-			}
+-			if stopWaiting {
+-				select {
+-				case err := <-done:
+-					if err != ErrSubagentStopped {
+-						t.Fatal(err)
+-					}
+-				case <-ctx.Done():
+-					t.Fatal("queued stop timed out")
+-				}
+-			}
+-			a.LaunchBackground(first, "")
+-			a.LaunchBackground(second, "")
+-			select {
+-			case <-second.Done:
+-			case <-ctx.Done():
+-				t.Fatal(ctx.Err())
+-			}
+-			select {
+-			case <-first.Done:
+-			case <-ctx.Done():
+-				t.Fatal(ctx.Err())
+-			}
+-			if stopWaiting {
+-				if len(requests()) != 2 {
+-					t.Fatal(requests())
+-				}
+-				return
+-			}
+-			select {
+-			case err := <-done:
+-				if err != nil {
+-					t.Fatal(err)
+-				}
+-			case <-ctx.Done():
+-				t.Fatal(ctx.Err())
+-			}
+-			select {
+-			case <-obs.promoted:
+-			default:
+-				t.Fatal("missing promotion")
+-			}
+-			if len(requests()) != 3 {
+-				t.Fatal(requests())
+-			}
+-		})
+-	}
+-}
+diff --git a/internal/agent/request_observer.go b/internal/agent/request_observer.go
+index ec9c9aa..704882a 100644
+--- a/internal/agent/request_observer.go
++++ b/internal/agent/request_observer.go
+@@ -3,6 +3,7 @@ package agent
+ import (
+ 	"context"
+ 	"strings"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"github.com/Stack-Cairn/K-brain/internal/ai"
+@@ -52,7 +53,7 @@ func withRequestTask(ctx context.Context, id string) context.Context {
+ 	return context.WithValue(ctx, requestTaskKey{}, requestTaskScope{ID: id, Parent: parent.ID})
+ }
+ 
+-func (a *Agent) streamObserved(ctx context.Context, request ai.Request, ev Events) (ai.Message, ai.Usage, error) {
++func (a *Agent) streamObserved(ctx context.Context, request ai.Request, ev Events, recoverInitialChild bool) (ai.Message, ai.Usage, error) {
+ 	request.Messages = withPromptContext(request.Messages)
+ 	if a.turnTimeContext {
+ 		request.Messages = withTurnTimes(request.Messages)
+@@ -83,7 +84,46 @@ func (a *Agent) streamObserved(ctx context.Context, request ai.Request, ev Event
+ 		ev.OnPhase("waiting_model")
+ 	}
+ 	var partial partialReply
+-	message, usage, err := a.Client.Stream(ctx, request, partial.text(ev.OnText), partial.think(ev.OnThink), ev.OnToolCall)
++	text, think, tool := partial.text(ev.OnText), partial.think(ev.OnThink), ev.OnToolCall
++	var output atomic.Bool
++	recoverInitialChild = recoverInitialChild && !request.NativeWebSearch && ai.AllowsInitialChildRetry(a.Client)
++	if recoverInitialChild {
++		track := func(next func(string)) func(string) {
++			return func(delta string) {
++				if delta != "" {
++					output.Store(true)
++				}
++				next(delta)
++			}
++		}
++		text, think = track(text), track(think)
++		tool = func(id, name, args string) {
++			output.Store(true)
++			if ev.OnToolCall != nil {
++				ev.OnToolCall(id, name, args)
++			}
++		}
++		ctx = ai.WithSearchObserver(ctx, func(search ai.HostedSearch) {
++			output.Store(true)
++			if ev.OnHostedSearch != nil {
++				ev.OnHostedSearch(search)
++			}
++		})
++	}
++	message, usage, err := a.Client.Stream(ctx, request, text, think, tool)
++	// Retry within the same turn, before publishing any reply. Never re-enter
++	// turnPending: that would run prompt/stop hooks and append the input again.
++	if recoverInitialChild && ctx.Err() == nil && !output.Load() && usage == (ai.Usage{}) &&
++		message.Content == "" && message.Reasoning == "" && len(message.Parts) == 0 && len(message.ToolCalls) == 0 && len(message.HostedSearch) == 0 {
++		if delay, ok := ai.InitialChildRetryDelay(err); ok {
++			if ev.OnRetry != nil {
++				ev.OnRetry(ai.RetryEvent{Attempt: 1, Max: 2, Delay: delay, Err: err})
++			}
++			if err = waitChildRecovery(ctx, delay); err == nil {
++				message, usage, err = a.Client.Stream(ai.WithSingleRequestAttempt(ctx), request, text, think, tool)
++			}
++		}
++	}
+ 	if observer != nil {
+ 		observer.End(ctx, message, usage, err)
+ 	}
+@@ -99,6 +139,17 @@ func (a *Agent) streamObserved(ctx context.Context, request ai.Request, ev Event
+ 	return message, usage, err
+ }
+ 
++func waitChildRecovery(ctx context.Context, delay time.Duration) error {
++	timer := time.NewTimer(delay)
++	defer timer.Stop()
++	select {
++	case <-ctx.Done():
++		return ctx.Err()
++	case <-timer.C:
++		return ctx.Err()
++	}
++}
++
+ // partialReply collects the text and thinking a stream has already delivered.
+ // Tool calls are left out: a call cut off mid-stream was never complete or run.
+ type partialReply struct {
+diff --git a/internal/agent/subagent.go b/internal/agent/subagent.go
+index 5b3a429..f67f81b 100644
+--- a/internal/agent/subagent.go
++++ b/internal/agent/subagent.go
+@@ -100,6 +100,7 @@ func (a *Agent) newSub(o SubModel) *Agent {
+ 		systemPrompt += "\n\nRole instructions:\n" + rolePrompt
+ 	}
+ 	sub := New(o.Client, o.Model, o.MaxTokens, systemPrompt, WithExperimental(a.experimental))
++	sub.childAgent = true
+ 	sub.Provider = o.Provider
+ 	sub.RoleID, sub.RoleName = roleID, roleName
+ 	sub.Vision = o.Vision
+@@ -191,7 +192,7 @@ func taskTool(parent *Agent) tools.Tool {
+ 	}
+ 	return tools.Tool{
+ 		Def: ai.NewTool("subagent",
+-			"Launch a subagent to handle a self-contained task with its own fresh context. It inherits your available execution tools, including custom, MCP, and plugin tools, but not parent-session tools for questions, task orchestration, todos, or memory. It returns only its final report. Use it for context-heavy exploration or work that can be described completely up front. You may submit multiple subagents in one message. This session runs at most two children concurrently (three agents including you); additional children wait in queue order and start as soon as either slot is free. With background=true you can keep working and the report arrives automatically as a message when it finishes, starting a new turn if yours has already ended (do NOT poll or wait for it; subagent_steer can send mid-course corrections). "+routing,
++			"Launch a subagent to handle a self-contained task with its own fresh context. It inherits your available execution tools, including custom, MCP, and plugin tools, but not parent-session tools for questions, task orchestration, todos, or memory. It returns only its final report. Use it for context-heavy exploration or work that can be described completely up front. You may submit independent subagents together; they start concurrently without a session queue. Assign dependent tasks only after their prerequisites finish. With background=true you can keep working and the report arrives automatically as a message when it finishes, starting a new turn if yours has already ended (do NOT poll or wait for it; subagent_steer can send mid-course corrections). "+routing,
+ 			`{"type":"object","properties":{`+role+`,"description":{"type":"string","description":"Short 3-8 word summary of the task"},"prompt":{"type":"string","description":"Complete instructions for the subagent; it cannot ask follow-up questions"},"background":{"type":"boolean","description":"Run concurrently and get notified on completion (default false = block until done)"},"model":{"type":"string","description":"Optional model to run the subagent on (a configured model name or catalog id); omit for the default"},"provider":{"type":"string","description":"Optional provider for the model override; omit for its default routing"},"effort":{"type":"string","description":"Optional reasoning effort only when no role is selected. With a role, its configured effort is authoritative; an inherited role always uses the parent turn's effort. This argument is ignored for roles."},"worktree":{"type":"boolean","description":"Run the subagent in its own git worktree so its file edits stay isolated from yours and from other subagents (default: the session's worktreeSubagents setting). Use true for parallel EDITING subagents; leave false for read-only/exploration tasks (worktree is wasted) or when the subagent needs the parent's uncommitted changes."}},"required":`+required+`}`),
+ 		Run: func(ctx context.Context, args json.RawMessage) (string, error) {
+ 			var a struct {
+@@ -228,10 +229,6 @@ func taskTool(parent *Agent) tools.Tool {
+ 			if a.Background {
+ 
+ 				t := parent.RegisterBackgroundContext(ctx, desc, prompt, o)
+-				if useWorktree && t.ticket.queued {
+-					parent.prepareBackgroundAsync(t)
+-					return fmt.Sprintf("Queued background subagent %s: %s. Its worktree will be prepared when its turn starts. Do not poll for it.", t.ID, desc), nil
+-				}
+ 				wtPath, err := parent.prepareBackground(t, useWorktree)
+ 				if err != nil {
+ 					return "", err
+@@ -242,7 +239,7 @@ func taskTool(parent *Agent) tools.Tool {
+ 				return fmt.Sprintf("Started background subagent %s: %s. Keep working on something else; the report will arrive as a message when it finishes. Do not poll for it.", t.ID, desc), nil
+ 			}
+ 			sub := parent.newSubContext(ctx, o)
+-			return sub.observedChildTurn(ctx, &parent.Tasks().children, desc, prompt, useWorktree)
++			return sub.observedChildTurn(ctx, desc, prompt, useWorktree)
+ 		},
+ 	}
+ }
+@@ -365,8 +362,6 @@ func (a *Agent) FollowupTask(ctx context.Context, id, text string, ev Events) (s
+ 	t.followCancel = cancel
+ 	started := *t
+ 	r.mu.Unlock()
+-	ticket := r.children.reserve()
+-	defer ticket.release()
+ 	defer func() {
+ 		r.mu.Lock()
+ 		t.FollowingUp = false
+@@ -378,7 +373,7 @@ func (a *Agent) FollowupTask(ctx context.Context, id, text string, ev Events) (s
+ 			r.OnChange(&finished)
+ 		}
+ 	}()
+-	if err := ticket.wait(ctx); err != nil {
++	if err := ctx.Err(); err != nil {
+ 		return "", err
+ 	}
+ 	stream := r.emitter(id)
+diff --git a/internal/agent/subagent_control.go b/internal/agent/subagent_control.go
+index 2b0ef8d..41a974c 100644
+--- a/internal/agent/subagent_control.go
++++ b/internal/agent/subagent_control.go
+@@ -61,7 +61,7 @@ func taskControlTools(parent *Agent) []tools.Tool {
+ 						default:
+ 						}
+ 					}
+-					s := summary{ID: t.ID, Description: shortTaskDescription(t.Description), Status: t.DisplayStatus(), FollowingUp: t.FollowingUp, CanFollowup: ready && t.sub != nil && t.Status != TaskRunning && !t.FollowingUp}
++					s := summary{ID: t.ID, Description: shortTaskDescription(t.Description), Status: t.Status, FollowingUp: t.FollowingUp, CanFollowup: ready && t.sub != nil && t.Status != TaskRunning && !t.FollowingUp}
+ 					if report {
+ 						s.Report = capReport(t.Report)
+ 					}
+diff --git a/internal/agent/trajectory_child.go b/internal/agent/trajectory_child.go
+index 15e913d..994812d 100644
+--- a/internal/agent/trajectory_child.go
++++ b/internal/agent/trajectory_child.go
+@@ -16,7 +16,6 @@ var ErrSubagentStopped = errors.New("subagent stopped by the user")
+ 
+ // ChildInfo describes a foreground subagent to the request observer.
+ type ChildInfo struct {
+-	Queued           bool
+ 	RoleID           string
+ 	RoleName         string
+ 	ID               string
+@@ -44,11 +43,9 @@ type childRequestObserver interface {
+ 	ChildEvents(string) Events
+ }
+ 
+-func (a *Agent) observedChildTurn(ctx context.Context, queue *childQueue, description, prompt string, worktree bool) (string, error) {
++func (a *Agent) observedChildTurn(ctx context.Context, description, prompt string, worktree bool) (string, error) {
+ 	id := fmt.Sprintf("foreground-%d", taskIDCounter.Add(1))
+-	ticket := queue.reserve()
+-	defer ticket.release()
+-	info := ChildInfo{Queued: ticket.queued, RoleID: a.RoleID, RoleName: a.RoleName, ID: id, Description: description, Prompt: prompt, Model: a.Model, Provider: a.Provider, ParentToolCallID: tools.ToolCallID(ctx),
++	info := ChildInfo{RoleID: a.RoleID, RoleName: a.RoleName, ID: id, Description: description, Prompt: prompt, Model: a.Model, Provider: a.Provider, ParentToolCallID: tools.ToolCallID(ctx),
+ 		Progress: func() ([]ai.Message, ai.Usage) { return a.MessagesSnapshot(), a.TotalUsage() }}
+ 	ctx = withRequestTask(ctx, id)
+ 	parent := ctx
+@@ -60,12 +57,9 @@ func (a *Agent) observedChildTurn(ctx context.Context, queue *childQueue, descri
+ 		observer.ChildStart(ctx, info, func() { stop(ErrSubagentStopped) })
+ 		events = observer.ChildEvents(id)
+ 	}
+-	err := ticket.wait(ctx)
++	err := ctx.Err()
+ 	var result string
+ 	if err == nil {
+-		if running, ok := observer.(interface{ ChildRunning(ChildInfo) }); ok && info.Queued {
+-			running.ChildRunning(info)
+-		}
+ 		var tree string
+ 		if worktree {
+ 			tree, err = provisionSubagentWorktreeAt(ctx, a.WorkingDir, id)
+diff --git a/internal/agent/workflowtool.go b/internal/agent/workflowtool.go
+index 3fd57bc..c364382 100644
+--- a/internal/agent/workflowtool.go
++++ b/internal/agent/workflowtool.go
+@@ -106,9 +106,7 @@ func (a *Agent) runWorkflowAgent(ctx context.Context, req workflow.AgentRequest)
+ 	if err != nil {
+ 		return nil, workflow.Usage{}, err
+ 	}
+-	ticket := a.Tasks().children.reserve()
+-	defer ticket.release()
+-	if err := ticket.wait(ctx); err != nil {
++	if err := ctx.Err(); err != nil {
+ 		return nil, workflow.Usage{}, err
+ 	}
+ 	sub := a.newSub(o)
+@@ -216,7 +214,7 @@ Script body hooks:
+ 
+ Scripts are plain JavaScript, NOT TypeScript. The body runs in an async context — use await directly. Standard JS built-ins are available EXCEPT Date.now()/Math.random()/argless new Date(), which throw (they break resume); pass timestamps via args and vary randomness by index. No filesystem or Node.js API access.
+ 
+-Concurrent agent() calls share the session's two subagent execution slots with all other child turns (three agents including the parent); excess calls queue in order and start as soon as either slot is free. Total agents per run are capped at 1000. A single parallel()/pipeline() call accepts at most 4096 items.
++Concurrent agent() calls have no parent-session queue, but the workflow runtime still allows at most 16 in flight at once. Account for provider limits and avoid concurrent edits to the same files. Total agents per run are capped at 1000. A single parallel()/pipeline() call accepts at most 4096 items.
+ 
+ ## Resume
+ The tool result includes a runId. To resume after a kill or a script edit, relaunch with { scriptPath, resumeFromRunId } — the longest unchanged prefix of agent() calls returns cached results instantly; the first edited/new call and everything after it run live. Same script + same args → 100% cache hit.
+diff --git a/internal/ai/openagent_child_retry.go b/internal/ai/openagent_child_retry.go
+new file mode 100644
+index 0000000..292733e
+--- /dev/null
++++ b/internal/ai/openagent_child_retry.go
+@@ -0,0 +1,70 @@
++package ai
++
++import (
++	"context"
++	"errors"
++	"io"
++	"net"
++	"net/http"
++	"strings"
++	"syscall"
++	"time"
++)
++
++type singleRequestAttemptKey struct{}
++
++func AllowsInitialChildRetry(client Client) bool {
++	policy, ok := client.(interface{ InitialChildRetryAllowed() bool })
++	return ok && policy.InitialChildRetryAllowed()
++}
++
++// One total attempt is the provider's explicit retry-off setting.
++func (c *OpenAI) InitialChildRetryAllowed() bool { return c.MaxRetries != 1 }
++func (c *Gemini) InitialChildRetryAllowed() bool { return c.MaxRetries != 1 }
++
++// WithSingleRequestAttempt keeps a recovery attempt from restarting the
++// provider's normal retry budget.
++func WithSingleRequestAttempt(ctx context.Context) context.Context {
++	return context.WithValue(ctx, singleRequestAttemptKey{}, true)
++}
++
++func singleRequestAttempt(ctx context.Context) bool {
++	single, _ := ctx.Value(singleRequestAttemptKey{}).(bool)
++	return single
++}
++
++// InitialChildRetryDelay admits only classified transient failures for the
++// extra subagent attempt. The caller must also rule out committed progress.
++func InitialChildRetryDelay(err error) (time.Duration, bool) {
++	if _, committed := errors.AsType[CommittedStreamError](err); committed || !retryable(err) {
++		return 0, false
++	}
++	if httpErr, ok := errors.AsType[*HTTPError](err); ok {
++		switch httpErr.StatusCode {
++		case http.StatusTooManyRequests:
++			body := strings.ToLower(httpErr.Body)
++			for _, reason := range []string{"insufficient_quota", "insufficient_balance", "billing", "quota_exceeded"} {
++				if strings.Contains(body, reason) {
++					return 0, false
++				}
++			}
++		case http.StatusRequestTimeout, http.StatusInternalServerError, http.StatusBadGateway,
++			http.StatusServiceUnavailable, http.StatusGatewayTimeout, 524, 529:
++		default:
++			return 0, false
++		}
++		return retryDelay(1, err), true
++	}
++	if streamErr, ok := errors.AsType[*ProviderStreamError](err); ok {
++		if transientResponsesCode(streamErr.Code) || streamErr.Code == "rate_limit_exceeded" {
++			return retryDelay(1, err), true
++		}
++		return 0, false
++	}
++	_, stalled := StreamStall(err)
++	netErr, network := errors.AsType[net.Error](err)
++	if stalled || network && netErr.Timeout() || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) {
++		return retryDelay(1, err), true
++	}
++	return 0, false
++}
+diff --git a/internal/ai/retry.go b/internal/ai/retry.go
+index ea82469..e40e190 100644
+--- a/internal/ai/retry.go
++++ b/internal/ai/retry.go
+@@ -27,6 +27,9 @@ func newRetryPolicy(maxRetries int, onRetry func(RetryEvent)) retryPolicy {
+ }
+ 
+ func (p retryPolicy) run(ctx context.Context, once func() error, stop func() bool) error {
++	if singleRequestAttempt(ctx) {
++		p.attempts = 1
++	}
+ 	var last error
+ 	for attempt := 1; attempt <= p.attempts; attempt++ {
+ 		if err := ctx.Err(); err != nil {
+diff --git a/internal/backend/openagent_serial_subagents_test.go b/internal/backend/openagent_serial_subagents_test.go
+index 7935e98..ad26c6b 100644
+--- a/internal/backend/openagent_serial_subagents_test.go
++++ b/internal/backend/openagent_serial_subagents_test.go
+@@ -5,6 +5,7 @@ import (
+ 	"encoding/json"
+ 	"net/http"
+ 	"net/http/httptest"
++	"sync/atomic"
+ 	"testing"
+ 	"time"
+ 
+@@ -14,13 +15,14 @@ import (
+ 	"github.com/Stack-Cairn/K-brain/internal/session"
+ )
+ 
+-func TestOpenAgentTwoSubagentsHTTP(t *testing.T) {
+-	for _, outcome := range []string{"error", "cancelled"} {
++func TestOpenAgentConcurrentSubagentsHTTP(t *testing.T) {
++	for _, outcome := range []string{"error", "cancelled", "done"} {
+ 		t.Run(outcome, func(t *testing.T) {
+ 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+ 			defer cancel()
+ 			releaseFirst, releaseLast, releaseOther := make(chan struct{}), make(chan struct{}), make(chan struct{})
+ 			arrived := make(chan string, 8)
++			var firstAttempts atomic.Int32
+ 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+ 				var req ai.Request
+ 				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+@@ -44,8 +46,16 @@ func TestOpenAgentTwoSubagentsHTTP(t *testing.T) {
+ 						return
+ 					}
+ 					if prompt == "first" {
+-						http.Error(w, "invalid request", http.StatusBadRequest)
+-						return
++						n := firstAttempts.Add(1)
++						if outcome == "error" {
++							http.Error(w, "invalid request", http.StatusBadRequest)
++							return
++						}
++						if n <= 2 {
++							w.Header().Set("Retry-After", "0")
++							http.Error(w, "temporary", http.StatusServiceUnavailable)
++							return
++						}
+ 					}
+ 				}
+ 				writeSubagentWorkflowStream(w, "finished")
+@@ -56,7 +66,9 @@ func TestOpenAgentTwoSubagentsHTTP(t *testing.T) {
+ 				t.Fatal(err)
+ 			}
+ 			t.Cleanup(func() { _ = store.Close() })
+-			s, hs := newToolHistoryServer(t, store, t.TempDir(), ai.New(upstream.URL, "fixture"))
++			client := ai.New(upstream.URL, "fixture")
++			client.SetMaxRetries(2)
++			s, hs := newToolHistoryServer(t, store, t.TempDir(), client)
+ 			sess := createTestSession(t, hs.URL)
+ 			rt, err := s.loadRuntimeByID(sess.ID)
+ 			if err != nil {
+@@ -71,17 +83,6 @@ func TestOpenAgentTwoSubagentsHTTP(t *testing.T) {
+ 			other := rt.agent.StartBackground("other", "other", agent.SubModel{})
+ 			middle := rt.agent.StartBackground("middle", "middle", agent.SubModel{})
+ 			last := rt.agent.StartBackground("last", "last", agent.SubModel{})
+-			next := func(want string) {
+-				t.Helper()
+-				select {
+-				case got := <-arrived:
+-					if got != want {
+-						t.Fatalf("upstream got %q, want %q", got, want)
+-					}
+-				case <-ctx.Done():
+-					t.Fatal(ctx.Err())
+-				}
+-			}
+ 			wait := func(done <-chan struct{}) {
+ 				t.Helper()
+ 				select {
+@@ -98,20 +99,27 @@ func TestOpenAgentTwoSubagentsHTTP(t *testing.T) {
+ 				}
+ 				return m
+ 			}
+-			for i := 0; i < 2; i++ {
++			seen := map[string]bool{}
++			for range 4 {
+ 				select {
+ 				case got := <-arrived:
+-					if got != "first" && got != "other" {
+-						t.Fatal(got)
++					if seen[got] {
++						t.Fatalf("duplicate request %q", got)
+ 					}
++					seen[got] = true
+ 				case <-ctx.Done():
+-					t.Fatal(ctx.Err())
++					t.Fatalf("expected four simultaneous model requests, reached %v", seen)
+ 				}
+ 			}
+ 			entries := statuses()
+-			if len(entries) != 4 || entries[other.ID].Status != "running" || entries[first.ID].Status != "running" || entries[middle.ID].Status != "queued" || entries[last.ID].Status != "queued" || entries[last.ID].StartedAt != nil {
++			if len(entries) != 4 {
+ 				t.Fatalf("initial list: %+v", entries)
+ 			}
++			for _, sub := range entries {
++				if sub.Status != "running" || sub.StartedAt == nil {
++					t.Fatalf("subagent did not start: %+v", sub)
++				}
++			}
+ 			if code := postSubagentCancel(t, hs.URL, sess.ID, middle.ID); code != http.StatusAccepted {
+ 				t.Fatalf("cancel: %d", code)
+ 			}
+@@ -123,10 +131,13 @@ func TestOpenAgentTwoSubagentsHTTP(t *testing.T) {
+ 			} else {
+ 				close(releaseFirst)
+ 			}
+-			next("last")
++			wait(first.Done)
+ 			entries = statuses()
+-			if entries[first.ID].Status != outcome || entries[other.ID].Status != "running" || entries[middle.ID].Status != "cancelled" || entries[last.ID].Status != "running" || entries[last.ID].StartedAt == nil {
+-				t.Fatalf("after promotion: %+v", entries)
++			if len(entries) != 4 || entries[first.ID].Status != outcome || entries[other.ID].Status != "running" || entries[middle.ID].Status != "cancelled" || entries[last.ID].Status != "running" {
++				t.Fatalf("unexpected child states after first task settled: %+v", entries)
++			}
++			if outcome == "done" && (firstAttempts.Load() != 3 || entries[first.ID].Report != "finished") {
++				t.Fatalf("expected recovery in the same task: attempts=%d child=%+v", firstAttempts.Load(), entries[first.ID])
+ 			}
+ 			close(releaseLast)
+ 			wait(last.Done)
+diff --git a/internal/backend/server.go b/internal/backend/server.go
+index d759aae..e7eddb7 100644
+--- a/internal/backend/server.go
++++ b/internal/backend/server.go
+@@ -1409,7 +1409,7 @@ func (s *Server) wireTasks(rt *runtimeSession, ag *agent.Agent) {
+ 			defer s.background.Go(func() { s.kickWakes(rt) })
+ 		}
+ 		model, provider, _ := strings.Cut(task.SubModel, " @ ")
+-		stored := session.Task{RoleID: task.RoleID, RoleName: task.RoleName, Model: model, Provider: provider, ID: task.ID, Description: task.Description, Prompt: task.Prompt, Status: string(task.DisplayStatus()), Report: task.Report, StartedAt: task.StartedAt, EndedAt: task.EndedAt, ParentToolCallID: task.ParentToolCallID}
++		stored := session.Task{RoleID: task.RoleID, RoleName: task.RoleName, Model: model, Provider: provider, ID: task.ID, Description: task.Description, Prompt: task.Prompt, Status: string(task.Status), Report: task.Report, StartedAt: task.StartedAt, EndedAt: task.EndedAt, ParentToolCallID: task.ParentToolCallID}
+ 		if err := s.store.SaveTask(id, stored); err != nil {
+ 			_, _ = rt.publish(protocol.EventToolStatus, protocol.ToolStatus{Tool: "subagent", Status: "error", Message: "save task: " + err.Error()}, "")
+ 			return
+@@ -1464,7 +1464,7 @@ func subagentView(t agent.BackgroundTask) protocol.Subagent {
+ 	view := storedSubagentView(session.Task{RoleID: t.RoleID, RoleName: t.RoleName, ID: t.ID, Description: t.Description, Status: string(t.Status), Report: t.Report, StartedAt: t.StartedAt, EndedAt: t.EndedAt, ParentToolCallID: t.ParentToolCallID})
+ 	model, provider, _ := strings.Cut(t.SubModel, " @ ")
+ 	view.Model = protocol.ModelRef{Provider: provider, Model: model}
+-	view.Status = string(t.DisplayStatus())
++	view.Status = string(t.Status)
+ 	return view
+ }
+ func storedSubagentView(t session.Task) protocol.Subagent {
+diff --git a/internal/backend/trajectory_recording.go b/internal/backend/trajectory_recording.go
+index ae51f20..9c901ed 100644
+--- a/internal/backend/trajectory_recording.go
++++ b/internal/backend/trajectory_recording.go
+@@ -241,21 +241,8 @@ func (o *trajectoryObserver) ChildStart(ctx context.Context, info agent.ChildInf
+ 	o.rt.subagent(info.ID, o.runID)
+ 	o.rt.setSubagentRunning(info.ID, true, stop)
+ 	view := protocol.Subagent{RoleID: info.RoleID, RoleName: info.RoleName, ID: info.ID, Description: info.Description, Status: string(agent.TaskRunning), Model: protocol.ModelRef{Provider: info.Provider, Model: info.Model}, ParentToolCallID: info.ParentToolCallID, StartedAt: ptrTime(o.rt.subagentStartedAt(info.ID))}
+-	if info.Queued {
+-		o.rt.subagentMu.Lock()
+-		o.rt.subagents[info.ID].startedAt = time.Time{}
+-		o.rt.subagentMu.Unlock()
+-		view.StartedAt, view.Status = nil, string(agent.TaskQueued)
+-	}
+ 	_, _ = o.publish(protocol.EventSubagentStarted, protocol.SubagentEvent{Subagent: view}, "")
+ }
+-func (o *trajectoryObserver) ChildRunning(info agent.ChildInfo) {
+-	started := time.Now().UTC()
+-	o.rt.subagentMu.Lock()
+-	o.rt.subagents[info.ID].startedAt = started
+-	o.rt.subagentMu.Unlock()
+-	_, _ = o.publish(protocol.EventSubagentUpdate, protocol.SubagentEvent{Subagent: protocol.Subagent{ID: info.ID, RoleID: info.RoleID, RoleName: info.RoleName, Description: info.Description, Model: protocol.ModelRef{Provider: info.Provider, Model: info.Model}, ParentToolCallID: info.ParentToolCallID, Status: string(agent.TaskRunning), StartedAt: &started}}, "")
+-}
+ func (o *trajectoryObserver) ChildEnd(ctx context.Context, info agent.ChildInfo, result agent.ChildResult) {
+ 	o.rt.flushSubagent(info.ID)
+ 	status, kind, message := string(agent.TaskDone), protocol.EventSubagentCompleted, ""
+diff --git a/internal/routing/failover.go b/internal/routing/failover.go
+index bd71940..a9ef348 100644
+--- a/internal/routing/failover.go
++++ b/internal/routing/failover.go
+@@ -293,6 +293,13 @@ func (c *FailoverClient) SetOnRetry(fn func(ai.RetryEvent)) {
+ 	}
+ }
+ 
++// A new Stream call must not restart an opted-in provider chain or send the
++// recovery request to a different provider after a circuit opens.
++func (c *FailoverClient) InitialChildRetryAllowed() bool {
++	return len(c.candidates) > 0 && (c.maxSwitches <= 0 || len(c.candidates) == 1) &&
++		ai.AllowsInitialChildRetry(c.candidates[c.primary].client)
++}
++
+ func (c *FailoverClient) Complete(ctx context.Context, req ai.Request) (string, ai.Usage, error) {
+ 	plan := c.plan(req.Model)
+ 	var last error
+diff --git a/internal/routing/failover_retry_http_test.go b/internal/routing/failover_retry_http_test.go
+index ecc3b70..d28dc92 100644
+--- a/internal/routing/failover_retry_http_test.go
++++ b/internal/routing/failover_retry_http_test.go
+@@ -41,6 +41,9 @@ func TestFailoverRetryPolicyUsesLiveAgentTotalAttemptCount(t *testing.T) {
+ 	if err != nil {
+ 		t.Fatal(err)
+ 	}
++	if ai.AllowsInitialChildRetry(route.Client) {
++		t.Fatal("an enabled failover chain must not be replayed by child recovery")
++	}
+ 	var text string
+ 	message, _, err := route.Client.Stream(t.Context(), ai.Request{Model: "model"}, func(delta string) { text += delta }, nil, nil)
+ 	if err != nil || message.Content != "recovered" || text != "recovered" {
+@@ -50,3 +53,19 @@ func TestFailoverRetryPolicyUsesLiveAgentTotalAttemptCount(t *testing.T) {
+ 		t.Fatalf("calls = primary %d fallback %d, want 3 and 1", primaryCalls.Load(), fallbackCalls.Load())
+ 	}
+ }
++
++func TestOpenAgentChildRecoveryHonorsProviderRetryOff(t *testing.T) {
++	client := ai.New("https://example.invalid", "fixture")
++	for _, tc := range []struct {
++		mode string
++		want bool
++	}{{"default", true}, {"custom", true}, {"off", false}} {
++		t.Run(tc.mode, func(t *testing.T) {
++			applyRetryPolicy(client, RetryPolicy{Mode: tc.mode, MaxRetries: 1})
++			route := &FailoverClient{candidates: []failoverCandidate{{client: client}}}
++			if got := ai.AllowsInitialChildRetry(route.Clone()); got != tc.want {
++				t.Fatalf("retry allowed = %t, want %t", got, tc.want)
++			}
++		})
++	}
++}

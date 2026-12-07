@@ -305,6 +305,11 @@ export const SETTINGS_ZH_CN = {
   "settings.providerProxyDisabledHint":
     "应用代理尚未启用，请先在系统设置中配置并开启；当前请求仍为直连。",
   "settings.providerProxyDirectHint": "当前直连，不使用应用代理。连接失败时可开启此项后重试。",
+  "settings.providerMaxConcurrentRequests": "最大并发请求数",
+  "settings.providerConcurrentRequestsUnlimited": "不限",
+  "settings.providerConcurrentRequestsDesc":
+    "使用此供应商的对话和子代理共享上限。超出的请求等待空位，留空表示不限。",
+  "settings.providerConcurrentRequestsInvalid": "请输入大于 0 的整数，或留空。",
   "settings.providerStreamRetry": "流式重试",
   "settings.providerStreamRetryDesc": "连接中断且尚未输出内容时自动重连的次数。",
   "settings.providerStreamRetryDefault": "默认",

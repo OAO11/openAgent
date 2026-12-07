@@ -56,3 +56,27 @@ test("discovery fills an empty parameter panel and refreshes untouched parameter
   assert.equal(vm.editingModel.contextWindow,"400000");
  } finally { await env.act(async()=>root.unmount()); }
 });
+
+test("provider concurrency accepts a whole number, rejects invalid values, and can be cleared", async () => {
+  const root = env.createRoot(document.body.appendChild(document.createElement("div")));
+  const updates = [];
+  await env.act(async () => root.render(env.React.createElement(ProviderModal, {
+    providerType: "claude_code", initialData: { ...provider, maxConcurrentRequests: 2 },
+    onSave: (data) => updates.push(data), onClose: () => {},
+  })));
+  try {
+    assert.equal(vm.maxConcurrentRequestsInput, "2");
+    for (const invalid of ["-1", "0", "1.5", "1e3", "9007199254740992"]) {
+      await env.act(async () => vm.setMaxConcurrentRequestsInput(invalid));
+      await env.act(async () => vm.handleSave());
+      assert.equal(vm.maxConcurrentRequestsInvalid, true);
+      assert.equal(updates.length, 0);
+    }
+    await env.act(async () => vm.setMaxConcurrentRequestsInput("3"));
+    await env.act(async () => vm.handleSave());
+    assert.equal(updates[0].maxConcurrentRequests, 3);
+    await env.act(async () => vm.setMaxConcurrentRequestsInput(""));
+    await env.act(async () => vm.handleSave());
+    assert.equal(updates[1].maxConcurrentRequests, 0);
+  } finally { await env.act(async () => root.unmount()); }
+});

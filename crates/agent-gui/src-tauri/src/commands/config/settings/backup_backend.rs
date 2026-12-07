@@ -99,6 +99,7 @@ fn portable_provider(p: &Value) -> Result<Value, String> {
             "promptCacheRetention",
             "nativeWebSearchEnabled",
             "useSystemProxy",
+            "maxConcurrentRequests",
             "cacheSessionAffinity",
             "cacheControlFormat",
             "apiKeyConfigured",

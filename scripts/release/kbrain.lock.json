@@ -118,6 +118,14 @@
     {
       "file": "openagent-parallel-subagents.patch",
       "sha256": "2ff82e7656dec378190a047a118f5580100c3c14f74d67ff6a92b5569ba0d5f3"
+    },
+    {
+      "file": "openagent-subagent-recovery.patch",
+      "sha256": "43b3cc89b919de6633fc81e2038e6f5910cf8dc719b320e8a9b3f84070d775af"
+    },
+    {
+      "file": "openagent-provider-concurrency.patch",
+      "sha256": "960ab261652ab3375fe84f170d920c5271ef9ed80147535945b0d8d2b3290def"
     }
   ]
 }

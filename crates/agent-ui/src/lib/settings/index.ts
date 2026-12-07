@@ -1303,9 +1303,13 @@ export function normalizeCustomProvider(input: unknown): CustomProvider {
         (obj.promptCachingEnabled === false ? "none" : "auto"))
       : undefined;
 
+  const concurrency = obj.maxConcurrentRequests;
   return {
     id,
     name: normalizeProviderName(id, obj.name),
+    ...(typeof concurrency === "number" && Number.isSafeInteger(concurrency) && concurrency >= 0
+      ? { maxConcurrentRequests: concurrency }
+      : {}),
     enabled: obj.enabled !== false,
     type,
     baseUrl: codexRouting
