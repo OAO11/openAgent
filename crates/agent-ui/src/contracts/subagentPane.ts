@@ -18,6 +18,7 @@ export type SubagentView = {
   tokens?: number;
   toolCount?: number;
   background?: boolean;
+  waitingForProvider?: boolean;
   /** Running in another process (kn), so it can only be stopped there. */
   external?: boolean;
   /** The child tool it started last, while it runs. */

@@ -377,6 +377,7 @@ export type KBrainSubagent = {
   /** The parent's `subagent` tool call that started it (backends with subagent_transcripts). */
   parent_tool_call_id?: string;
   background?: boolean;
+  waiting_for_provider?: boolean;
   usage?: KBrainUsage;
   tool_count?: number;
   duration_ms?: number;

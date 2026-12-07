@@ -113,7 +113,9 @@ export function SubagentStatusText({
   className?: string;
 }): ReactNode {
   const { t } = useLocale();
-  const label = subagentStatusLabel(view.status, t);
+  const label = view.waitingForProvider
+    ? t("chat.subagent.waitingProvider")
+    : subagentStatusLabel(view.status, t);
   if (view.status === "running") {
     return (
       <AssistantStatus

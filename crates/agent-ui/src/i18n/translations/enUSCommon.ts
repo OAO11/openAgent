@@ -1062,6 +1062,7 @@ export const EN_US_COMMON_TRANSLATIONS = {
   "chat.subagent.rolesAvailable": "Currently enabled roles: {count}",
   "chat.subagent.roleExplanation": "Enabling a role only makes it available. Its prompt applies when the model actually starts a subagent and selects that role. Records include earlier calls in this conversation; role names are captured at creation time.",
   "chat.subagent.queued": "Queued, waiting for the previous subagent to finish",
+  "chat.subagent.waitingProvider": "Request failed, waiting for a new provider or model",
   "chat.subagent.pane.queued": "Queued · {count}",
   "chat.subagent.queueCounts": "{running} running · {queued} queued",
   "chat.subagent.runningCount": "{count} running",

@@ -1012,6 +1012,7 @@ export const ZH_CN_COMMON_TRANSLATIONS = {
   "chat.subagent.rolesAvailable": "当前启用的可选角色：{count} 个",
   "chat.subagent.roleExplanation": "启用角色只是允许模型选择，不代表已启动。模型实际调用子代理并选择角色后，该角色的提示词才会应用。下方记录包含本会话的历史调用，角色名称取自启动时的记录。",
   "chat.subagent.queued": "排队中，等待上一个子代理结束",
+  "chat.subagent.waitingProvider": "请求失败，等待更换供应商或模型",
   "chat.subagent.pane.queued": "排队中 · {count}",
   "chat.subagent.queueCounts": "{running} 个运行中 · {queued} 个排队中",
   "chat.subagent.runningCount": "{count} 个运行中",

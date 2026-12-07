@@ -118,6 +118,27 @@ test("a later subagent view wins field by field and a restart clears the end", (
   assert.equal(events.subagentEventTaskId(event(1, "run.completed")), "");
 });
 
+test("a failed provider keeps the subagent live until the replacement route is applied", () => {
+  const waiting = events.mergeSubagent(subagent(), {
+    id: "task-1",
+    status: "running",
+    waiting_for_provider: true,
+  });
+  const view = (subagent) => kbrainSubagentView({ subagent, lastSeq: 2, liveToolCount: 0 });
+  assert.equal(view(waiting).waitingForProvider, true);
+  assert.equal(events.isTerminalSubagentStatus(waiting.status), false);
+  const resumed = events.mergeSubagent(waiting, {
+    id: "task-1",
+    status: "running",
+    model: { provider: "replacement", model: "new-model" },
+  });
+  assert.equal(view(resumed).waitingForProvider, undefined);
+  assert.equal(view(resumed).model, "new-model");
+  const stopped = events.mergeSubagent(waiting, { id: "task-1", status: "cancelled" });
+  assert.equal(view(stopped).waitingForProvider, undefined);
+  assert.equal(events.isTerminalSubagentStatus(stopped.status), true);
+});
+
 test("the pane keeps a bounded set of tabs and falls back sensibly on close", () => {
   let state = pane.CLOSED_SUBAGENT_PANE;
   state = pane.openSubagentTab(state, "a");

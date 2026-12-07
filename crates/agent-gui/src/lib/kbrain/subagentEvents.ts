@@ -74,6 +74,7 @@ export function mergeSubagent(
       (merged as Record<string, unknown>)[key] = value;
     }
   }
+  if (!next.waiting_for_provider) delete merged.waiting_for_provider;
   if (next.status === "running") {
     delete merged.ended_at;
     delete merged.report;

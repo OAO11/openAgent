@@ -1,0 +1,1073 @@
+diff --git a/cmd/kn/backend.go b/cmd/kn/backend.go
+index 528ff47a9a49271e331aa304669be23e6af57d4b..90778a82a93d02587bae3b2b9219f33e449b448e 100644
+--- a/cmd/kn/backend.go
++++ b/cmd/kn/backend.go
+@@ -157,7 +157,7 @@ func backendCLI(args []string) error {
+ 		}
+ 		ag := agent.New(route.Client, route.APIModel, route.MaxOutput, resolvedPrompt, agent.WithExperimental(current.Experimental), agent.WithSystemPromptResolver(resolvePrompt), agent.WithTurnTimeContext(), agent.WithOutputLimitContinuation(), withToolAvailability(current), agent.WithRequiredSubagentRole(promptStore.RequiresSubagentRole()))
+ 		ag.ResolveModel = func(model, provider string) (agent.SubModel, error) {
+-			return routing.SubModelForContext(settings.WithProviderRequestLimits(context.Background()), settings.Snapshot(), model, provider)
++			return settings.ResolveSubagentModel(context.Background(), model, provider)
+ 		}
+ 		ag.ResolveRole = func(id string) (agent.SubagentRole, error) {
+ 			item, err := promptStore.EnabledSubagentRole(id)
+diff --git a/internal/agent/agent.go b/internal/agent/agent.go
+index b3a33aff9fea9e805860984fce2d0b319a58c255..ae76c592df5bfd794685d282d6d787c85e7b0ace 100644
+--- a/internal/agent/agent.go
++++ b/internal/agent/agent.go
+@@ -150,8 +150,9 @@ type Agent struct {
+ 	ResolveRole         func(id string) (SubagentRole, error)
+ 	requireSubagentRole bool
+ 	// Identity captured when the role instructions were installed on this child.
+-	RoleID   string
+-	RoleName string
++	RoleID    string
++	RoleName  string
++	roleRoute subagentRoute
+ 
+ 	MaxTurns int
+ 
+@@ -886,7 +887,7 @@ func (a *Agent) turnPending(ctx context.Context, input string, parts []ai.Conten
+ 		if a.RequestToolFilter != nil {
+ 			requestTools = a.RequestToolFilter(requestTools)
+ 		}
+-		msg, usage, err := a.streamObserved(ctx, ai.Request{
++		msg, usage, canReplay, err := a.streamObserved(ctx, ai.Request{
+ 			Model:                a.Model,
+ 			Messages:             a.requestMessages(msgs),
+ 			Tools:                tools.Defs(requestTools),
+@@ -925,6 +926,12 @@ func (a *Agent) turnPending(ctx context.Context, input string, parts []ai.Conten
+ 				continue
+ 			}
+ 			a.appendInterruptedReply(ctx, msg, usage)
++			resumed, err := a.waitForSubagentRoute(ctx, canReplay, err)
++			if resumed {
++				// Resume this request with the existing messages and tool results.
++				rounds--
++				continue
++			}
+ 			return "", err
+ 		}
+ 		lifecycle.endMessage()
+@@ -1604,31 +1611,40 @@ func (a *Agent) ManualNewContext(ctx context.Context, ev Events) error {
+ }
+ 
+ func (a *Agent) finalAnswer(ctx context.Context, ev Events) (string, error) {
+-	msgs := append(append([]ai.Message(nil), a.Messages...),
+-		ai.Message{Role: "system", Content: "You have reached the tool-call limit. Do NOT request any more tools. Give your final answer now using only what you have already gathered."})
+-	msg, usage, err := a.streamObserved(ctx, ai.Request{
+-		Model:                a.Model,
+-		Messages:             a.requestMessages(msgs),
+-		Tools:                nil,
+-		ReasoningEffort:      a.Effort,
+-		NativeWebSearch:      a.requestNativeSearch(),
+-		NativeSearchProvider: a.Provider,
+-		Temperature:          a.Temperature,
+-		TopP:                 a.TopP,
+-	}, ev, false)
+-	a.AddUsage(usage)
+-	a.notePrompt(usage, len(msgs)-1)
+-	if ev.OnUsage != nil {
+-		ev.OnUsage(usage)
+-	}
+-	if err != nil {
+-		a.appendInterruptedReply(ctx, msg, usage)
+-		return "", err
+-	}
+-	a.appendResponse(msg, usage)
+-	a.compacted = false
+-	if err := a.checkTurnCompletion(ctx); err != nil {
+-		return "", err
++	for {
++		if err := ctx.Err(); err != nil {
++			return "", err
++		}
++		msgs := append(append([]ai.Message(nil), a.Messages...),
++			ai.Message{Role: "system", Content: "You have reached the tool-call limit. Do NOT request any more tools. Give your final answer now using only what you have already gathered."})
++		msg, usage, canReplay, err := a.streamObserved(ctx, ai.Request{
++			Model:                a.Model,
++			Messages:             a.requestMessages(msgs),
++			Tools:                nil,
++			ReasoningEffort:      a.Effort,
++			NativeWebSearch:      a.requestNativeSearch(),
++			NativeSearchProvider: a.Provider,
++			Temperature:          a.Temperature,
++			TopP:                 a.TopP,
++		}, ev, false)
++		a.AddUsage(usage)
++		a.notePrompt(usage, len(msgs)-1)
++		if ev.OnUsage != nil {
++			ev.OnUsage(usage)
++		}
++		if err != nil {
++			a.appendInterruptedReply(ctx, msg, usage)
++			resumed, err := a.waitForSubagentRoute(ctx, canReplay, err)
++			if resumed {
++				continue
++			}
++			return "", err
++		}
++		a.appendResponse(msg, usage)
++		a.compacted = false
++		if err := a.checkTurnCompletion(ctx); err != nil {
++			return "", err
++		}
++		return msg.Content, nil
+ 	}
+-	return msg.Content, nil
+ }
+diff --git a/internal/agent/background.go b/internal/agent/background.go
+index 7702f913c9bb9fd508e97be4ee8093e448a760da..1729744045897e27a9ce10c7af951aa53df9feb0 100644
+--- a/internal/agent/background.go
++++ b/internal/agent/background.go
+@@ -370,13 +370,13 @@ func (a *Agent) RegisterBackgroundContext(parent context.Context, description, p
+ 		RoleID: sub.RoleID, RoleName: sub.RoleName,
+ 		ID: id, Description: description, Prompt: prompt,
+ 		Status: TaskRunning, StartedAt: time.Now(), ParentToolCallID: tools.ToolCallID(base),
+-		Done: make(chan struct{}), ctx: withRequestTask(taskCtx, id), cancel: cancel,
++		Done: make(chan struct{}), ctx: withRequestTask(taskCtx, id, true), cancel: cancel,
+ 		cancelled: func() bool {
+ 			return taskCtx.Err() != nil || (base.Err() != nil && !errors.Is(context.Cause(base), tools.ErrTurnEnded))
+ 		},
+ 		sub: sub,
+ 
+-		SubModel: sub.Model,
++		SubModel: sub.backgroundModel(),
+ 	}
+ 	r.tasks[id] = t
+ 	r.mu.Unlock()
+@@ -465,6 +465,7 @@ func (a *Agent) launchBackground(t *BackgroundTask) {
+ 		}
+ 
+ 		a.bg.mu.Lock()
++		t.SubModel = t.sub.backgroundModel()
+ 		t.SubMessages = t.sub.MessagesSnapshot()
+ 		t.SubUsage, t.SubSubUsage = t.sub.Usage(), t.sub.SubUsage()
+ 		t.SubModelUsage = t.sub.ModelUsage()
+diff --git a/internal/agent/openagent_subagent_route_recovery.go b/internal/agent/openagent_subagent_route_recovery.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..0d043c1131b21733700833c675f70566ba82df20
+--- /dev/null
++++ b/internal/agent/openagent_subagent_route_recovery.go
+@@ -0,0 +1,183 @@
++package agent
++
++import (
++	"context"
++	"errors"
++
++	"github.com/Stack-Cairn/K-brain/internal/ai"
++)
++
++type subagentRoute struct{ model, provider string }
++
++type subagentRouteChangesKey struct{}
++
++// SubagentRouteRecovery exposes committed settings to live interactive turns.
++// The change channels close on a write and are renewed for the next write.
++type SubagentRouteRecovery struct {
++	RoleChanges     func() <-chan struct{}
++	ProviderChanges func() <-chan struct{}
++	ResolveModel    func(context.Context, string, string) (SubModel, error)
++}
++
++func WithSubagentRouteRecovery(ctx context.Context, recovery SubagentRouteRecovery) context.Context {
++	return context.WithValue(ctx, subagentRouteChangesKey{}, &recovery)
++}
++
++// SubagentRouteStatus is an update to a running child. The child still owns
++// its turn, transcript, permission context, and workspace while it is waiting.
++type SubagentRouteStatus struct {
++	Model, Provider string
++	Waiting         bool
++}
++
++type subagentRouteObserver interface {
++	ChildRouteStatus(context.Context, SubagentRouteStatus)
++}
++
++func (a *Agent) subagentRouteRecovery(ctx context.Context) *SubagentRouteRecovery {
++	if !a.childAgent || a.RoleID == "" || a.ResolveRole == nil {
++		return nil
++	}
++	// A background task's explicit follow-up has a separate lifecycle.
++	scope, _ := ctx.Value(requestTaskKey{}).(requestTaskScope)
++	if !scope.liveSubagent {
++		return nil
++	}
++	recovery, _ := ctx.Value(subagentRouteChangesKey{}).(*SubagentRouteRecovery)
++	if recovery == nil || recovery.RoleChanges == nil || (recovery.ResolveModel == nil && a.ResolveModel == nil) {
++		return nil
++	}
++	return recovery
++}
++
++func (a *Agent) waitForSubagentRoute(ctx context.Context, canReplay bool, err error) (bool, error) {
++	recovery := a.subagentRouteRecovery(ctx)
++	if recovery == nil || !canReplay || ctx.Err() != nil || !canReplaceFailedProvider(err) {
++		return false, err
++	}
++	observer, _ := ctx.Value(requestObserverKey{}).(subagentRouteObserver)
++	report := func(waiting bool) {
++		if observer != nil {
++			observer.ChildRouteStatus(ctx, SubagentRouteStatus{Model: a.Model, Provider: a.Provider, Waiting: waiting})
++		}
++	}
++
++	waiting := false
++	for ctx.Err() == nil {
++		// Subscribe before reading either store so a save during the old request
++		// or during route resolution cannot leave the child asleep on stale data.
++		rolesChanged := recovery.RoleChanges()
++		var providersChanged <-chan struct{}
++		if recovery.ProviderChanges != nil {
++			providersChanged = recovery.ProviderChanges()
++		}
++		role, roleErr := a.ResolveRole(a.RoleID)
++		if roleErr == nil {
++			selected := subagentRoute{role.Model, role.Provider}
++			replacement, valid := a.replacementSubagentRoute(ctx, recovery, selected)
++			if valid {
++				select {
++				case <-ctx.Done():
++					return false, ctx.Err()
++				case <-rolesChanged:
++					continue
++				case <-providersChanged:
++					continue
++				default:
++				}
++				a.switchSubagentRoute(replacement, selected)
++				report(false)
++				return true, nil
++			}
++		}
++		if ctx.Err() != nil {
++			break
++		}
++		if !waiting {
++			report(true)
++			waiting = true
++		}
++		select {
++		case <-rolesChanged:
++		case <-providersChanged:
++		case <-ctx.Done():
++			return false, ctx.Err()
++		}
++	}
++	return false, ctx.Err()
++}
++
++func (a *Agent) replacementSubagentRoute(ctx context.Context, recovery *SubagentRouteRecovery, selected subagentRoute) (SubModel, bool) {
++	selectionChanged := selected != a.roleRoute && selected.model != ""
++	model, provider := selected.model, selected.provider
++	if !selectionChanged {
++		if recovery.ProviderChanges == nil || a.Provider == "" {
++			return SubModel{}, false
++		}
++		// Refresh the connection to the original route, including for inherited
++		// models. A default changing elsewhere cannot redirect this task.
++		model, provider = a.ModelName, a.Provider
++	}
++	var route SubModel
++	var err error
++	if recovery.ResolveModel != nil {
++		route, err = recovery.ResolveModel(ctx, model, provider)
++	} else {
++		route, err = a.ResolveModel(model, provider)
++	}
++	if err != nil || route.Client == nil || route.Model == "" {
++		return SubModel{}, false
++	}
++	if route.Model != a.Model || route.Provider != a.Provider {
++		return route, selectionChanged
++	}
++	client, ok := route.Client.(interface{ ProviderConnectionChanged(ai.Client) bool })
++	return route, ok && client.ProviderConnectionChanged(a.Client)
++}
++
++func canReplaceFailedProvider(err error) bool {
++	if err == nil || errors.Is(err, context.Canceled) {
++		return false
++	}
++	if _, committed := errors.AsType[ai.CommittedStreamError](err); committed {
++		return false
++	}
++	switch ai.ClassifyError(err).Kind {
++	case ai.FailureRateLimited, ai.FailureServerError, ai.FailureTimeout,
++		ai.FailureUnreachable, ai.FailureConnectionLost, ai.FailureInvalidAPIKey, ai.FailureNotFound:
++		return true
++	default:
++		return false
++	}
++}
++
++func (o SubModel) configuredModelName() string {
++	if o.ModelName != "" {
++		return o.ModelName
++	}
++	return o.Model
++}
++
++func (a *Agent) backgroundModel() string {
++	a.clientMu.Lock()
++	defer a.clientMu.Unlock()
++	if a.Provider == "" {
++		return a.Model
++	}
++	return a.usageLabel()
++}
++
++// The current turn owns turnMu. Keep its tool and reasoning settings while
++// replacing the model client and limits, and retain the task's cache key.
++func (a *Agent) switchSubagentRoute(route SubModel, selected subagentRoute) {
++	a.clientMu.Lock()
++	defer a.clientMu.Unlock()
++	client := route.Client.Clone()
++	client.SetCacheKey(a.cacheKey)
++	a.usageMu.Lock()
++	defer a.usageMu.Unlock()
++	a.Client, a.Model, a.ModelName, a.Provider = client, route.Model, route.configuredModelName(), route.Provider
++	a.ContextLimit, a.MaxTokens, a.Vision = route.ContextLimit, route.MaxTokens, route.Vision
++	a.lastPrompt, a.lastPromptMsgs = 0, 0
++	a.roleRoute = selected
++}
+diff --git a/internal/agent/request_observer.go b/internal/agent/request_observer.go
+index 704882accb922302db01522124e56ef9a1e72ebe..acd821ae5c5b7fa4650b55f8d2ba22c62b719b4e 100644
+--- a/internal/agent/request_observer.go
++++ b/internal/agent/request_observer.go
+@@ -27,7 +27,10 @@ type RequestObserver interface {
+ type requestObserverKey struct{}
+ type requestTaskKey struct{}
+ type requestToolKey struct{}
+-type requestTaskScope struct{ ID, Parent string }
++type requestTaskScope struct {
++	ID, Parent   string
++	liveSubagent bool
++}
+ 
+ func WithRequestObserver(ctx context.Context, observer RequestObserver) context.Context {
+ 	return context.WithValue(ctx, requestObserverKey{}, observer)
+@@ -45,15 +48,15 @@ func RequestTaskID(ctx context.Context) string {
+ 
+ // WithRequestTask scopes ctx to the task id, as a subagent's requests run.
+ func WithRequestTask(ctx context.Context, id string) context.Context {
+-	return withRequestTask(ctx, id)
++	return withRequestTask(ctx, id, false)
+ }
+ 
+-func withRequestTask(ctx context.Context, id string) context.Context {
++func withRequestTask(ctx context.Context, id string, liveSubagent bool) context.Context {
+ 	parent, _ := ctx.Value(requestTaskKey{}).(requestTaskScope)
+-	return context.WithValue(ctx, requestTaskKey{}, requestTaskScope{ID: id, Parent: parent.ID})
++	return context.WithValue(ctx, requestTaskKey{}, requestTaskScope{ID: id, Parent: parent.ID, liveSubagent: liveSubagent})
+ }
+ 
+-func (a *Agent) streamObserved(ctx context.Context, request ai.Request, ev Events, recoverInitialChild bool) (ai.Message, ai.Usage, error) {
++func (a *Agent) streamObserved(ctx context.Context, request ai.Request, ev Events, recoverInitialChild bool) (ai.Message, ai.Usage, bool, error) {
+ 	request.Messages = withPromptContext(request.Messages)
+ 	if a.turnTimeContext {
+ 		request.Messages = withTurnTimes(request.Messages)
+@@ -65,7 +68,7 @@ func (a *Agent) streamObserved(ctx context.Context, request ai.Request, ev Event
+ 		toolCallID, _ := ctx.Value(requestToolKey{}).(string)
+ 		ctx, err = observer.Start(ctx, RequestObservation{ToolCallID: toolCallID, TaskID: scope.ID, ParentTaskID: scope.Parent, Provider: a.Provider, Endpoint: a.Client.Endpoint(), Request: request})
+ 		if err != nil {
+-			return ai.Message{}, ai.Usage{}, err
++			return ai.Message{}, ai.Usage{}, false, err
+ 		}
+ 		original := ev.OnRetry
+ 		ev.OnRetry = func(event ai.RetryEvent) {
+@@ -87,7 +90,7 @@ func (a *Agent) streamObserved(ctx context.Context, request ai.Request, ev Event
+ 	text, think, tool := partial.text(ev.OnText), partial.think(ev.OnThink), ev.OnToolCall
+ 	var output atomic.Bool
+ 	recoverInitialChild = recoverInitialChild && !request.NativeWebSearch && ai.AllowsInitialChildRetry(a.Client)
+-	if recoverInitialChild {
++	if recoverInitialChild || a.subagentRouteRecovery(ctx) != nil {
+ 		track := func(next func(string)) func(string) {
+ 			return func(delta string) {
+ 				if delta != "" {
+@@ -113,8 +116,7 @@ func (a *Agent) streamObserved(ctx context.Context, request ai.Request, ev Event
+ 	message, usage, err := a.Client.Stream(ctx, request, text, think, tool)
+ 	// Retry within the same turn, before publishing any reply. Never re-enter
+ 	// turnPending: that would run prompt/stop hooks and append the input again.
+-	if recoverInitialChild && ctx.Err() == nil && !output.Load() && usage == (ai.Usage{}) &&
+-		message.Content == "" && message.Reasoning == "" && len(message.Parts) == 0 && len(message.ToolCalls) == 0 && len(message.HostedSearch) == 0 {
++	if recoverInitialChild && ctx.Err() == nil && !output.Load() && emptyModelReply(message, usage) {
+ 		if delay, ok := ai.InitialChildRetryDelay(err); ok {
+ 			if ev.OnRetry != nil {
+ 				ev.OnRetry(ai.RetryEvent{Attempt: 1, Max: 2, Delay: delay, Err: err})
+@@ -124,6 +126,9 @@ func (a *Agent) streamObserved(ctx context.Context, request ai.Request, ev Event
+ 			}
+ 		}
+ 	}
++	// Determine whether the failed stream can be replayed before replacing its
++	// message with the partial text kept for history.
++	canReplay := err != nil && !output.Load() && emptyModelReply(message, usage)
+ 	if observer != nil {
+ 		observer.End(ctx, message, usage, err)
+ 	}
+@@ -136,7 +141,12 @@ func (a *Agent) streamObserved(ctx context.Context, request ai.Request, ev Event
+ 			message = partial.message(ai.StopReasonError, err.Error())
+ 		}
+ 	}
+-	return message, usage, err
++	return message, usage, canReplay, err
++}
++
++func emptyModelReply(message ai.Message, usage ai.Usage) bool {
++	return usage == (ai.Usage{}) && message.Content == "" && message.Reasoning == "" &&
++		len(message.Parts) == 0 && len(message.ToolCalls) == 0 && len(message.HostedSearch) == 0 && message.Replay == nil
+ }
+ 
+ func waitChildRecovery(ctx context.Context, delay time.Duration) error {
+diff --git a/internal/agent/subagent.go b/internal/agent/subagent.go
+index f67f81b9c99629d5f6b461d738d793b5a9681ad7..25b022c67e0d5245ac59c9210be88e569a14a75c 100644
+--- a/internal/agent/subagent.go
++++ b/internal/agent/subagent.go
+@@ -32,6 +32,7 @@ type SubagentRole struct {
+ type SubModel struct {
+ 	Client       ai.Client
+ 	Model        string
++	ModelName    string
+ 	Provider     string
+ 	ContextLimit int
+ 	MaxTokens    int
+@@ -40,6 +41,7 @@ type SubModel struct {
+ 	RolePrompt   string
+ 	RoleID       string
+ 	RoleName     string
++	roleRoute    subagentRoute
+ }
+ 
+ func (a *Agent) setWorktree(ctx context.Context, path string) context.Context {
+@@ -71,12 +73,12 @@ func (a *Agent) newSub(o SubModel) *Agent {
+ 	a.clientMu.Lock()
+ 	effort := o.Effort
+ 	rolePrompt := o.RolePrompt
+-	roleID, roleName := o.RoleID, o.RoleName
++	roleID, roleName, roleRoute := o.RoleID, o.RoleName, o.roleRoute
+ 	if o.Client == nil {
+ 		o = a.TaskDefault
+ 	}
+ 	if o.Client == nil {
+-		o = SubModel{Client: a.Client, Model: a.Model, Provider: a.Provider, ContextLimit: a.ContextLimit, Vision: a.Vision}
++		o = SubModel{Client: a.Client, Model: a.Model, ModelName: a.ModelName, Provider: a.Provider, ContextLimit: a.ContextLimit, Vision: a.Vision}
+ 	}
+ 	if o.MaxTokens == 0 {
+ 		o.MaxTokens = a.MaxTokens
+@@ -101,8 +103,8 @@ func (a *Agent) newSub(o SubModel) *Agent {
+ 	}
+ 	sub := New(o.Client, o.Model, o.MaxTokens, systemPrompt, WithExperimental(a.experimental))
+ 	sub.childAgent = true
+-	sub.Provider = o.Provider
+-	sub.RoleID, sub.RoleName = roleID, roleName
++	sub.ModelName, sub.Provider = o.configuredModelName(), o.Provider
++	sub.RoleID, sub.RoleName, sub.roleRoute = roleID, roleName, roleRoute
+ 	sub.Vision = o.Vision
+ 	sub.planMode = a.planMode
+ 	sub.readOnly = a.readOnly
+@@ -347,7 +349,7 @@ func (a *Agent) FollowupTask(ctx context.Context, id, text string, ev Events) (s
+ 			return "", fmt.Errorf("subagent %s is still finalizing", id)
+ 		}
+ 	}
+-	ctx = withRequestTask(ctx, id)
++	ctx = withRequestTask(ctx, id, false)
+ 	if t.worktreePath != "" {
+ 		parentDir := a.WorkingDir
+ 		if parentDir == "" {
+@@ -422,5 +424,6 @@ func (a *Agent) resolveSubagentRole(id, model, provider, effort string) (SubMode
+ 	}
+ 	o.RolePrompt = role.Prompt
+ 	o.RoleID, o.RoleName = id, role.Name
++	o.roleRoute = subagentRoute{role.Model, role.Provider}
+ 	return o, nil
+ }
+diff --git a/internal/agent/trajectory_child.go b/internal/agent/trajectory_child.go
+index 994812dc869bdbc95b7317be8b6427548a4fd6c0..0dc0e2430d83fb9b287194cef6e1586d188d1207 100644
+--- a/internal/agent/trajectory_child.go
++++ b/internal/agent/trajectory_child.go
+@@ -47,7 +47,7 @@ func (a *Agent) observedChildTurn(ctx context.Context, description, prompt strin
+ 	id := fmt.Sprintf("foreground-%d", taskIDCounter.Add(1))
+ 	info := ChildInfo{RoleID: a.RoleID, RoleName: a.RoleName, ID: id, Description: description, Prompt: prompt, Model: a.Model, Provider: a.Provider, ParentToolCallID: tools.ToolCallID(ctx),
+ 		Progress: func() ([]ai.Message, ai.Usage) { return a.MessagesSnapshot(), a.TotalUsage() }}
+-	ctx = withRequestTask(ctx, id)
++	ctx = withRequestTask(ctx, id, true)
+ 	parent := ctx
+ 	ctx, stop := context.WithCancelCause(ctx)
+ 	defer stop(nil)
+@@ -88,6 +88,7 @@ func (a *Agent) observedChildTurn(ctx context.Context, description, prompt strin
+ 		err = ErrSubagentStopped
+ 	}
+ 	if observer != nil {
++		info.Model, info.Provider = a.Model, a.Provider
+ 		observer.ChildEnd(ctx, info, ChildResult{Err: err, Stopped: stopped || errors.Is(err, context.Canceled), Usage: a.TotalUsage()})
+ 	}
+ 	return result, err
+diff --git a/internal/backend/openagent_subagent_route_recovery_test.go b/internal/backend/openagent_subagent_route_recovery_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..65f46966fa0e8ca012049afe65b6547f0f3b9424
+--- /dev/null
++++ b/internal/backend/openagent_subagent_route_recovery_test.go
+@@ -0,0 +1,346 @@
++package backend
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"net/http"
++	"net/http/httptest"
++	"sync/atomic"
++	"testing"
++	"time"
++
++	"github.com/Stack-Cairn/K-brain/internal/agent"
++	"github.com/Stack-Cairn/K-brain/internal/ai"
++	"github.com/Stack-Cairn/K-brain/internal/config"
++	"github.com/Stack-Cairn/K-brain/internal/protocol"
++	"github.com/Stack-Cairn/K-brain/internal/resources"
++	"github.com/Stack-Cairn/K-brain/internal/session"
++	"github.com/Stack-Cairn/K-brain/internal/tools"
++)
++
++func TestOpenAgentSubagentSwitchesProviderAfterError(t *testing.T) {
++	isolateUserDir(t)
++	for _, tc := range []struct {
++		name, failure, repair                                    string
++		background, saveBeforeError, stopWhileWaiting, inherited bool
++	}{
++		{name: "save after background failure", background: true},
++		{name: "save after foreground failure"},
++		{name: "save before old request fails", background: true, saveBeforeError: true},
++		{name: "stop a waiting subagent", stopWhileWaiting: true},
++		{name: "stop a waiting background subagent", background: true, stopWhileWaiting: true},
++		{name: "save a route for an inherited model", inherited: true},
++		{name: "repair credentials without changing the role", repair: "key", failure: "unauthorized"},
++		{name: "repair endpoint without changing the role", repair: "endpoint", inherited: true, background: true},
++		{name: "keep unrelated bad request terminal", failure: "bad request"},
++		{name: "keep partial text", failure: "text"},
++		{name: "keep partial thinking", failure: "thinking"},
++		{name: "do not replay partial tool calls", failure: "tool"},
++		{name: "do not replay usage", failure: "usage"},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
++			defer cancel()
++			releaseOld, oldInFlight := make(chan struct{}), make(chan struct{})
++			var oldCalls, newCalls, toolsRun atomic.Int32
++			decode := func(w http.ResponseWriter, r *http.Request) (ai.Request, bool) {
++				var req ai.Request
++				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
++					if r.Context().Err() == nil {
++						t.Errorf("read request: %v", err)
++					}
++					w.WriteHeader(http.StatusBadRequest)
++					return req, false
++				}
++				return req, true
++			}
++			main := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++				req, ok := decode(w, r)
++				if !ok {
++					return
++				}
++				if req.Model != "parent-model" || len(req.Messages) == 0 || isSubagentRequest(req) {
++					t.Error("the parent route was used for a child request")
++					w.WriteHeader(http.StatusBadRequest)
++					return
++				}
++				for _, message := range req.Messages {
++					if message.Role == "tool" {
++						writeSubagentWorkflowStream(w, "parent finished")
++						return
++					}
++				}
++				args, _ := json.Marshal(map[string]any{"role": "review", "description": "inspect change", "prompt": "verify the file", "background": tc.background})
++				writeSubagentWorkflowToolCall(w, string(args))
++			}))
++			defer main.Close()
++			wantModel := protocol.ModelRef{Provider: "new", Model: "new-model"}
++			if tc.repair != "" {
++				wantModel = protocol.ModelRef{Provider: "old", Model: "old-model"}
++			}
++			finish := func(w http.ResponseWriter, req ai.Request) {
++				newCalls.Add(1)
++				if req.Model != wantModel.Model {
++					t.Errorf("replacement route received %q", req.Model)
++				}
++				var originalPrompt, previousResult int
++				for _, message := range req.Messages {
++					if message.Role == "user" && message.TextContent() == "verify the file" {
++						originalPrompt++
++					}
++					if message.Role == "tool" && message.ToolCallID == "probe-call" && message.TextContent() == "verified once" {
++						previousResult++
++					}
++				}
++				if originalPrompt != 1 || previousResult != 1 {
++					t.Errorf("retry lost history or replayed input: prompt=%d tool=%d", originalPrompt, previousResult)
++				}
++				writeSubagentWorkflowStream(w, "finished on replacement")
++			}
++			old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++				req, ok := decode(w, r)
++				if !ok {
++					return
++				}
++				if r.Header.Get("Authorization") == "Bearer repaired-fixture-key" {
++					finish(w, req)
++					return
++				}
++				if req.Model != "old-model" {
++					t.Errorf("old route received %q", req.Model)
++				}
++				switch oldCalls.Add(1) {
++				case 1:
++					w.Header().Set("Content-Type", "text/event-stream")
++					fmt.Fprint(w, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"probe-call","type":"function","function":{"name":"fixture_probe","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`+"\n\ndata: [DONE]\n\n")
++				case 2:
++					close(oldInFlight)
++					select {
++					case <-releaseOld:
++					case <-ctx.Done():
++						return
++					case <-r.Context().Done():
++						return
++					}
++					switch tc.failure {
++					case "bad request":
++						http.Error(w, "malformed request", http.StatusBadRequest)
++					case "unauthorized":
++						http.Error(w, `{"error":{"message":"invalid key"}}`, http.StatusUnauthorized)
++					case "text", "thinking", "tool", "usage":
++						w.Header().Set("Content-Type", "text/event-stream")
++						chunk := map[string]string{
++							"text":     `{"choices":[{"delta":{"content":"partial answer"}}]}`,
++							"thinking": `{"choices":[{"delta":{"reasoning_content":"partial reasoning"}}]}`,
++							"tool":     `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"incomplete","type":"function","function":{"name":"fixture_probe","arguments":"{"}}]}}]}`,
++							"usage":    `{"usage":{"prompt_tokens":12},"choices":[]}`,
++						}[tc.failure]
++						fmt.Fprintf(w, "data: %s\n\nevent: error\ndata: {\"code\":\"server_error\",\"message\":\"stream failed\"}\n\n", chunk)
++					default:
++						w.Header().Set("Retry-After", "515")
++						http.Error(w, `{"error":{"message":"limited","type":"rate_limit_error"}}`, http.StatusTooManyRequests)
++					}
++				default:
++					t.Error("the failed provider received an extra request")
++					w.WriteHeader(http.StatusBadRequest)
++				}
++			}))
++			defer old.Close()
++			replacement := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++				if req, ok := decode(w, r); ok {
++					finish(w, req)
++				}
++			}))
++			defer replacement.Close()
++
++			cfg := &config.Config{
++				DefaultProvider: "parent", DefaultModel: "parent-model",
++				Providers: map[string]config.Provider{
++					"parent": {BaseURL: main.URL, APIKey: "fixture", API: "openai-completions"},
++					"old":    {BaseURL: old.URL, APIKey: "fixture", API: "openai-completions", MaxConcurrentRequests: 1},
++					"new":    {BaseURL: replacement.URL, APIKey: "fixture", API: "openai-completions", MaxConcurrentRequests: 1},
++				},
++				Models: map[string]config.Model{
++					"parent-model": {Providers: []string{"parent"}},
++					"old-model":    {Providers: []string{"old"}}, "new-model": {Providers: []string{"new"}},
++				},
++			}
++			var failSave atomic.Bool
++			settings := NewSettingsStore(cfg, func(*config.Config) error {
++				if failSave.Load() {
++					return errors.New("fixture persistence failure")
++				}
++				return nil
++			})
++			prompts, err := resources.OpenPrompts(t.TempDir())
++			if err != nil {
++				t.Fatal(err)
++			}
++			store, err := session.Open(t.TempDir())
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer store.Close()
++			factory := func(_ context.Context, _ string, model protocol.ModelRef) (*agent.Agent, error) {
++				a := agent.New(ai.New(main.URL, "fixture"), model.Model, 1024, "parent", agent.WithRequiredSubagentRole(true))
++				a.ModelName, a.Provider = model.Model, model.Provider
++				a.ResolveRole = func(id string) (agent.SubagentRole, error) {
++					item, err := prompts.EnabledSubagentRole(id)
++					return agent.SubagentRole{Name: item.Name, Prompt: item.Prompt, Model: item.RoleModelID, Provider: item.RoleProviderID}, err
++				}
++				a.ResolveModel = func(model, provider string) (agent.SubModel, error) {
++					return settings.ResolveSubagentModel(context.Background(), model, provider)
++				}
++				if tc.inherited {
++					var err error
++					a.TaskDefault, err = a.ResolveModel("old-model", "old")
++					if err != nil {
++						return nil, err
++					}
++				}
++				a.Tools = append(a.Tools, tools.Tool{Def: ai.NewTool("fixture_probe", "check once", `{"type":"object"}`),
++					Run: func(context.Context, json.RawMessage) (string, error) {
++						toolsRun.Add(1)
++						return "verified once", nil
++					}})
++				return a, nil
++			}
++			s, err := New(Options{Store: store, Prompts: prompts, Settings: settings, Factory: factory, EventDir: t.TempDir(),
++				DefaultCWD: t.TempDir(), Models: []protocol.ModelRef{{Provider: "parent", Model: "parent-model"}}})
++			if err != nil {
++				t.Fatal(err)
++			}
++			server := httptest.NewServer(s)
++			defer func() { cancel(); _ = s.Close(); server.Close() }()
++			role := resources.AgentTemplate{ID: "review", Name: "Reviewer", Prompt: "Inspect the file", RoleEnabled: true, RoleModelID: "old-model", RoleProviderID: "old"}
++			if tc.inherited {
++				role.RoleModelID, role.RoleProviderID = "", ""
++			}
++			save := func() {
++				t.Helper()
++				if code := doJSON(t, http.MethodPut, server.URL+"/v1/prompts/templates", map[string]any{"templates": []resources.AgentTemplate{role}}, nil); code != http.StatusOK {
++					t.Fatalf("save role: HTTP %d", code)
++				}
++			}
++			save()
++			var sess protocol.Session
++			if resp := postJSON(t, http.DefaultClient, server.URL+"/v1/sessions", protocol.CreateSessionRequest{
++				CWD: t.TempDir(), Model: protocol.ModelRef{Provider: "parent", Model: "parent-model"},
++			}, &sess); resp.StatusCode != http.StatusCreated {
++				t.Fatalf("create session: HTTP %d", resp.StatusCode)
++			}
++			var accepted protocol.RunAccepted
++			resp := postJSON(t, http.DefaultClient, server.URL+"/v1/sessions/"+sess.ID+"/runs", protocol.PromptRequest{
++				ConversationID: sess.ID, ClientRequestID: "retry-role-route", Prompt: "delegate review",
++				Options: &protocol.RunOptions{Tools: &protocol.ToolSelection{Policies: map[string]string{"fixture_probe": "allow"}}},
++			}, &accepted)
++			if resp.StatusCode != http.StatusAccepted {
++				t.Fatalf("start run: HTTP %d", resp.StatusCode)
++			}
++			waitTask := func(match func(protocol.Subagent) bool) protocol.Subagent {
++				t.Helper()
++				for ctx.Err() == nil {
++					tasks := getSubagents(t, server.URL, sess.ID).Subagents
++					if len(tasks) == 1 && match(tasks[0]) {
++						return tasks[0]
++					}
++					time.Sleep(10 * time.Millisecond)
++				}
++				t.Fatalf("task never reached expected state: %+v", getSubagents(t, server.URL, sess.ID).Subagents)
++				return protocol.Subagent{}
++			}
++			configureReplacement := func() {
++				t.Helper()
++				if tc.repair == "" {
++					role.RoleModelID, role.RoleProviderID = wantModel.Model, wantModel.Provider
++					save()
++					return
++				}
++				provider := map[string]any{"id": "old", "api": "openai-completions", "baseUrl": old.URL}
++				if tc.repair == "key" {
++					provider["apiKey"] = "repaired-fixture-key"
++				} else {
++					provider["baseUrl"] = replacement.URL
++				}
++				update := map[string]any{"providers": []any{provider}}
++				failSave.Store(true)
++				if code := doJSON(t, http.MethodPut, server.URL+"/v1/settings", update, nil); code != http.StatusInternalServerError {
++					t.Fatalf("rejected provider write: HTTP %d", code)
++				}
++				failSave.Store(false)
++				if code := doJSON(t, http.MethodPut, server.URL+"/v1/settings", update, nil); code != http.StatusOK {
++					t.Fatalf("save provider: HTTP %d", code)
++				}
++			}
++			select {
++			case <-oldInFlight:
++			case <-ctx.Done():
++				t.Fatal("old provider did not get the request after the tool")
++			}
++			initial := waitTask(func(p protocol.Subagent) bool { return p.Status == "running" })
++			if tc.saveBeforeError {
++				configureReplacement()
++				if newCalls.Load() != 0 {
++					t.Fatal("a healthy in-flight request was interrupted by the settings write")
++				}
++			}
++			close(releaseOld)
++			wantStatus, wantCalls := "done", int32(1)
++			if tc.failure != "" && tc.repair == "" {
++				wantStatus, wantCalls = "error", 0
++			} else if !tc.saveBeforeError {
++				waiting := waitTask(func(p protocol.Subagent) bool { return p.WaitingForProvider })
++				if waiting.ID != initial.ID || waiting.Status != "running" || waiting.Model.Provider != "old" {
++					t.Fatalf("waiting view: %+v", waiting)
++				}
++				role.Prompt = "Unrelated edit to the instructions"
++				save()
++				if code := doJSON(t, http.MethodPut, server.URL+"/v1/settings", map[string]any{"providers": []any{map[string]any{
++					"id": "old", "api": "openai-completions", "baseUrl": old.URL, "maxConcurrentRequests": 2,
++				}}}, nil); code != http.StatusOK {
++					t.Fatalf("save concurrency limit: HTTP %d", code)
++				}
++				if tc.stopWhileWaiting {
++					if code := postSubagentCancel(t, server.URL, sess.ID, initial.ID); code != http.StatusAccepted {
++						t.Fatalf("stop waiting task: HTTP %d", code)
++					}
++					wantStatus, wantCalls = "cancelled", 0
++					waitTask(func(p protocol.Subagent) bool { return p.Status == wantStatus })
++				}
++				configureReplacement()
++			}
++			end := waitTask(func(p protocol.Subagent) bool { return p.Status == wantStatus })
++			waitForRunTerminal(t, server.URL, sess.ID, accepted.RunID)
++			if end.ID != initial.ID || end.WaitingForProvider || end.ToolCount != 1 {
++				t.Fatalf("final view: %+v", end)
++			}
++			if wantStatus == "done" && end.Model != wantModel {
++				t.Fatalf("final model: %+v", end.Model)
++			}
++			var transcript protocol.SubagentTranscript
++			trajectoryGET(t, server.URL+"/v1/sessions/"+sess.ID+"/subagents/"+initial.ID, http.StatusOK, &transcript)
++			var sawTool, sawReply bool
++			for _, message := range transcript.Messages {
++				for _, call := range message.ToolCalls {
++					if call.ID == "probe-call" && message.Model == "old-model" && message.Provider == "old" {
++						sawTool = true
++					}
++				}
++				for _, block := range message.Content {
++					if block.Type == protocol.ContentText && block.Text == "finished on replacement" &&
++						message.Model == wantModel.Model && message.Provider == wantModel.Provider {
++						sawReply = true
++					}
++				}
++			}
++			if !sawTool || sawReply != (wantStatus == "done") {
++				t.Fatalf("transcript lost provider attribution: prior tool=%t replacement reply=%t", sawTool, sawReply)
++			}
++			if oldCalls.Load() != 2 || newCalls.Load() != wantCalls || toolsRun.Load() != 1 {
++				t.Fatalf("old calls=%d replacement calls=%d tool invocations=%d", oldCalls.Load(), newCalls.Load(), toolsRun.Load())
++			}
++		})
++	}
++}
+diff --git a/internal/backend/server.go b/internal/backend/server.go
+index 484436ab0a6403cbafe1bf3672239a391f83006a..0fa782e8a73d7e64ce09a8680e6b4e37589c4d1d 100644
+--- a/internal/backend/server.go
++++ b/internal/backend/server.go
+@@ -1587,6 +1587,14 @@ func (s *Server) startRun(w http.ResponseWriter, r *http.Request, id string) {
+ // end cancels ctx once the run is over; a stop that came first keeps its own cause.
+ func (s *Server) executeRun(rt *runtimeSession, ctx context.Context, end func(), runID string, in protocol.PromptRequest, options protocol.RunOptions, sandboxPolicy *sandbox.Policy) {
+ 	ctx = agent.WithJoinedSubagents(agent.WithManualCompactionOnly(ctx))
++	if s.prompts != nil && userRun(ctx) {
++		recovery := agent.SubagentRouteRecovery{RoleChanges: s.prompts.SubagentRoleChanges}
++		if s.settings != nil {
++			recovery.ProviderChanges = s.settings.providerRouteChanges
++			recovery.ResolveModel = s.settings.ResolveSubagentModel
++		}
++		ctx = agent.WithSubagentRouteRecovery(ctx, recovery)
++	}
+ 	progress := &runProgress{started: time.Now(), publish: rt.publish}
+ 	progress.phase("preparing")
+ 	// A read-only role gets no client tools at all: they run on the client
+diff --git a/internal/backend/settings.go b/internal/backend/settings.go
+index 02cda64bf007212a599575339180efbc9087c84d..19ce9096e9f596e955295ce718f4731739758f38 100644
+--- a/internal/backend/settings.go
++++ b/internal/backend/settings.go
+@@ -28,6 +28,7 @@ type SettingsStore struct {
+ 	cfg                   *config.Config
+ 	save                  func(*config.Config) error
+ 	providerRequestLimits routing.ProviderRequestLimits
++	providerChanges       chan struct{}
+ 	// organizerPath is the config path whose memory organizer file holds the
+ 	// schedule saved through memoryOrganizer; empty means it cannot be saved.
+ 	organizerPath  string
+@@ -45,6 +46,21 @@ func (s *SettingsStore) WithProviderRequestLimits(ctx context.Context) context.C
+ 	return routing.WithProviderRequestLimits(ctx, &s.providerRequestLimits)
+ }
+ 
++// ResolveSubagentModel builds a route from saved settings and shares the same
++// per-provider limiter with every other model request in the backend.
++func (s *SettingsStore) ResolveSubagentModel(ctx context.Context, model, provider string) (agent.SubModel, error) {
++	return routing.SubModelForContext(s.WithProviderRequestLimits(ctx), s.Snapshot(), model, provider)
++}
++
++func (s *SettingsStore) providerRouteChanges() <-chan struct{} {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	if s.providerChanges == nil {
++		s.providerChanges = make(chan struct{})
++	}
++	return s.providerChanges
++}
++
+ func (s *SettingsStore) Revision() uint64 {
+ 	s.mu.RLock()
+ 	defer s.mu.RUnlock()
+@@ -358,6 +374,10 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
+ 		s.settings.cfg = next
+ 		s.settings.providerRequestLimits.Update(next.Providers)
+ 		s.settings.revision++
++		if s.settings.providerChanges != nil && (len(update.Providers) > 0 || len(update.DeleteProviders) > 0) {
++			close(s.settings.providerChanges)
++			s.settings.providerChanges = nil
++		}
+ 	}
+ 	if organizerUpdate != nil {
+ 		s.settings.organizer, s.settings.organizerSaved = organizer, true
+diff --git a/internal/backend/subagents.go b/internal/backend/subagents.go
+index e2a935686e7df8d6cc8f8abe4d669e1abc927dde..47d3da83c2ee6a0f4b496ab6c10f918f49ac0e36 100644
+--- a/internal/backend/subagents.go
++++ b/internal/backend/subagents.go
+@@ -293,6 +293,7 @@ func mergeSubagent(dst *protocol.Subagent, src protocol.Subagent) {
+ 	}
+ 	if src.Status != "" {
+ 		dst.Status = src.Status
++		dst.WaitingForProvider = src.WaitingForProvider
+ 	}
+ 	if src.Model.Model != "" {
+ 		dst.Model = src.Model
+@@ -450,6 +451,14 @@ func childTranscript(events []protocol.Event, id, prompt string, model protocol.
+ 		msg.Content = append(msg.Content, protocol.ContentBlock{Type: typ, Text: text})
+ 	}
+ 	for _, e := range events {
++		if e.Type == protocol.EventSubagentStarted || e.Type == protocol.EventSubagentUpdate {
++			var payload protocol.SubagentEvent
++			if json.Unmarshal(e.Payload, &payload) == nil && payload.Subagent.ID == id &&
++				payload.Subagent.Model.Model != "" && payload.Subagent.Model != model {
++				model, current = payload.Subagent.Model, -1
++			}
++			continue
++		}
+ 		if !isChildEvent(e.Type) || subagentEventID(e) != id {
+ 			continue
+ 		}
+@@ -632,6 +641,7 @@ func (s *Server) sessionSubagents(id string) ([]protocol.Event, []protocol.Subag
+ 		// A subagent only runs inside a loaded runtime or a process holding its
+ 		// lease; one still shown running was cut off by a restart.
+ 		list[i].Status = string(agent.TaskCancelled)
++		list[i].WaitingForProvider = false
+ 	}
+ 	return events, list, rt, nil
+ }
+diff --git a/internal/backend/trajectory_recording.go b/internal/backend/trajectory_recording.go
+index 9c901ed235a289b8678efc9a46ba11d5737b733c..5a7b085aac6975feca5e771a5c3ea18f8aab5d7a 100644
+--- a/internal/backend/trajectory_recording.go
++++ b/internal/backend/trajectory_recording.go
+@@ -265,6 +265,14 @@ func (o *trajectoryObserver) ChildEnd(ctx context.Context, info agent.ChildInfo,
+ 	_, _ = o.publish(kind, protocol.SubagentEvent{Subagent: view}, "")
+ 	o.rt.setSubagentRunning(info.ID, false, nil)
+ }
++func (o *trajectoryObserver) ChildRouteStatus(ctx context.Context, status agent.SubagentRouteStatus) {
++	id := agent.RequestTaskID(ctx)
++	view := protocol.Subagent{ID: id, Status: string(agent.TaskRunning),
++		Model: protocol.ModelRef{Provider: status.Provider, Model: status.Model}, WaitingForProvider: status.Waiting}
++	o.rt.subagentStats(id, &view)
++	_, _ = o.publish(protocol.EventSubagentUpdate, protocol.SubagentEvent{Subagent: view}, "")
++}
++
+ func (o *trajectoryObserver) ChildEvents(id string) agent.Events {
+ 	return o.rt.trajectoryChildEventsForRun(id, o.runID)
+ }
+diff --git a/internal/protocol/protocol.go b/internal/protocol/protocol.go
+index 565c75bf7250e3e9f73c35ed8800ac0ed0677582..fad6eea6b929da9da49518971c18b39db60858a0 100644
+--- a/internal/protocol/protocol.go
++++ b/internal/protocol/protocol.go
+@@ -712,6 +712,8 @@ type Subagent struct {
+ 	ParentToolCallID string `json:"parent_tool_call_id,omitempty"`
+ 	// Background is true for subagents started with background=true.
+ 	Background bool `json:"background,omitempty"`
++	// WaitingForProvider keeps a failed request recoverable within the live turn.
++	WaitingForProvider bool `json:"waiting_for_provider,omitempty"`
+ 	// Usage, ToolCount and DurationMS cover the subagent's own requests and
+ 	// tool calls; DurationMS is set once it has ended.
+ 	Usage      *Usage     `json:"usage,omitempty"`
+diff --git a/internal/resources/prompts.go b/internal/resources/prompts.go
+index a41a6d539de740c366b422899fef5d70235eaba3..d070b13193245b9a6fbc84f2021d5981a7fdf7ed 100644
+--- a/internal/resources/prompts.go
++++ b/internal/resources/prompts.go
+@@ -67,10 +67,21 @@ type PromptStore struct {
+ 	root        string
+ 	requireRole bool
+ 	state       PromptState
++	roleChanges chan struct{}
+ }
+ 
+ func (s *PromptStore) RequiresSubagentRole() bool { return s.requireRole }
+ 
++// SubagentRoleChanges returns a channel closed after the next committed template write.
++func (s *PromptStore) SubagentRoleChanges() <-chan struct{} {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	if s.roleChanges == nil {
++		s.roleChanges = make(chan struct{})
++	}
++	return s.roleChanges
++}
++
+ func OpenPrompts(root string) (*PromptStore, error) {
+ 	if root == "" {
+ 		return nil, errors.New("prompt root is required")
+@@ -282,6 +293,10 @@ func (s *PromptStore) update(base *uint64, projectUpdate bool, change func(*Prom
+ 		return cloneState(s.state), err
+ 	}
+ 	s.state = next
++	if !projectUpdate && s.roleChanges != nil {
++		close(s.roleChanges)
++		s.roleChanges = nil
++	}
+ 	return cloneState(next), nil
+ }
+ 
+diff --git a/internal/routing/failover.go b/internal/routing/failover.go
+index a9ef3482a40cfd313023cead7016f210226c13d3..6c31e278162a72990becbc3402e071d6ab8e4085 100644
+--- a/internal/routing/failover.go
++++ b/internal/routing/failover.go
+@@ -5,6 +5,7 @@ import (
+ 	"errors"
+ 	"fmt"
+ 	"io"
++	"slices"
+ 	"strconv"
+ 	"strings"
+ 	"sync"
+@@ -284,6 +285,22 @@ func (c *FailoverClient) Endpoint() string {
+ 	return c.candidates[c.primary].client.Endpoint()
+ }
+ 
++// ProviderConnectionChanged reports a saved change to the primary provider's
++// connection. Compare settings inside routing without exposing credentials to
++// the observer, transcript or protocol. Limits and display options are ignored.
++func (c *FailoverClient) ProviderConnectionChanged(previous ai.Client) bool {
++	old, ok := previous.(*FailoverClient)
++	if !ok || len(c.candidates) == 0 || len(old.candidates) == 0 {
++		return false
++	}
++	current := c.candidates[c.primary].provider
++	prior := old.candidates[old.primary].provider
++	return current.BaseURL != prior.BaseURL || current.IsFullURL != prior.IsFullURL ||
++		current.APIKey != prior.APIKey || current.API != prior.API || current.Type != prior.Type ||
++		current.RequestFormat != prior.RequestFormat || current.UseSystemProxy != prior.UseSystemProxy ||
++		!slices.Equal(current.CustomHeaders, prior.CustomHeaders)
++}
++
+ func (c *FailoverClient) SetOnRetry(fn func(ai.RetryEvent)) {
+ 	c.onRetry = fn
+ 	for _, candidate := range c.candidates {
+diff --git a/internal/routing/task.go b/internal/routing/task.go
+index d3f22316a2145ecf9a1b664d7e9a8f176178c429..13870f7a9c5431c229befe1609e740449a34883b 100644
+--- a/internal/routing/task.go
++++ b/internal/routing/task.go
+@@ -33,6 +33,6 @@ func SubModelForContext(ctx context.Context, cfg *config.Config, model, provider
+ 	if err != nil {
+ 		return agent.SubModel{}, err
+ 	}
+-	return agent.SubModel{Client: route.Client, Model: route.APIModel, Provider: route.ProviderName,
++	return agent.SubModel{Client: route.Client, Model: route.APIModel, ModelName: route.ModelName, Provider: route.ProviderName,
+ 		ContextLimit: route.ContextLimit, MaxTokens: route.MaxOutput, Vision: route.Vision}, nil
+ }

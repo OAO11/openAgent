@@ -126,6 +126,10 @@
     {
       "file": "openagent-provider-concurrency.patch",
       "sha256": "960ab261652ab3375fe84f170d920c5271ef9ed80147535945b0d8d2b3290def"
+    },
+    {
+      "file": "openagent-subagent-provider-recovery.patch",
+      "sha256": "1c44c20607ec99d51113a2bfd4b85bc31486dcab2ad802dc6d1d5c5ee7843c93"
     }
   ]
 }
