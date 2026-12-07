@@ -78,6 +78,8 @@ export interface VirtualizerOptions<TScrollElement extends Element | Window, TIt
     scrollMargin?: number;
     gap?: number;
     indexAttribute?: string;
+    /** Positive, exact size of every item. Single lane only; disables dynamic sizing. */
+    fixedItemSize?: number;
     initialMeasurementsCache?: Array<VirtualItem>;
     lanes?: number;
     anchorTo?: ScrollAnchor;

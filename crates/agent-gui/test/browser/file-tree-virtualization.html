@@ -1,0 +1,37 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>File tree virtualization fixture</title>
+<link rel="icon" href="data:,">
+<!-- Open /test/browser/file-tree-virtualization.html on the GUI Vite dev server.
+     Synthetic listings only; no desktop process, settings or project files needed. -->
+<div id="fixture" style="width: 340px; height: 400px"></div>
+<output id="opened"></output>
+<script>
+  window.__TAURI_INTERNALS__ = {
+    async invoke(command, { path }) {
+      const entry = (path, kind) => ({ path, kind, hidden: false });
+      if (command === 'fs_mention_list') return { entries: [entry('branch/0750.txt', 'file')] };
+      if (command !== 'fs_list') throw new Error(`Unexpected command: ${command}`);
+      if (!path) return { entries: [entry('branch', 'dir'), entry('broken', 'dir'), entry('tail.txt', 'file')] };
+      if (path === 'broken') throw new Error('Wrapped error in a narrow tree. '.repeat(12));
+      return { entries: Array.from({ length: 1000 }, (_, i) =>
+        entry(`branch/${String(i).padStart(4, '0')}.txt`, 'file')) };
+    },
+  };
+</script>
+<script type="module">
+  import { createElement, useState } from 'react';
+  import { createRoot } from 'react-dom/client';
+  import '/src/index.css';
+  import { FileTreeSurface } from '@liveagent/ui/components/project-tools/file-tree';
+
+  function Fixture() {
+    const [state, setState] = useState({ query: '', selectedPath: '', expandedPaths: [''], showHidden: false, revision: 0 });
+    return createElement(FileTreeSurface, {
+      active: true, projectPathKey: 'fixture', cwd: '/fixture', state,
+      onStateChange: patch => setState(current => ({ ...current, ...patch })),
+      onOpenFile: path => { document.querySelector('#opened').textContent = path; },
+    });
+  }
+  createRoot(document.querySelector('#fixture')).render(createElement(Fixture));
+</script>

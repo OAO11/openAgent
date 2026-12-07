@@ -397,6 +397,26 @@ fn index_chat_history_segment_fts(
     Ok(())
 }
 
+fn update_chat_history_cwd_fts(
+    conn: &Connection,
+    conversation_id: &str,
+    cwd: &str,
+) -> Result<(), String> {
+    // Reuse indexed content instead of loading/parsing messages. Leave all timestamps and
+    // freshness metadata unchanged so already-stale body/title indexes remain refreshable.
+    conn.execute(
+        "UPDATE chatHistoryMessageFts SET cwd = ?1 WHERE conversation_id = ?2",
+        params![cwd, conversation_id],
+    )
+    .map_err(|e| format!("更新历史消息 FTS 工作空间失败：{e}"))?;
+    conn.execute(
+        "UPDATE chatHistorySegmentFts SET cwd = ?1 WHERE conversation_id = ?2",
+        params![cwd, conversation_id],
+    )
+    .map_err(|e| format!("更新历史分段 FTS 工作空间失败：{e}"))?;
+    Ok(())
+}
+
 fn reindex_chat_history_conversation_fts(
     conn: &Connection,
     conversation_id: &str,

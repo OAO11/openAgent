@@ -1,4 +1,4 @@
-import { createLazyMeasurementsView } from './lazy-measurements'
+import { createFixedMeasurementsView, createLazyMeasurementsView } from './lazy-measurements'
 import { approxEqual, memo, notUndefined } from './utils'
 
 export { approxEqual, debounce, memo, notUndefined } from './utils'
@@ -349,6 +349,9 @@ export interface VirtualizerOptions<
   scrollMargin?: number
   gap?: number
   indexAttribute?: string
+  // Opt-in single-lane layout for known, unmeasured uniform rows. Leave unset
+  // for estimates and measured content; do not infer uniformity from a sample.
+  fixedItemSize?: number
   initialMeasurementsCache?: Array<VirtualItem>
   lanes?: number
   anchorTo?: ScrollAnchor
@@ -593,6 +596,7 @@ export class Virtualizer<
       scrollMargin: 0,
       gap: 0,
       indexAttribute: 'data-index',
+      fixedItemSize: 0,
       initialMeasurementsCache: [],
       lanes: 1,
       anchorTo: 'start',
@@ -613,6 +617,11 @@ export class Virtualizer<
     for (const key in opts) {
       const v = (opts as any)[key]
       if (v !== undefined) (merged as any)[key] = v
+    }
+
+    // Zero is the regular measured layout (also for multi-lane lists).
+    if (merged.lanes !== 1 || !Number.isFinite(merged.fixedItemSize) || merged.fixedItemSize <= 0) {
+      merged.fixedItemSize = 0
     }
 
     const prevOptions = this.options as
@@ -1216,6 +1225,7 @@ export class Virtualizer<
       this.options.lanes,
       this.options.laneAssignmentMode,
       this.options.gap,
+      this.options.fixedItemSize,
     ],
     (
       count,
@@ -1226,6 +1236,7 @@ export class Virtualizer<
       lanes,
       laneAssignmentMode,
       gap,
+      fixedItemSize,
     ) => {
       const lanesChanged =
         this.prevLanes !== undefined && this.prevLanes !== lanes
@@ -1247,6 +1258,7 @@ export class Virtualizer<
         lanes,
         laneAssignmentMode,
         gap,
+        fixedItemSize,
       }
     },
     {
@@ -1266,6 +1278,7 @@ export class Virtualizer<
         lanes,
         laneAssignmentMode,
         gap,
+        fixedItemSize,
       },
       _itemSizeCacheVersion,
     ) => {
@@ -1313,6 +1326,17 @@ export class Virtualizer<
       // ✅ End settling period when cache is fully built
       if (this.lanesSettling && this.measurementsCache.length === count) {
         this.lanesSettling = false
+      }
+
+      if (fixedItemSize > 0) {
+        // Keep the same range/scroll engine and scroll element; only replace
+        // the position table. Never read a previous measured table in this mode.
+        this._flatMeasurements = null
+        const view = createFixedMeasurementsView(
+          count, paddingStart + scrollMargin + this.originOffset, fixedItemSize, gap, getItemKey,
+        )
+        this.measurementsCache = view
+        return view
       }
 
       // ─── Fast path: single-lane lazy materialization ────────────────────
@@ -1637,7 +1661,7 @@ export class Virtualizer<
   }
 
   resizeItem = (index: number, size: number) => {
-    if (index < 0 || index >= this.options.count) return
+    if (this.options.fixedItemSize > 0 || index < 0 || index >= this.options.count) return
 
     // Fast field reads. For lanes===1 we read raw start/size from the flat
     // typed array, avoiding a Proxy.get + VirtualItem allocation per call.

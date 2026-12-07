@@ -54,7 +54,7 @@ import {
   FILE_TREE_ROW_HEIGHT,
   type FileTreeExternalRoot,
   type FileTreeKind,
-  flattenFileTreeRows,
+  projectFileTreeRows,
   ROOT_PATH,
   remapExpandedPathsForRename,
   removeExpandedPath,
@@ -304,10 +304,16 @@ export function FileTreeSurface(props: FileTreeSurfaceProps) {
     void revealPath(target, kind);
   }, [initialized, projectPathKey, revealPath, syncState.revision, syncState.selectedPath]);
 
-  const rows = useMemo(() => flattenFileTreeRows(nodes, expandedSet), [expandedSet, nodes]);
-
+  const { rows, hasErrorRows } = useMemo(
+    () => projectFileTreeRows(nodes, expandedSet),
+    [expandedSet, nodes],
+  );
+  const getRowKey = useCallback((index: number) => rows[index]?.key ?? index, [rows]);
   const rowVirtualizer = useVirtualizer({
     count: rows.length,
+    getItemKey: getRowKey,
+    // Normal rows have an exact CSS height. Notices wrap and need actual measurements.
+    fixedItemSize: hasErrorRows ? undefined : FILE_TREE_ROW_HEIGHT,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => FILE_TREE_ROW_HEIGHT,
     overscan: 12,
@@ -755,7 +761,6 @@ export function FileTreeSurface(props: FileTreeSurfaceProps) {
             return (
               <div
                 key={row.key}
-                ref={rowVirtualizer.measureElement}
                 data-index={virtualRow.index}
                 className="absolute left-0 top-0 w-full"
                 style={{ transform: `translateY(${virtualRow.start}px)` }}

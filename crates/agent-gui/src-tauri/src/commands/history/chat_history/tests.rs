@@ -546,6 +546,247 @@ mod tests {
         assert_eq!(workdirs.workdirs[0].path, "/tmp/project-b");
     }
 
+    fn seed_cwd_fts_fixture(
+        conn: &Connection,
+        id: &str,
+        cwd: &str,
+    ) -> ChatHistoryConversationInput {
+        let mut conversation = sample_conversation();
+        conversation.id = id.to_string();
+        conversation.cwd = Some(cwd.to_string());
+        conversation.active_segment_index = 1;
+        conversation.total_segment_count = 2;
+        conversation.total_message_count = 2;
+        upsert_chat_history_header(conn, &conversation).expect("upsert cwd fixture header");
+        for index in 0..2 {
+            upsert_single_segment(
+                conn,
+                id,
+                &ChatHistorySegmentInput {
+                    segment_index: index,
+                    segment_id: format!("segment-{index}"),
+                    summary_json: None,
+                    messages_json: json!([{
+                        "id": format!("message-{index}"),
+                        "role": "user",
+                        "content": "cwdcontentmarker",
+                        "timestamp": conversation.updated_at - 10 + index,
+                    }])
+                    .to_string(),
+                    message_count: 1,
+                    start_message_id: Some(format!("message-{index}")),
+                    end_message_id: Some(format!("message-{index}")),
+                    created_at: conversation.created_at.expect("fixture created_at"),
+                    updated_at: conversation.updated_at - 10 + index,
+                },
+            )
+            .expect("upsert cwd fixture segment");
+        }
+        conversation
+    }
+
+    #[test]
+    fn set_cwd_updates_message_and_segment_fts_without_reindexing() {
+        let conn = open_test_db().expect("open test db");
+        let conversation = seed_cwd_fts_fixture(&conn, "conv-1", "/tmp/oldcwdmarker");
+        seed_cwd_fts_fixture(&conn, "conv-2", "/tmp/oldcwdmarker");
+        let snapshot = |table: &str| {
+            let mut stmt = conn
+                .prepare(&format!(
+                    "SELECT rowid, segment_id, title, body, segment_updated_at, conversation_updated_at
+                     FROM {table} WHERE conversation_id = 'conv-1' ORDER BY rowid"
+                ))
+                .expect("prepare cwd FTS snapshot");
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, i64>(4)?,
+                        row.get::<_, i64>(5)?,
+                    ))
+                })
+                .expect("query cwd FTS snapshot");
+            rows.map(|row| row.expect("read cwd FTS snapshot"))
+                .collect::<Vec<_>>()
+        };
+        let message_before = snapshot("chatHistoryMessageFts");
+        let segment_before = snapshot("chatHistorySegmentFts");
+        let counts_before = history_fts_row_counts(&conn, "conv-1");
+        // A cwd-only update must use the existing index, not parse message JSON again.
+        conn.execute(
+            "UPDATE chatHistorySegment SET messages_json = 'unavailable message payload'
+             WHERE conversation_id = 'conv-1'",
+            [],
+        )
+        .expect("make serialized messages unavailable for reindexing");
+
+        let summary = set_chat_history_cwd_sync(&conn, " conv-1 ", " /tmp/newcwdmarker ")
+            .expect("move indexed conversation");
+        assert_eq!(summary.cwd.as_deref(), Some("/tmp/newcwdmarker"));
+        assert_eq!(summary.updated_at, conversation.updated_at);
+        assert_eq!(snapshot("chatHistoryMessageFts"), message_before);
+        assert_eq!(snapshot("chatHistorySegmentFts"), segment_before);
+        assert_eq!(history_fts_row_counts(&conn, "conv-1"), counts_before);
+        assert!(
+            load_stale_chat_history_fts_segments(&conn, &default_history_search_filter(), 10)
+                .expect("check FTS freshness")
+                .is_empty()
+        );
+
+        // No refresh: both message/segment hits, including the short-query plain-text
+        // fallback, must immediately carry the new cwd.
+        for query in ["cwdcontentmarker", "wd"] {
+            let matches =
+                search_chat_history_fts(&conn, query, 12, &default_history_search_filter())
+                    .expect("search body after move");
+            for source in ["message", "segment"] {
+                let moved = matches
+                    .iter()
+                    .filter(|item| item.conversation_id == "conv-1" && item.source == source)
+                    .collect::<Vec<_>>();
+                assert_eq!(moved.len(), 2, "missing {source} hits for {query}");
+                assert!(moved
+                    .iter()
+                    .all(|item| item.cwd.as_deref() == Some("/tmp/newcwdmarker")));
+            }
+        }
+        for (term, expected_id, expected_cwd) in [
+            ("newcwdmarker", "conv-1", "/tmp/newcwdmarker"),
+            ("oldcwdmarker", "conv-2", "/tmp/oldcwdmarker"),
+        ] {
+            let matches =
+                search_chat_history_fts(&conn, term, 12, &default_history_search_filter())
+                    .expect("search indexed cwd");
+            assert_eq!(matches.len(), 4, "cwd term {term}");
+            assert!(matches
+                .iter()
+                .all(|item| item.conversation_id == expected_id
+                    && item.cwd.as_deref() == Some(expected_cwd)));
+            assert!(matches.iter().any(|item| item.source == "message"));
+            assert!(matches.iter().any(|item| item.source == "segment"));
+        }
+    }
+
+    #[test]
+    fn set_cwd_repairs_old_cwd_without_promoting_stale_fts_metadata() {
+        for state in ["current", "conversation-stale", "segment-stale", "missing"] {
+            let conn = open_test_db().expect("open test db");
+            let mut conversation = seed_cwd_fts_fixture(&conn, "conv-1", "/tmp/oldcwdmarker");
+            // Simulate the old bug: the header already has the requested cwd, but FTS does not.
+            conversation.cwd = Some("/tmp/newcwdmarker".to_string());
+            if state == "conversation-stale" {
+                conversation.updated_at += 1_000;
+                conversation.title = "A title still waiting for reindexing".to_string();
+            }
+            upsert_chat_history_header(&conn, &conversation).expect("update header without FTS");
+            if state == "segment-stale" {
+                conn.execute(
+                    "UPDATE chatHistorySegment SET updated_at = updated_at + 1",
+                    [],
+                )
+                .expect("make segment index stale");
+            } else if state == "missing" {
+                conn.execute("DELETE FROM chatHistoryFtsSegmentIndex", [])
+                    .expect("remove freshness metadata");
+            }
+            let metadata = || {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT segment_index, segment_updated_at, conversation_updated_at
+                         FROM chatHistoryFtsSegmentIndex ORDER BY segment_index",
+                    )
+                    .expect("prepare FTS metadata snapshot");
+                let rows = stmt
+                    .query_map([], |row| {
+                        Ok((
+                            row.get::<_, i64>(0)?,
+                            row.get::<_, i64>(1)?,
+                            row.get::<_, i64>(2)?,
+                        ))
+                    })
+                    .expect("query FTS metadata snapshot");
+                rows.map(|row| row.expect("read FTS metadata snapshot"))
+                    .collect::<Vec<_>>()
+            };
+            let before = metadata();
+
+            set_chat_history_cwd_sync(&conn, "conv-1", "/tmp/newcwdmarker")
+                .expect("repair cwd on an already-moved conversation");
+
+            assert_eq!(metadata(), before, "freshness metadata changed for {state}");
+            let stale =
+                load_stale_chat_history_fts_segments(&conn, &default_history_search_filter(), 10)
+                    .expect("load stale segments after cwd repair");
+            assert_eq!(
+                stale.len(),
+                if state == "current" { 0 } else { 2 },
+                "{state}"
+            );
+            let matches = search_chat_history_fts(
+                &conn,
+                "newcwdmarker",
+                12,
+                &default_history_search_filter(),
+            )
+            .expect("search repaired cwd without refreshing stale data");
+            assert_eq!(matches.len(), 4, "{state}");
+            assert!(matches
+                .iter()
+                .all(|item| item.cwd.as_deref() == Some("/tmp/newcwdmarker")));
+            assert!(search_chat_history_fts(
+                &conn,
+                "oldcwdmarker",
+                12,
+                &default_history_search_filter(),
+            )
+            .expect("search old cwd after repair")
+            .is_empty());
+        }
+    }
+
+    #[test]
+    fn set_cwd_rolls_back_header_and_fts_on_failure() {
+        for failed_table in [
+            "chatHistoryMessageFts",
+            "chatHistorySegmentFts",
+            "chatHistoryShare",
+        ] {
+            let conn = open_test_db().expect("open test db");
+            let conversation = seed_cwd_fts_fixture(&conn, "conv-1", "/tmp/oldcwdmarker");
+            // Missing FTS tables fail either index write; missing share fails the summary read.
+            conn.execute_batch(&format!("DROP TABLE {failed_table};"))
+                .expect("inject cwd update failure");
+
+            let error = set_chat_history_cwd_sync(&conn, "conv-1", "/tmp/newcwdmarker")
+                .expect_err("cwd update must fail atomically");
+            assert!(error.contains(failed_table), "unexpected error: {error}");
+            assert!(conn.is_autocommit(), "transaction must be rolled back");
+            let header = load_chat_history_fts_conversation_info(&conn, "conv-1")
+                .expect("load header after rollback");
+            assert_eq!(header.cwd, conversation.cwd, "{failed_table}");
+            assert_eq!(header.updated_at, conversation.updated_at);
+            for table in ["chatHistoryMessageFts", "chatHistorySegmentFts"] {
+                if table == failed_table {
+                    continue;
+                }
+                let unchanged: i64 = conn
+                    .query_row(
+                        &format!("SELECT COUNT(*) FROM {table} WHERE cwd = '/tmp/oldcwdmarker'"),
+                        [],
+                        |row| row.get(0),
+                    )
+                    .expect("check FTS cwd after rollback");
+                assert_eq!(
+                    unchanged, 2,
+                    "{table} must roll back when {failed_table} fails"
+                );
+            }
+        }
+    }
+
     #[test]
     fn set_cwd_rejects_empty_target_or_missing_conversation() {
         let conn = open_test_db().expect("open test db");

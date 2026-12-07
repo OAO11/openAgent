@@ -1,7 +1,7 @@
 // Live plugin list: one read, then long-poll GET /v1/plugins?since=<revision>&wait=30 so
 // edits on disk, other clients' changes and backend restarts show up without a refresh.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { PluginList, PluginsClient, PluginsHttpError } from "./types";
 
 const RETRY_DELAY_MS = 3000;
@@ -31,16 +31,15 @@ function errorText(error: unknown) {
 }
 
 function sleep(ms: number, signal: AbortSignal) {
+  if (signal.aborted) return Promise.resolve();
   return new Promise<void>((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    signal.addEventListener(
-      "abort",
-      () => {
-        clearTimeout(timer);
-        resolve();
-      },
-      { once: true },
-    );
+    const finish = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, ms);
+    signal.addEventListener("abort", finish, { once: true });
   });
 }
 
@@ -50,31 +49,59 @@ export function usePluginList(client: PluginsClient | null | undefined, workdir?
   const [loading, setLoading] = useState(Boolean(client));
   const listRef = useRef<PluginList | null>(null);
 
-  const adopt = useCallback((next: PluginList) => {
-    listRef.current = next;
-    setList(next);
-    setError(null);
-  }, []);
+  // A distinct identity per client/workdir lifetime also rejects A -> B -> A answers.
+  const context = useMemo(() => ({ client, workdir }), [client, workdir]);
+  const activeRef = useRef<{
+    context: typeof context;
+    controller: AbortController;
+  } | null>(null);
 
-  const refresh = useCallback(async () => {
-    if (!client) return;
-    try {
-      adopt(await client.list({ workdir }));
-    } catch (failure) {
-      setError(errorText(failure));
-    }
-  }, [adopt, client, workdir]);
-
-  useEffect(() => {
-    if (!client) {
-      setLoading(false);
-      return;
-    }
+  // Invalidate callbacks on commit, before passive effects or late promise continuations.
+  // A fresh controller on setup keeps StrictMode's effect replay usable.
+  useLayoutEffect(() => {
     const controller = new AbortController();
-    const { signal } = controller;
+    activeRef.current = { context, controller };
     listRef.current = null;
     setList(null);
-    setLoading(true);
+    setError(null);
+    setLoading(Boolean(context.client));
+    return () => {
+      activeRef.current = null;
+      controller.abort();
+    };
+  }, [context]);
+
+  const adopt = useCallback(
+    (next: PluginList) => {
+      const active = activeRef.current;
+      if (!context.client || active?.context !== context || active.controller.signal.aborted)
+        return;
+      listRef.current = next;
+      setList(next);
+      setError(null);
+    },
+    [context],
+  );
+
+  const refresh = useCallback(async () => {
+    const active = activeRef.current;
+    if (!context.client || active?.context !== context) return;
+    const { signal } = active.controller;
+    if (signal.aborted) return;
+    try {
+      const next = await context.client.list({ workdir: context.workdir, signal });
+      if (!signal.aborted) adopt(next);
+    } catch (failure) {
+      if (!signal.aborted) setError(errorText(failure));
+    }
+  }, [adopt, context]);
+
+  useEffect(() => {
+    const active = activeRef.current;
+    const { client, workdir } = context;
+    if (!client || active?.context !== context) return;
+    const { controller } = active;
+    const { signal } = controller;
     void (async () => {
       while (!signal.aborted) {
         const current = listRef.current;
@@ -102,7 +129,7 @@ export function usePluginList(client: PluginsClient | null | undefined, workdir?
       }
     })();
     return () => controller.abort();
-  }, [adopt, client, workdir]);
+  }, [adopt, context]);
 
   return { list, error, loading, adopt, refresh } satisfies PluginListState;
 }

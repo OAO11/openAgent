@@ -462,11 +462,13 @@ export function remapExpandedPathsForRename(
 // Visible-row flattening (expanded set -> flat array for the virtual list)
 // ---------------------------------------------------------------------------
 
-export function flattenFileTreeRows(
-  nodes: FileTreeNodes,
-  expanded: ReadonlySet<string>,
-): FileTreeRowModel[] {
+export function flattenFileTreeRows(nodes: FileTreeNodes, expanded: ReadonlySet<string>) {
+  return projectFileTreeRows(nodes, expanded).rows;
+}
+
+export function projectFileTreeRows(nodes: FileTreeNodes, expanded: ReadonlySet<string>) {
   const rows: FileTreeRowModel[] = [];
+  let hasErrorRows = false;
   const visited = new Set<string>();
   const visit = (path: string, depth: number) => {
     const node = nodes[path];
@@ -474,6 +476,7 @@ export function flattenFileTreeRows(
     visited.add(path);
     rows.push({ type: "node", key: path === ROOT_PATH ? "__root__" : path, path, depth });
     if (node.error) {
+      hasErrorRows = true;
       rows.push({ type: "error", key: `${path}\u0000error`, path, depth, message: node.error });
     }
     if (node.kind !== "dir" || !expanded.has(path)) return;
@@ -482,7 +485,7 @@ export function flattenFileTreeRows(
     }
   };
   visit(ROOT_PATH, 0);
-  return rows;
+  return { rows, hasErrorRows };
 }
 
 // ---------------------------------------------------------------------------

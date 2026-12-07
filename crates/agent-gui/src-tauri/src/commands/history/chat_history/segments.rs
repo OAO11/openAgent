@@ -578,7 +578,10 @@ fn set_chat_history_cwd_sync(
         return Err("目标工作空间不能为空".to_string());
     }
 
-    let affected = conn
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("开启更新历史对话工作空间事务失败：{e}"))?;
+    let affected = tx
         .execute(
             "
             UPDATE chatHistory
@@ -593,8 +596,13 @@ fn set_chat_history_cwd_sync(
         return Err("未找到对应的历史对话".to_string());
     }
 
-    get_summary_by_id(conn, chat_id)
+    update_chat_history_cwd_fts(&tx, chat_id, target)?;
+    let summary = get_summary_by_id(&tx, chat_id)?;
+    tx.commit()
+        .map_err(|e| format!("提交更新历史对话工作空间事务失败：{e}"))?;
+    Ok(summary)
 }
+
 fn rename_chat_history_sync(
     conn: &Connection,
     id: &str,

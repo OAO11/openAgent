@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Plugin list lifecycle regression fixture</title>
+<link rel="icon" href="data:,">
+<!-- GUI Vite: /test/browser/plugin-list-lifecycle.html. Real shared settings/dock
+     components and hook, with deferred in-memory clients only. No backend or user data. -->
+<style>
+  body { margin: 0; padding: 24px; }
+  main { display: grid; grid-template-columns: minmax(0, 2fr) minmax(300px, 1fr); gap: 24px; }
+  aside { height: 460px; border: 1px solid #888; }
+  @media (max-width: 700px) { main { grid-template-columns: minmax(0, 1fr); } }
+</style>
+<div id="fixture"></div>
+<script type="module">
+  import { createElement as h, useLayoutEffect, useState } from 'react';
+  import { createRoot } from 'react-dom/client';
+  import '/src/index.css';
+  import { PluginsSection } from '@liveagent/ui/pages/settings/PluginsSection';
+  import { SandboxedPanelsPanel } from '@liveagent/ui/components/project-tools/SandboxedPanelsPanel';
+  import { LocaleContext, useLocaleContextValue } from '@liveagent/ui/i18n/index';
+
+  const requests = [];
+  // Track the actual hook's sleep listeners, not a reimplementation of its retry logic.
+  const listeners = new WeakMap();
+  const add = AbortSignal.prototype.addEventListener;
+  const remove = AbortSignal.prototype.removeEventListener;
+  AbortSignal.prototype.addEventListener = function(type, listener, options) {
+    if (type === 'abort') {
+      if (!listeners.has(this)) listeners.set(this, new Set());
+      listeners.get(this).add(listener);
+    }
+    return add.call(this, type, listener, options);
+  };
+  AbortSignal.prototype.removeEventListener = function(type, listener, options) {
+    if (type === 'abort') listeners.get(this)?.delete(listener);
+    return remove.call(this, type, listener, options);
+  };
+
+  function pluginList(workdir, label, revision) {
+    return {
+      workdir: workdir ?? '', trusted: true, revision, errors: [],
+      plugins: [{
+        id: 'fixture-plugin', name: label, version: '1.0.0', description: '',
+        source: 'user', enabled: true, path: '/fixture/plugin',
+        contributes: { tools: [], hooks: [], prompt: false, ui: [
+          { id: 'prefs', title: 'Preferences', placement: 'settings', entry: 'prefs.html',
+            url: '/v1/plugin-assets/fixture/prefs.html', errorCode: 'entry_missing' },
+          { id: 'board', title: 'Board', placement: 'sidePane', entry: 'board.html',
+            url: '/v1/plugin-assets/fixture/board.html', errorCode: 'entry_missing' },
+        ] },
+      }],
+    };
+  }
+
+  function makeClient(client) {
+    function request(method, workdir, options = {}) {
+      return new Promise((resolve, reject) => {
+        // Intentionally ignores abort to exercise the late-answer guards as well as cancellation.
+        requests.push({ id: requests.length, client, method, workdir, ...options, resolve, reject, settled: false });
+      });
+    }
+    return {
+      list: (options = {}) => request('list', options.workdir, options),
+      reload: workdir => request('reload', workdir),
+      setEnabled: (_id, _enabled, workdir) => request('toggle', workdir),
+      install: (_path, workdir) => request('install', workdir),
+      remove: (_id, workdir) => request('remove', workdir),
+      callTool: async () => ({ output: '', failed: false }),
+      resolvePanelUrl: url => location.origin + url,
+    };
+  }
+  const clients = [makeClient(0), makeClient(1)];
+  const api = window.pluginFixture = {
+    ready: false,
+    requests: () => requests.map(({ id, client, method, workdir, since, wait, signal, settled }) => ({
+      id, client, method, workdir, since: since ?? null, wait: wait ?? null, settled,
+      hasSignal: !!signal, aborted: signal?.aborted ?? false,
+      listeners: signal ? (listeners.get(signal)?.size ?? 0) : 0,
+    })),
+    resolve(id, label, revision = 1) {
+      const pending = requests[id];
+      if (pending.settled) throw new Error(`Request ${id} already settled`);
+      pending.settled = true;
+      pending.resolve(pluginList(pending.workdir, label, revision));
+    },
+    reject(id, message, status = 501) {
+      const pending = requests[id];
+      if (pending.settled) throw new Error(`Request ${id} already settled`);
+      pending.settled = true;
+      pending.reject(Object.assign(new Error(message), { status }));
+    },
+  };
+
+  function Fixture() {
+    const [context, setContext] = useState({ client: 0, workdir: '/a', enabled: true });
+    const locale = useLocaleContextValue('en-US');
+    useLayoutEffect(() => {
+      api.setContext = (client, workdir, enabled = true) => setContext({ client, workdir, enabled });
+      api.ready = true;
+    }, []);
+    const client = context.enabled ? clients[context.client] : null;
+    return h(LocaleContext.Provider, { value: locale }, h('main', null,
+      h('section', { id: 'settings', 'aria-label': 'Plugin settings fixture' },
+        h(PluginsSection, { client, workdir: context.workdir, panels: true })),
+      h('aside', { id: 'dock', 'aria-label': 'Plugin right dock fixture' },
+        h(SandboxedPanelsPanel, { active: true, plugins: client, workdir: context.workdir, previews: null })),
+    ));
+  }
+  const root = createRoot(document.querySelector('#fixture'));
+  api.unmount = () => root.unmount();
+  root.render(h(Fixture));
+</script>
+</html>
