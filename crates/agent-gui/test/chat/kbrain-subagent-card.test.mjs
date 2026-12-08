@@ -71,6 +71,22 @@ const runningView = {
   latestTool: { name: "Read", arguments: { path: "src/parser.go" } },
 };
 
+test("recovery stays on the original card and keeps the reason after delivery", async () => {
+  for (const status of ["running", "done", "blocked"]) {
+    const binding = { view: { ...runningView, status, attempt: 2, lastFailure: "history restore not covered" }, open() {} };
+    const { host, cleanup } = await render((env) => {
+      const { SubagentCard } = env.loadModule("@liveagent/ui/components/chat/assistant-bubble/SubagentToolCard.tsx");
+      return env.React.createElement(SubagentCard, { view: binding.view, onOpen: binding.open });
+    }, binding);
+    try {
+      assert.equal(host.querySelectorAll('[data-subagent-card="task-1"]').length, 1);
+      assert.match(host.textContent, /chat\.subagent\.attempt\(2\)/);
+      assert.match(host.textContent, /history restore not covered/);
+      if (status === "blocked") assert.match(host.textContent, /chat\.subagent\.blocked/);
+    } finally { await cleanup(); }
+  }
+});
+
 test("a linked subagent call is one card that opens the subagent", async () => {
   let opened = 0;
   const binding = { view: runningView, open: () => (opened += 1) };

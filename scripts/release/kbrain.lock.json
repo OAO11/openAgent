@@ -130,6 +130,10 @@
     {
       "file": "openagent-subagent-provider-recovery.patch",
       "sha256": "1c44c20607ec99d51113a2bfd4b85bc31486dcab2ad802dc6d1d5c5ee7843c93"
+    },
+    {
+      "file": "openagent-original-assignment-recovery.patch",
+      "sha256": "2ec1cac5726ccba0377d35f78bbca154d1c202c6b7707636a552090a6990e2ae"
     }
   ]
 }

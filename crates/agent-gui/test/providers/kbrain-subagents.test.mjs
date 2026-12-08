@@ -50,6 +50,19 @@ const started = (seq, overrides) => event(seq, "subagent.started", { subagent: s
 const child = (seq, kind, payload) =>
   event(seq, `trajectory.child.${kind}`, { task_id: "task-1", ...payload });
 
+test("the original card keeps its latest attempt and blocked scope after reload", () => {
+  const original = subagent({ role_id: "review", role_name: "Reviewer" });
+  const retry = events.mergeSubagent(original, { id: original.id, status: "running", attempt: 2, last_failure: "history restore missing" });
+  const end = events.mergeSubagent(retry, { id: original.id, status: "blocked", error: "worktree unavailable" });
+  const view = kbrainSubagentView({ subagent: end, liveToolCount: 0 });
+  assert.equal(view.id, original.id);
+  assert.equal(view.roleId, "review");
+  assert.equal(view.attempt, 2);
+  assert.equal(view.lastFailure, "history restore missing");
+  assert.equal(view.status, "blocked");
+  assert.equal(events.isTerminalSubagentStatus(end.status), true);
+});
+
 test("child events rebuild the transcript the way the backend does", () => {
   let messages = [{ role: "user", content: [{ type: "text", text: "Survey the parser" }] }];
   const apply = (value) => {

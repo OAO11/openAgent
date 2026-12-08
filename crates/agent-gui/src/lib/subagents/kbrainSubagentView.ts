@@ -34,6 +34,8 @@ export function kbrainSubagentView(entry: SubagentEntry): SubagentView {
     id: subagent.id,
     description: subagent.description?.trim() || subagent.id,
     status,
+    ...(subagent.attempt ? { attempt: subagent.attempt } : {}),
+    ...(subagent.last_failure ? { lastFailure: subagent.last_failure } : {}),
     ...(subagent.role_id ? { roleId: subagent.role_id, roleName: subagent.role_name } : {}),
     ...(subagent.model?.model ? { model: subagent.model.model } : {}),
     ...(Number.isFinite(started) ? { startedAtMs: started } : {}),

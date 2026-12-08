@@ -38,6 +38,8 @@ export function subagentStatusLabel(
       return t("chat.tool.success");
     case "cancelled":
       return t("chat.tool.stopped");
+    case "blocked":
+      return t("chat.subagent.blocked");
     default:
       return t("chat.tool.failed");
   }
@@ -50,6 +52,9 @@ export function subagentMetaParts(
   t: (key: string) => string,
 ): string[] {
   const parts: string[] = [];
+  if (view.attempt && view.attempt > 1) {
+    parts.push(t("chat.subagent.attempt").replace("{count}", String(view.attempt)));
+  }
   if (view.model) parts.push(view.model);
   const duration = formatSubagentDuration(subagentElapsedMs(view, now));
   if (duration) parts.push(duration);
@@ -130,7 +135,7 @@ export function SubagentStatusText({
     <span
       className={cn(
         "text-xs",
-        view.status === "error" ? "text-destructive" : "text-foreground/45",
+        view.status === "error" || view.status === "blocked" ? "text-destructive" : "text-foreground/45",
         className,
       )}
     >
@@ -158,13 +163,14 @@ export function SubagentCard({
   const now = useTickingNow(running && view.startedAtMs !== undefined);
   const meta = subagentMetaParts(view, now, t);
   const latestTool = running ? subagentLatestToolText(view) : "";
+  const reason = view.status === "blocked" ? view.error || view.lastFailure : view.lastFailure;
   return (
     <button
       type="button"
       onClick={onOpen}
       data-subagent-card={view.id}
       aria-label={t("chat.subagent.open").replace("{name}", view.description)}
-      title={view.error || undefined}
+      title={reason || view.error || undefined}
       className={cn(
         "group/subagent my-1 flex w-full min-w-0 items-center gap-2.5 rounded-xl border px-3 py-2 text-left",
         "border-foreground/[0.08] bg-foreground/[0.015] transition-colors duration-150",
@@ -185,10 +191,13 @@ export function SubagentCard({
           </span>
         </span>
         <SubagentRoleText view={view} />
+        {reason ? (
+          <span className="min-w-0 truncate text-xs text-foreground/55" title={reason}>{reason}</span>
+        ) : null}
         {meta.length > 0 || latestTool ? (
-          <span className="flex min-w-0 items-center gap-1.5 text-xs leading-4 text-foreground/45">
+          <span className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs leading-4 text-foreground/45">
             {meta.length > 0 ? (
-              <span className="shrink-0 tabular-nums">{meta.join(" · ")}</span>
+              <span className="min-w-0 break-words tabular-nums">{meta.join(" · ")}</span>
             ) : null}
             {latestTool ? (
               <span className="min-w-0 truncate font-mono text-foreground/50" title={latestTool}>

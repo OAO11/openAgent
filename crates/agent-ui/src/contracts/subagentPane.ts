@@ -8,7 +8,9 @@ export type SubagentView = {
   roleName?: string;
   id: string;
   description: string;
-  status: "queued" | "running" | "done" | "error" | "cancelled";
+  status: "queued" | "running" | "done" | "error" | "blocked" | "cancelled";
+  attempt?: number;
+  lastFailure?: string;
   model?: string;
   /** Epoch ms it started, so a running card can count up. */
   startedAtMs?: number;
@@ -42,6 +44,8 @@ export function subagentViewStatus(status: string | undefined): SubagentView["st
       return "done";
     case "cancelled":
       return "cancelled";
+    case "blocked":
+      return "blocked";
     case "error":
     case "failed":
       return "error";

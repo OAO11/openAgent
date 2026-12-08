@@ -369,6 +369,7 @@ export type KBrainSubagent = {
   status: string;
   model: KBrainModelRef;
   attempt?: number;
+  last_failure?: string;
   report?: string;
   error?: string;
   started_at?: string;

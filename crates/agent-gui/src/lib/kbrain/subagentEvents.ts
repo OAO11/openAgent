@@ -11,7 +11,7 @@ import type {
 export const SUBAGENT_EVENT_PREFIX = "subagent.";
 export const CHILD_EVENT_PREFIX = "trajectory.child.";
 
-const TERMINAL_STATUSES = new Set(["done", "completed", "error", "failed", "cancelled"]);
+const TERMINAL_STATUSES = new Set(["done", "completed", "error", "failed", "blocked", "cancelled"]);
 
 export function isSubagentEventType(type: string) {
   return type.startsWith(SUBAGENT_EVENT_PREFIX) || type.startsWith(CHILD_EVENT_PREFIX);
